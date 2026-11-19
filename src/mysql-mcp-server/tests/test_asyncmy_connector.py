@@ -14,6 +14,7 @@
 
 """Tests for AsyncmyPoolConnection with mocked asyncmy."""
 
+import asyncio
 import pytest
 from awslabs.mysql_mcp_server.connection.asyncmy_pool_connection import AsyncmyPoolConnection
 from datetime import datetime, timedelta
@@ -1116,3 +1117,41 @@ class TestCheckConnectionHealth:
             new=AsyncMock(side_effect=RuntimeError('socket reset')),
         ):
             assert await conn.check_connection_health() is False
+
+
+class TestAsyncmyPoolConnectionEventLoopChange:
+    """Tests for reuse of a connection across different event loops."""
+
+    @patch(
+        'awslabs.mysql_mcp_server.connection.asyncmy_pool_connection.asyncmy.create_pool',
+        new_callable=AsyncMock,
+    )
+    def test_check_expiry_on_new_event_loop(self, mock_create_pool):
+        """The startup self-test and the serving loop are different asyncio.run() loops."""
+        first_pool = MagicMock()
+        first_pool.wait_closed = AsyncMock()
+        second_pool = MagicMock()
+        second_pool.wait_closed = AsyncMock()
+        mock_create_pool.side_effect = [first_pool, second_pool]
+
+        conn = AsyncmyPoolConnection(
+            host='localhost',
+            port=3306,
+            database='testdb',
+            readonly=True,
+            secret_arn='arn:secret',
+            db_user='',
+            region='us-east-1',
+            is_iam_auth=False,
+            is_test=True,
+        )
+
+        asyncio.run(conn.check_expiry())
+        assert conn.pool is first_pool
+
+        # A second asyncio.run() must not raise "bound to a different event loop".
+        asyncio.run(conn.check_expiry())
+
+        first_pool.close.assert_called_once()
+        assert conn.pool is second_pool
+        assert mock_create_pool.call_count == 2
