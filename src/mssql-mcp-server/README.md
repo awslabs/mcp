@@ -146,8 +146,21 @@ awslabs.mssql-mcp-server \
 
 ## Read-Only Mode
 
-By default the server runs in **read-only mode**. It applies several layers of
-protection before a query reaches the database:
+By default the server runs in **read-only mode**.
+
+> Read-only mode is a best-effort check that helps an assistant avoid accidental
+> writes. It is not a security control and does not protect against crafted
+> queries or prompt-injected instructions. A query can bypass it, and changes it
+> lets through can be committed. The server enforces nothing beyond the
+> permissions of the database login it uses. To guarantee read-only access,
+> connect with a login that holds only read permissions.
+
+By default the server connects with the instance's RDS `MasterUserSecret`, and
+the master user can write. Pass `--secret_arn` with a read-only login (see
+[Recommended: database-level read-only user](#recommended-database-level-read-only-user))
+if you need read-only access.
+
+Read-only mode applies these checks before a query reaches the database:
 
 1. **Mutating keyword blocking** — rejects queries containing DML/DDL keywords
    (INSERT, UPDATE, DELETE, DROP, CREATE, ALTER, MERGE, TRUNCATE, EXEC, GRANT, etc.)
@@ -156,8 +169,12 @@ protection before a query reaches the database:
    extended / RDS stored procedures (`sp_*`, `xp_*`, `rds_*`).
 3. **Transaction isolation** — sets `READ COMMITTED` isolation level.
 4. **Autocommit disabled + forced rollback** — in read-only mode, autocommit is off
-   and every query is followed by a rollback, so any mutation that slips past the
-   keyword filter is never committed.
+   and every query is followed by a rollback. This does not undo changes that a
+   query commits itself, for example with a `COMMIT` in the same batch, or
+   session settings and other operations that are not transactional.
+
+For a real read-only boundary, connect with a login that only has read
+permissions (for example `db_datareader`) and is not a member of `sysadmin`.
 
 ### Limitations of application-level read-only mode
 
@@ -167,7 +184,8 @@ boundary. They cannot guarantee that no mutation ever reaches the database becau
 - A stored procedure that performs writes internally could be invoked via a SELECT
   that doesn't contain any blocked keywords (e.g.
   `SELECT dbo.my_func_that_writes()`).
-- Future T-SQL syntax or edge-case encodings might bypass the regex-based detector.
+- The detector is its own reimplementation of T-SQL lexing, not SQL Server's
+  parser, so future T-SQL syntax or edge-case encodings might bypass it.
 
 **For true read-only enforcement, use a database user that only has read
 permissions.** See [Recommended: database-level read-only user](#recommended-database-level-read-only-user) below.

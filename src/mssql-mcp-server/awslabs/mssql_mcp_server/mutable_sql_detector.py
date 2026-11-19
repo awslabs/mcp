@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import re
+from typing import NamedTuple
 
 
 MUTATING_KEYWORDS = {
@@ -73,21 +74,137 @@ MUTATING_PATTERN = re.compile(
     r'(?i)\b(' + '|'.join(_keyword_to_pattern(k) for k in MUTATING_KEYWORDS) + r')\b'
 )
 
-_BLOCK_COMMENT_RE = re.compile(r'/\*.*?\*/', re.DOTALL)
-_LINE_COMMENT_RE = re.compile(r'--[^\n]*')
-_STRING_LITERAL_RE = re.compile(r"N?'(?:[^']|'')*'")
+
+class _ScanResult(NamedTuple):
+    stripped: str  # comments removed, string literal contents blanked
+    strings_blanked: str  # string literal contents blanked, comments kept verbatim
+    problem: str | None  # why the text cannot be analysed reliably, if it cannot
+
+
+_UNTERMINATED = 'Unterminated string literal, identifier or comment'
+
+# Characters that end a ``--`` line comment. SQL Server ends one on a bare CR
+# as well as LF, so both must end it here or a statement after a lone CR would
+# be hidden from the checks while SQL Server still runs it.
+_LINE_COMMENT_TERMINATORS = '\r\n'
+
+
+def _scan_sql(sql_text: str) -> _ScanResult:
+    """Remove SQL comments and string literal contents for security analysis.
+
+    Parses character-by-character (the same approach as the oracle and db2
+    servers) so that ``--`` and ``/*`` inside single-quoted string literals
+    and delimited identifiers are never mistaken for comments. Previously
+    three separate regexes stripped comments *before* strings, so
+    ``SELECT 'a/*'; <write>; SELECT '*/'`` was reduced to ``SELECT ''`` and the
+    hidden write passed every check.
+
+    T-SQL lexical rules:
+
+    * ``'...'`` string literals (``''`` is an escaped quote; ``N'...'`` too).
+      Contents are replaced with ``''`` so that keywords inside string values
+      do not trigger false positives.
+    * ``[...]`` (``]]`` escape) and ``"..."`` (``""`` escape) identifiers are
+      preserved as-is since they name schema objects that should be checked.
+    * ``-- ...`` line comments run to the end of the line. A bare CR ends
+      the comment as well as LF (SQL Server treats a lone CR as a line
+      break), so a statement after a CR is never hidden from the checks.
+      Ending a comment early can only make the checks see more, never less.
+    * ``/* ... */`` block comments NEST in T-SQL, so the nesting depth is
+      tracked; the comment ends only when every ``/*`` has been closed.
+
+    Comments are replaced with a single space in ``stripped`` and kept verbatim
+    in ``strings_blanked``. An unterminated string, identifier or block comment
+    consumes the rest of the input and is reported via ``problem`` so callers
+    fail closed (SQL Server rejects such a batch anyway).
+    """
+    stripped: list[str] = []
+    blanked: list[str] = []
+    problem: str | None = None
+    i = 0
+    n = len(sql_text)
+
+    while i < n:
+        # --- delimited identifier [...] or quoted identifier "..." ---
+        if sql_text[i] in '["':
+            close = ']' if sql_text[i] == '[' else '"'
+            start = i
+            i += 1
+            closed = False
+            while i < n:
+                if sql_text[i] == close:
+                    i += 1
+                    if i < n and sql_text[i] == close:
+                        i += 1
+                        continue
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                problem = problem or _UNTERMINATED
+            stripped.append(sql_text[start:i])
+            blanked.append(sql_text[start:i])
+            continue
+
+        # --- single-quoted string literal: '' is an escaped quote ---
+        if sql_text[i] == "'":
+            i += 1
+            closed = False
+            while i < n:
+                if sql_text[i] == "'":
+                    i += 1
+                    if i < n and sql_text[i] == "'":
+                        i += 1
+                        continue
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                problem = problem or _UNTERMINATED
+            stripped.append("''")
+            blanked.append("''")
+            continue
+
+        # --- block comment /* ... */ (nested) ---
+        if sql_text[i] == '/' and i + 1 < n and sql_text[i + 1] == '*':
+            start = i
+            depth = 1
+            i += 2
+            while i < n and depth:
+                if sql_text[i] == '/' and i + 1 < n and sql_text[i + 1] == '*':
+                    depth += 1
+                    i += 2
+                elif sql_text[i] == '*' and i + 1 < n and sql_text[i + 1] == '/':
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth:
+                problem = problem or _UNTERMINATED
+            stripped.append(' ')
+            blanked.append(sql_text[start:i])
+            continue
+
+        # --- line comment -- ... ---
+        if sql_text[i] == '-' and i + 1 < n and sql_text[i + 1] == '-':
+            start = i
+            i += 2
+            while i < n and sql_text[i] not in _LINE_COMMENT_TERMINATORS:
+                i += 1
+            stripped.append(' ')
+            blanked.append(sql_text[start:i])
+            continue
+
+        stripped.append(sql_text[i])
+        blanked.append(sql_text[i])
+        i += 1
+
+    return _ScanResult(''.join(stripped), ''.join(blanked), problem)
 
 
 def _strip_sql_comments_and_strings(sql_text: str) -> str:
-    """Remove SQL comments and string literals from SQL text.
-
-    String literals are replaced so that keywords inside quoted strings
-    (e.g. WHERE name = 'INSERT INTO') do not trigger false positives.
-    """
-    result = _BLOCK_COMMENT_RE.sub(' ', sql_text)
-    result = _LINE_COMMENT_RE.sub(' ', result)
-    result = _STRING_LITERAL_RE.sub("''", result)
-    return result
+    """Remove SQL comments and string literal contents (see ``_scan_sql``)."""
+    return _scan_sql(sql_text).stripped
 
 
 # Patterns that must match against the ORIGINAL SQL (before stripping string literals).
@@ -98,10 +215,6 @@ ORIGINAL_SQL_PATTERNS = [
     r"(?i)'\s+\bunion\b.*\bselect\b",  # UNION-based injection (bare closing quote followed by UNION SELECT)
 ]
 
-_INLINE_COMMENT_RE = re.compile(r'^(?!\s*--)\S.*--', re.MULTILINE)
-
-# Patterns matched against comment-and-string-stripped SQL to avoid false positives
-# from keywords that appear inside string literal content.
 STRIPPED_SQL_PATTERNS = [
     r'(?i)\bor\b\s+\d+\s*=\s*\d+',  # numeric tautology e.g. OR 1=1
     r';\s*(?!($|\s*--|\s*/\*))(?=\S)',  # stacked queries, excluding semicolons followed by comments or whitespace
@@ -200,6 +313,10 @@ _SAFE_READONLY_FIRST_TOKENS = frozenset(
 
 _FIRST_TOKEN_RE = re.compile(r'\w+')
 
+# A batch that begins with a delimited identifier ([dbo].[proc], "proc") or a
+# temporary procedure name (#proc, ##proc) is also an implicit procedure call.
+_IDENTIFIER_START_CHARS = frozenset('["#')
+
 
 def _is_implicit_procedure_call(stripped_sql: str) -> bool:
     """Detect if comment-stripped SQL starts with an implicit stored procedure call.
@@ -211,11 +328,36 @@ def _is_implicit_procedure_call(stripped_sql: str) -> bool:
     text = stripped_sql.strip()
     if not text:
         return False
+    if text[0] in _IDENTIFIER_START_CHARS:
+        return True
     match = _FIRST_TOKEN_RE.match(text)
     if not match:
-        return False  # starts with non-word char (e.g. parenthesis, @variable)
+        return False  # starts with non-identifier char (e.g. parenthesis, @variable)
     first_token = match.group().upper()
     return first_token not in _SAFE_READONLY_FIRST_TOKENS
+
+
+# SET <option> statements are not transactional: they survive the read-only
+# rollback and persist on the pooled connection, altering how later queries
+# behave (e.g. SET DATEFORMAT / LANGUAGE silently change parsing, SET NOEXEC
+# disables execution). In read-only mode only variable assignment and a small
+# allowlist of output-only options are permitted.
+_SET_STATEMENT_RE = re.compile(r'(?i)\bset\s+([@\w]+)')
+_READONLY_SET_OPTION_ALLOWLIST = frozenset({'NOCOUNT', 'STATISTICS'})
+# Applied to already-stripped SQL (no strings or comments left), so these only
+# match [delimited] and "quoted" identifiers, whose contents are object names.
+_DELIMITED_IDENTIFIER_RE = re.compile(r'\[(?:[^\]]|\]\])*\]?|"(?:[^"]|"")*"?')
+
+
+def _disallowed_set_options(stripped_sql: str) -> list[str]:
+    found = []
+    code = _DELIMITED_IDENTIFIER_RE.sub('[]', stripped_sql)
+    for m in _SET_STATEMENT_RE.finditer(code):
+        option = m.group(1).upper()
+        if option.startswith('@') or option in _READONLY_SET_OPTION_ALLOWLIST:
+            continue
+        found.append(f'SET {option}')
+    return found
 
 
 def detect_mutating_keywords(sql_text: str) -> list[str]:
@@ -231,7 +373,11 @@ def detect_mutating_keywords(sql_text: str) -> list[str]:
         result.append('NEXT VALUE FOR')
     if _is_implicit_procedure_call(stripped):
         result.append('IMPLICIT PROCEDURE CALL')
+    result.extend(_disallowed_set_options(stripped))
     return result
+
+
+_INLINE_COMMENT_RE = re.compile(r'^(?!\s*--)\S.*--', re.MULTILINE)
 
 
 def _has_inline_comment(sql: str) -> bool:
@@ -241,11 +387,11 @@ def _has_inline_comment(sql: str) -> bool:
     Inline comments (-- appearing mid-line after code) are rejected because they
     are indistinguishable from comment injection attacks.
 
-    Runs against string-stripped SQL so that '--' inside string literals
-    (e.g. WHERE col = 'foo--bar') does not trigger a false positive.
+    Runs against string-blanked SQL from ``_scan_sql`` so that '--' inside a
+    string literal (e.g. WHERE col = 'foo--bar') does not trigger a false
+    positive, and a quote inside a comment cannot hide a later '--'.
     """
-    stripped = _STRING_LITERAL_RE.sub("''", sql)
-    return _INLINE_COMMENT_RE.search(stripped) is not None
+    return _INLINE_COMMENT_RE.search(_scan_sql(sql).strings_blanked) is not None
 
 
 def check_sql_injection_risk(sql: str) -> list[dict]:
@@ -262,8 +408,21 @@ def check_sql_injection_risk(sql: str) -> list[dict]:
     # STRIPPED_SQL_PATTERNS run against fully-stripped SQL (comments AND
     # string literals removed) to avoid false positives from keywords
     # that appear inside quoted string content.
-    fully_stripped = _strip_sql_comments_and_strings(sql)
+    scan = _scan_sql(sql)
+    fully_stripped = scan.stripped
     issues = []
+
+    # Fail closed: an unterminated string, identifier or comment cannot be
+    # analysed reliably (SQL Server rejects such a batch anyway).
+    if scan.problem:
+        issues.append(
+            {
+                'type': 'sql',
+                'message': f'{scan.problem}: {sql}',
+                'severity': 'high',
+            }
+        )
+        return issues
 
     if _has_inline_comment(sql):
         issues.append(

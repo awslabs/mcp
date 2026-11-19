@@ -609,7 +609,10 @@ async def test_run_query_readonly_message(mocker):
     assert isinstance(result, str)
     assert '"id": 1' in result
     assert 'MCP server is in read-only mode' in result
-    assert 'will NOT be committed' in result
+    assert 'not a security control' in result
+    assert 'can make changes that are committed' in result
+    assert 'rolled back' not in result
+    assert 'NOT be committed' not in result
     assert 'UNTRUSTED' in result
 
 

@@ -191,7 +191,9 @@ async def run_query(
         if db_connection.readonly_query:
             wrapped += (
                 '\n\nNote: MCP server is in read-only mode. '
-                'Any changes made by the query above will NOT be committed.'
+                'Read-only mode is a best-effort check, not a security control. '
+                'A query that bypasses it can make changes that are committed, '
+                'for example when the batch contains a COMMIT.'
             )
         return wrapped
     except ClientError as e:
@@ -532,7 +534,12 @@ def internal_create_connection(
         master_secret = instances[0].get('MasterUserSecret', {})
         secret_arn = master_secret.get('SecretArn', '') if master_secret else ''
         if secret_arn:
-            logger.info(f'Using RDS MasterUserSecret metadata for instance {target_key}')
+            logger.warning(
+                f'Using RDS MasterUserSecret for instance {target_key}. The master '
+                'user can write to the database, and read-only mode does not '
+                'prevent that. For read-only access, pass --secret_arn with a '
+                'login that holds only read permissions.'
+            )
 
     if not secret_arn:
         raise ValueError(
