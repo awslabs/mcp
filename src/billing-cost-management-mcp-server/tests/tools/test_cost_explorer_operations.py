@@ -15,6 +15,7 @@
 """Unit tests for the cost_explorer_operations module."""
 
 import json
+import math
 import pytest
 from awslabs.billing_cost_management_mcp_server.tools import cost_explorer_operations
 from awslabs.billing_cost_management_mcp_server.tools.cost_explorer_operations import (
@@ -1468,6 +1469,299 @@ class TestForecastPeriodNote:
             )
 
         assert '2023-02-01 to 2023-03-01' in convert.call_args.kwargs['period_note']
+
+
+def _interval_forecast(*bounds, total='6.25'):
+    """Build a DAILY forecast response with one (mean, lower, upper) row per period."""
+    response = {
+        'ForecastResultsByTime': [
+            {
+                'TimePeriod': {'Start': f'2026-07-{10 + i}', 'End': f'2026-07-{11 + i}'},
+                'MeanValue': mean,
+                'PredictionIntervalLowerBound': lower,
+                'PredictionIntervalUpperBound': upper,
+            }
+            for i, (mean, lower, upper) in enumerate(bounds)
+        ],
+    }
+    if total is not None:
+        response['Total'] = {'Amount': total, 'Unit': 'USD'}
+    return response
+
+
+# Half-widths 0.6, 0.8 and 0.4: the root-sum-square is sqrt(0.36 + 0.64 + 0.16). The means
+# add up to 6.1, apart from the default Total.Amount of 6.25, so each source is told apart.
+_THREE_DAYS = (('2.0', '1.4', '2.6'), ('2.0', '1.2', '2.8'), ('2.1', '1.7', '2.5'))
+_THREE_DAYS_HALF_WIDTH = math.sqrt(1.16)
+
+
+@pytest.mark.asyncio
+class TestTotalForecast:
+    """Multi-period forecasts carry a prediction interval for the period total."""
+
+    @pytest.mark.parametrize(
+        'operation, api, metric',
+        [
+            (get_cost_forecast, 'get_cost_forecast', 'UNBLENDED_COST'),
+            (get_usage_forecast, 'get_usage_forecast', 'USAGE_QUANTITY'),
+        ],
+    )
+    async def test_root_sum_square_of_half_widths_around_total(
+        self, mock_context, mock_ce_client, operation, api, metric
+    ):
+        """The bounds are Total.Amount -/+ the root-sum-square of the per-period half-widths."""
+        getattr(mock_ce_client, api).return_value = _interval_forecast(*_THREE_DAYS)
+
+        result = await operation(
+            mock_context,
+            mock_ce_client,
+            metric=metric,
+            start_date='2026-07-10',
+            end_date='2026-07-13',
+            granularity='DAILY',
+        )
+
+        assert result['status'] == 'success'
+        total = result['data']['TotalForecast']
+        assert set(total) == {
+            'MeanValue',
+            'PredictionIntervalLowerBound',
+            'PredictionIntervalUpperBound',
+            'PredictionIntervalLevel',
+            'AggregationMethod',
+            'AggregationNote',
+        }
+        assert all(
+            isinstance(total[k], str)
+            for k in ('MeanValue', 'PredictionIntervalLowerBound', 'PredictionIntervalUpperBound')
+        )
+        assert float(total['MeanValue']) == pytest.approx(6.25)
+        assert float(total['PredictionIntervalLowerBound']) == pytest.approx(
+            6.25 - _THREE_DAYS_HALF_WIDTH
+        )
+        assert float(total['PredictionIntervalUpperBound']) == pytest.approx(
+            6.25 + _THREE_DAYS_HALF_WIDTH
+        )
+        assert total['PredictionIntervalLevel'] == 80
+        assert total['AggregationMethod'] == 'ROOT_SUM_SQUARE'
+        assert (
+            'rather than adding up the per-period lower and upper bounds'
+            in total['AggregationNote']
+        )
+        # The API's own fields are returned unchanged.
+        assert result['data']['Total'] == {'Amount': '6.25', 'Unit': 'USD'}
+        assert len(result['data']['ForecastResultsByTime']) == 3
+        # Ahead of the per-period list, so output trimmed at the end still carries it.
+        keys = list(result['data'])
+        assert keys.index('TotalForecast') < keys.index('ForecastResultsByTime')
+
+    async def test_narrower_than_summed_bounds(self, mock_context, mock_ce_client):
+        """The interval is narrower than adding up the per-period bounds."""
+        mock_ce_client.get_cost_forecast.return_value = _interval_forecast(*_THREE_DAYS)
+
+        result = await get_cost_forecast(
+            mock_context,
+            mock_ce_client,
+            metric='UNBLENDED_COST',
+            start_date='2026-07-10',
+            end_date='2026-07-13',
+            granularity='DAILY',
+        )
+
+        total = result['data']['TotalForecast']
+        assert float(total['PredictionIntervalLowerBound']) > sum(float(b[1]) for b in _THREE_DAYS)
+        assert float(total['PredictionIntervalUpperBound']) < sum(float(b[2]) for b in _THREE_DAYS)
+
+    async def test_requested_level_is_echoed(self, mock_context, mock_ce_client):
+        """PredictionIntervalLevel is the level the request asked for."""
+        mock_ce_client.get_cost_forecast.return_value = _interval_forecast(*_THREE_DAYS)
+
+        result = await get_cost_forecast(
+            mock_context,
+            mock_ce_client,
+            metric='UNBLENDED_COST',
+            start_date='2026-07-10',
+            end_date='2026-07-13',
+            granularity='DAILY',
+            prediction_interval_level=95,
+        )
+
+        assert result['data']['TotalForecast']['PredictionIntervalLevel'] == 95
+
+    async def test_single_period_has_no_total_forecast(self, mock_context, mock_ce_client):
+        """A single period's own interval is already the total's."""
+        mock_ce_client.get_cost_forecast.return_value = _interval_forecast(
+            ('2.0', '1.4', '2.6'), total='2.0'
+        )
+
+        result = await get_cost_forecast(
+            mock_context,
+            mock_ce_client,
+            metric='UNBLENDED_COST',
+            start_date='2026-07-10',
+            end_date='2026-07-11',
+            granularity='DAILY',
+        )
+
+        assert result['status'] == 'success'
+        assert 'TotalForecast' not in result['data']
+
+    @pytest.mark.parametrize(
+        'missing', ['PredictionIntervalLowerBound', 'PredictionIntervalUpperBound', 'MeanValue']
+    )
+    async def test_a_missing_value_in_any_period_skips_the_total(
+        self, mock_context, mock_ce_client, missing
+    ):
+        """Without every period's mean and both bounds there is no total interval."""
+        response = _interval_forecast(*_THREE_DAYS)
+        del response['ForecastResultsByTime'][1][missing]
+        mock_ce_client.get_cost_forecast.return_value = response
+
+        result = await get_cost_forecast(
+            mock_context,
+            mock_ce_client,
+            metric='UNBLENDED_COST',
+            start_date='2026-07-10',
+            end_date='2026-07-13',
+            granularity='DAILY',
+        )
+
+        assert result['status'] == 'success'
+        assert 'TotalForecast' not in result['data']
+
+    @pytest.mark.parametrize('bad', [None, 'n/a', 'nan', 'inf'])
+    async def test_a_non_numeric_bound_skips_the_total(self, mock_context, mock_ce_client, bad):
+        """A bound that is not a finite number gives no total interval rather than an error."""
+        response = _interval_forecast(*_THREE_DAYS)
+        response['ForecastResultsByTime'][0]['PredictionIntervalUpperBound'] = bad
+        mock_ce_client.get_cost_forecast.return_value = response
+
+        result = await get_cost_forecast(
+            mock_context,
+            mock_ce_client,
+            metric='UNBLENDED_COST',
+            start_date='2026-07-10',
+            end_date='2026-07-13',
+            granularity='DAILY',
+        )
+
+        assert result['status'] == 'success'
+        assert 'TotalForecast' not in result['data']
+
+    @pytest.mark.parametrize('total', [None, 'n/a'])
+    async def test_mean_falls_back_to_sum_of_period_means(
+        self, mock_context, mock_ce_client, total
+    ):
+        """Without a usable Total.Amount the mean is the sum of the period means."""
+        mock_ce_client.get_cost_forecast.return_value = _interval_forecast(
+            *_THREE_DAYS, total=total
+        )
+
+        result = await get_cost_forecast(
+            mock_context,
+            mock_ce_client,
+            metric='UNBLENDED_COST',
+            start_date='2026-07-10',
+            end_date='2026-07-13',
+            granularity='DAILY',
+        )
+
+        total_forecast = result['data']['TotalForecast']
+        assert float(total_forecast['MeanValue']) == pytest.approx(6.1)
+        assert float(total_forecast['PredictionIntervalUpperBound']) == pytest.approx(
+            6.1 + _THREE_DAYS_HALF_WIDTH
+        )
+
+    @pytest.mark.parametrize(
+        'bounds, total',
+        [
+            ((('0', '-1e308', '1e308'), ('0', '-1', '1')), '0'),  # a width over the float range
+            ((('1e308', '0', '1.6e308'), ('1e308', '0', '1.6e308')), '1.7e308'),  # mean + width
+        ],
+    )
+    async def test_an_overflowing_total_is_skipped(
+        self, mock_context, mock_ce_client, bounds, total
+    ):
+        """Finite inputs whose total bounds overflow give no total, not an error or infinity."""
+        mock_ce_client.get_cost_forecast.return_value = _interval_forecast(*bounds, total=total)
+
+        result = await get_cost_forecast(
+            mock_context,
+            mock_ce_client,
+            metric='UNBLENDED_COST',
+            start_date='2026-07-10',
+            end_date='2026-07-12',
+            granularity='DAILY',
+        )
+
+        assert result['status'] == 'success'
+        assert 'TotalForecast' not in result['data']
+
+    async def test_large_half_widths_do_not_overflow_when_squared(
+        self, mock_context, mock_ce_client
+    ):
+        """Half-widths whose squares exceed the float range still combine by root-sum-square."""
+        mock_ce_client.get_cost_forecast.return_value = _interval_forecast(
+            ('0', '-1e200', '1e200'), ('0', '-1e200', '1e200'), total='0'
+        )
+
+        result = await get_cost_forecast(
+            mock_context,
+            mock_ce_client,
+            metric='UNBLENDED_COST',
+            start_date='2026-07-10',
+            end_date='2026-07-12',
+            granularity='DAILY',
+        )
+
+        upper = float(result['data']['TotalForecast']['PredictionIntervalUpperBound'])
+        assert upper == pytest.approx(math.sqrt(2) * 1e200)
+
+    async def test_offload_handle_carries_total_forecast(self, mock_context, mock_ce_client):
+        """A stored result's handle carries the same TotalForecast as the inline result."""
+        mock_ce_client.get_cost_forecast.return_value = _interval_forecast(*_THREE_DAYS)
+
+        with patch(
+            'awslabs.billing_cost_management_mcp_server.utilities.sql_utils.should_convert_to_sql',
+            return_value=True,
+        ):
+            result = await get_cost_forecast(
+                mock_context,
+                mock_ce_client,
+                metric='UNBLENDED_COST',
+                start_date='2026-07-10',
+                end_date='2026-07-13',
+                granularity='DAILY',
+            )
+
+        data = result['data']
+        assert data['data_stored'] is True
+        assert float(data['TotalForecast']['PredictionIntervalUpperBound']) == pytest.approx(
+            6.25 + _THREE_DAYS_HALF_WIDTH
+        )
+        assert data['TotalForecast']['AggregationMethod'] == 'ROOT_SUM_SQUARE'
+
+    async def test_total_forecast_is_kept_when_offloaded(self, mock_context, mock_ce_client):
+        """TotalForecast is passed to the offload so a stored result still carries it."""
+        mock_ce_client.get_cost_forecast.return_value = _interval_forecast(*_THREE_DAYS)
+
+        with patch(
+            'awslabs.billing_cost_management_mcp_server.tools.cost_explorer_operations.convert_response_if_needed',
+            new_callable=AsyncMock,
+            return_value={'data_stored': True},
+        ) as convert:
+            await get_cost_forecast(
+                mock_context,
+                mock_ce_client,
+                metric='UNBLENDED_COST',
+                start_date='2026-07-10',
+                end_date='2026-07-13',
+                granularity='DAILY',
+            )
+
+        offloaded = convert.call_args.kwargs['TotalForecast']
+        assert offloaded['AggregationMethod'] == 'ROOT_SUM_SQUARE'
+        assert offloaded == convert.call_args.args[1]['TotalForecast']
 
 
 @pytest.mark.asyncio
