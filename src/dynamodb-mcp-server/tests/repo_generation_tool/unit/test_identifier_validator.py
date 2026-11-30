@@ -500,7 +500,6 @@ DESCRIPTION_PAYLOADS = [
     pytest.param('line one\nimport os', id='newline'),
     pytest.param('say "hi"', id='double-quote'),
     pytest.param('back\\slash', id='backslash'),
-    pytest.param('a # comment', id='hash'),
     pytest.param('a}b', id='close-brace'),
     pytest.param('a\rb', id='carriage-return'),
     pytest.param('a\x00b', id='nul-byte'),
@@ -930,4 +929,40 @@ class TestValidateTableName:
     def test_schema_validator_keeps_good_table_name(self):
         """A normal table name still validates."""
         schema = _load_fixture('USER_REGISTRATION_SCHEMA')
+        assert _validate_schema_dict(schema).is_valid is True
+
+
+@pytest.mark.unit
+class TestNestedNonFiniteDefaults:
+    """A NaN or Infinity inside a list or object default is rejected like a top-level one."""
+
+    @pytest.mark.parametrize(
+        'literal',
+        ['[1.5, NaN]', '{"x": Infinity}', '[[1], {"y": [-Infinity]}]', 'NaN', '-Infinity'],
+    )
+    def test_non_finite_anywhere_in_default_rejected(self, literal, tmp_path):
+        """The check looks through lists and objects, not only the top level."""
+        from tests.repo_generation_tool import conftest
+
+        text = (
+            open(conftest.FOOD_DELIVERY_SCHEMA)
+            .read()
+            .replace('"default": "CANCELLED"', f'"default": {literal}', 1)
+        )
+        schema_file = tmp_path / 's.json'
+        schema_file.write_text(text)
+        result = SchemaValidator().validate_schema_file(str(schema_file))
+        assert result.is_valid is False
+        assert any(
+            'Parameter default must be a finite number' in e.message
+            and e.path.endswith('.default')
+            for e in result.errors
+        )
+
+    @pytest.mark.parametrize('default', [[1.5, 2], {'x': 1.25, 'y': [0.5]}, [], {}, 'CANCELLED'])
+    def test_finite_nested_defaults_still_accepted(self, default):
+        """Finite numbers inside lists and objects are not affected."""
+        schema = _load_fixture('FOOD_DELIVERY_SCHEMA')
+        params = schema['tables'][0]['entities']['Delivery']['access_patterns'][1]['parameters']
+        params[1]['default'] = default
         assert _validate_schema_dict(schema).is_valid is True

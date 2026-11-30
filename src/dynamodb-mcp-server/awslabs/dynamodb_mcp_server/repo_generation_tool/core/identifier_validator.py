@@ -70,13 +70,13 @@ _SOFT_KEYWORDS = frozenset(getattr(keyword, 'softkwlist', ['_', 'case', 'match',
 _STRING_BREAKOUT_CHARS = ('"', '\\', '\n', '\r')
 
 # Characters rejected in free-text ``description`` values. They are rendered inside triple-quoted
-# docstrings, ``#`` comments, and double-quoted ``print()``/f-string literals, so a quote,
-# backslash, line break, brace, or ``#`` can end the literal/comment or start an f-string
-# expression. ``\r`` is included because it is a line break the same way ``\n`` is. The single
-# quote is deliberately allowed: every description sink is a triple-double-quoted docstring, a
-# ``#`` comment or a double-quoted string, where ``'`` cannot break out, and ordinary text such
-# as "user's profile" must keep validating.
-_DESCRIPTION_DISALLOWED_CHARS = ('"', '\\', '\n', '\r', '{', '}', '#')
+# docstrings, ``#`` comments, and double-quoted ``print()``/f-string literals, so a double quote,
+# backslash, line break or brace can end the literal/comment or start an f-string expression.
+# ``\r`` is included because it is a line break the same way ``\n`` is. The single quote and ``#``
+# are deliberately allowed: in all four sinks they are ordinary characters (``'`` cannot close a
+# double-quoted string and ``#`` cannot end a comment, a string or open an f-string field), and
+# ordinary text such as "user's profile" or "Get order #123" must keep validating.
+_DESCRIPTION_DISALLOWED_CHARS = ('"', '\\', '\n', '\r', '{', '}')
 
 
 # Non-ASCII characters rejected in descriptions. Surrogates cannot be written as UTF-8, so output
@@ -298,8 +298,8 @@ def validate_description(value: object, path: str, kind: str = 'description') ->
 
     Descriptions are interpolated with autoescape disabled into triple-quoted docstrings,
     ``#`` comments and double-quoted ``print()`` strings in the generated code. A double
-    quote, backslash, newline, brace or ``#`` can close the literal or comment and append code, so
-    these characters are rejected.
+    quote, backslash, newline or brace can close the literal or comment, or start an f-string
+    expression, and append code, so these characters are rejected.
 
     Args:
         value: The candidate description. Any non-string value is rejected.
@@ -315,12 +315,12 @@ def validate_description(value: object, path: str, kind: str = 'description') ->
     message = (
         f'{kind} must be a string'
         if not isinstance(value, str)
-        else f"{kind} contains disallowed characters (double quote, backslash, control character, '{{', '}}' or '#')"
+        else f"{kind} contains disallowed characters (double quote, backslash, control character, '{{' or '}}')"
     )
     return _single_error(
         path,
         message,
-        "Remove any double-quote, backslash, newline or other control character, '{', '}' and '#' from the description.",
+        "Remove any double-quote, backslash, newline or other control character, '{' and '}' from the description.",
     )
 
 
