@@ -385,6 +385,17 @@ def validate_data_type(
     return errors
 
 
+def _contains_non_finite_number(value: Any) -> bool:
+    """Return True if ``value`` is, or contains at any depth, a NaN or infinite float."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_contains_non_finite_number(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_non_finite_number(v) for v in value)
+    return False
+
+
 def validate_parameter_core(
     param: Any,
     path: str,
@@ -459,14 +470,18 @@ def validate_parameter_core(
             validate_string_literal_value(param['default'], f'{path}.default', 'Parameter default')
         )
 
-    # A float default is written as a bare literal in the generated signature. JSON parsers accept
-    # NaN and Infinity, which are not valid Python literals and fail when the module is imported.
-    if isinstance(param.get('default'), float) and not math.isfinite(param['default']):
+    # A float default is written as a bare literal in the generated signature, including a float
+    # nested in a list or object default. JSON parsers accept NaN and Infinity, which are not valid
+    # Python literals and fail when the module is imported.
+    if _contains_non_finite_number(param.get('default')):
         errors.append(
             ValidationError(
                 path=f'{path}.default',
                 message='Parameter default must be a finite number',
-                suggestion='Use a finite number; NaN and Infinity are not supported',
+                suggestion=(
+                    'Use finite numbers only; NaN and Infinity are not supported, '
+                    'including inside list or object defaults'
+                ),
             )
         )
 
