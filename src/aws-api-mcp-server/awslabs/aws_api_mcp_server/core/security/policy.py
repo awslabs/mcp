@@ -21,6 +21,34 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 
+# High-level AWS CLI commands are not API operations: the AWS CLI expands them
+# into one or more underlying SDK API calls. This mapping lists the API calls
+# each high-level command can make, so that a denyList or elicitList written
+# against API operations (for example denyList: ["aws s3api delete-bucket"])
+# also covers the high-level equivalents (for example "aws s3 rb").
+BUILTIN_AWSCLI_CUSTOMIZATIONS: Dict[str, List[str]] = {
+    's3 mb': ['aws s3api create-bucket'],
+    's3 rb': ['aws s3api delete-bucket'],
+    's3 cp': ['aws s3api get-object', 'aws s3api put-object', 'aws s3api copy-object'],
+    's3 mv': [
+        'aws s3api get-object',
+        'aws s3api put-object',
+        'aws s3api copy-object',
+        'aws s3api delete-object',
+    ],
+    's3 rm': ['aws s3api delete-object'],
+    's3 sync': [
+        'aws s3api list-objects-v2',
+        'aws s3api put-object',
+        'aws s3api copy-object',
+        'aws s3api delete-object',
+    ],
+    's3 website': ['aws s3api put-bucket-website', 'aws s3api get-bucket-website'],
+    's3 presign': ['aws s3api get-object'],
+    's3 ls': ['aws s3api list-buckets', 'aws s3api list-objects-v2'],
+}
+
+
 class PolicyDecision(Enum):
     """Class to list the policy decisions."""
 
@@ -159,10 +187,14 @@ class SecurityPolicy:
 
         base_cmd = f'{service} {operation_kebab}'
 
-        if base_cmd not in self.customizations:
-            return None
-
-        api_calls = self.customizations[base_cmd]
+        api_calls = self.customizations.get(base_cmd)
+        if api_calls is None:
+            # High-level AWS CLI commands are not API operations, so evaluate
+            # them through the underlying API calls they expand into. Commands
+            # with no known mapping keep the legacy literal-string fallback.
+            api_calls = BUILTIN_AWSCLI_CUSTOMIZATIONS.get(base_cmd)
+            if api_calls is None:
+                return None
         decisions = []
 
         # Check the parent command itself

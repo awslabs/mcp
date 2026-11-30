@@ -415,6 +415,8 @@ You can create a custom security policy file to define additional security contr
 - **`denyList`**: Array of AWS CLI commands that will be completely blocked. Commands in this list will never be executed.
 - **`elicitList`**: Array of AWS CLI commands that will require explicit user consent before execution. This requires a client that supports [elicitation](https://modelcontextprotocol.io/docs/concepts/elicitation).
 
+High-level AWS CLI commands (for example `aws s3 rm`, `aws s3 rb`, `aws s3 cp`, `aws s3 sync`) are expanded by the AWS CLI into underlying API operations. The security policy evaluates them through those underlying operations, so a `denyList` or `elicitList` entry for an API operation (for example `aws s3api delete-bucket`) also covers the high-level commands that invoke it.
+
 #### Pattern Matching and Wildcards
 
 **Current Limitation**: The security policy uses **exact string matching only**. Wildcard patterns (like `iam:delete-*` or `organizations:*`) are **not supported** in the current implementation.
