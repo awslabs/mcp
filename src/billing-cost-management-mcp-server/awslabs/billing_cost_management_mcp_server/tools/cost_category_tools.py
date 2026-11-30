@@ -24,6 +24,7 @@ import re
 from ..utilities.aws_service_base import (
     PageSpec,
     create_aws_client,
+    empty_json_as_text,
     format_response,
     handle_aws_error,
     paginate_aws_items,
@@ -32,7 +33,7 @@ from ..utilities.aws_service_base import (
 )
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from fastmcp import Context, FastMCP
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 cost_category_server = FastMCP(
@@ -209,7 +210,7 @@ Example 3 - Filter by billing view support: {"supported_resource_types": "[\\"bi
 async def list_cost_category_definitions(
     ctx: Context,
     effective_on: Optional[str] = None,
-    supported_resource_types: Optional[str] = None,
+    supported_resource_types: Optional[Union[str, List[str]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -218,13 +219,14 @@ async def list_cost_category_definitions(
     Args:
         ctx: The MCP context object
         effective_on: Optional ISO 8601 datetime or YYYY-MM-DD to filter by active date
-        supported_resource_types: Optional JSON array of resource type strings
+        supported_resource_types: Optional list (or JSON string) of resource type strings
         max_items: Total cost categories to return. None fetches every page.
         next_token: Pagination token from previous response
 
     Returns:
         Dict containing the list of cost category references
     """
+    supported_resource_types = empty_json_as_text(supported_resource_types)
     await ctx.info('Calling ListCostCategoryDefinitions API')
 
     try:
@@ -238,7 +240,11 @@ async def list_cost_category_definitions(
                 return _effective_on_error(e, 'ListCostCategoryDefinitions')
         if supported_resource_types:
             try:
-                params['SupportedResourceTypes'] = json.loads(supported_resource_types)
+                params['SupportedResourceTypes'] = (
+                    json.loads(supported_resource_types)
+                    if isinstance(supported_resource_types, str)
+                    else supported_resource_types
+                )
             except json.JSONDecodeError as e:
                 return format_response(
                     'error',

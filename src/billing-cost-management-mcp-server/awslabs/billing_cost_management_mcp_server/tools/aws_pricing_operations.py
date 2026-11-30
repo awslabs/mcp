@@ -33,7 +33,7 @@ from ..utilities.aws_service_base import (
 from ..utilities.logging_utils import get_context_logger
 from ..utilities.sql_utils import convert_response_if_needed
 from fastmcp import Context
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 AWS_PRICING_SERVICE_NAME = 'AWS Pricing'
@@ -542,7 +542,7 @@ def _filters_matched_nothing(
 async def get_pricing_from_api(
     ctx: Context,
     service_code: str,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any], List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -551,7 +551,7 @@ async def get_pricing_from_api(
     Args:
         ctx: MCP context
         service_code: AWS service code
-        filters: Optional filters as JSON string
+        filters: Optional filters as a JSON string or the parsed value
         max_items: Most products to return. None fetches every page.
         next_token: Continuation token from a previous response.
 

@@ -18,6 +18,7 @@ Provides MCP tool definitions for AWS Billing preference operations, one tool pe
 API operation (mirroring the billing-conductor and bvs tools).
 """
 
+from ..utilities.aws_service_base import empty_json_as_text
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from .billing_preferences_operations import (
     get_billing_preferences as _get_billing_preferences,
@@ -128,7 +129,7 @@ Example 4 (one credit): {"features": "CREDIT_PREFERENCE_OPTIONS",
 async def get_billing_preferences(
     ctx: Context,
     features: Union[str, List[str]],
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -137,7 +138,7 @@ async def get_billing_preferences(
     Args:
         ctx: The MCP context object.
         features: The single billing feature to retrieve (required).
-        filters: PREFERENCE_KEY filter as a JSON string. Required for CREDIT_PREFERENCE_OPTIONS,
+        filters: PREFERENCE_KEY filter as a list or a JSON string. Required for CREDIT_PREFERENCE_OPTIONS,
             optional for CREDIT_LEVEL_SHARING, rejected by every other feature.
         max_items: Optional total number of rows to return. Omit it to fetch every page.
         next_token: Pagination token from a previous response.
@@ -145,6 +146,7 @@ async def get_billing_preferences(
     Returns:
         Dict containing the billing preferences.
     """
+    filters = empty_json_as_text(filters)
     return await _get_billing_preferences(
         ctx,
         features=features,

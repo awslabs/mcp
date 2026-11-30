@@ -31,6 +31,7 @@ import asyncio
 import botocore.session
 import json
 from ..utilities.aws_service_base import (
+    empty_json_as_text,
     format_response,
     handle_aws_error,
     parse_json,
@@ -78,7 +79,7 @@ from botocore.exceptions import ParamValidationError
 from botocore.validate import ParamValidator
 from fastmcp import Context, FastMCP
 from functools import lru_cache
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 
 _SERVICE_NAME = 'Compute Optimizer Automation'
@@ -262,8 +263,8 @@ def _filter_values_by_operation() -> Dict[str, Dict[str, List[str]]]:
 
 
 def _normalize_filter_values(
-    operation: str, filters: Optional[str]
-) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    operation: str, filters: Optional[Union[str, List[Dict[str, Any]]]]
+) -> Tuple[Optional[Union[str, List[Dict[str, Any]]]], Optional[Dict[str, Any]]]:
     """Fold filter values onto the spelling the API matches and reject values it mishandles.
 
     The API compares filter values exactly and, for several filters, answers a value it
@@ -497,7 +498,7 @@ Supported operations (pass via the `operation` parameter):
 13. list_tags_for_resource: Tags for a resource (e.g. an automation rule).
     Params: resource_arn (required)
 
-Filter parameters (`filters`) are passed as a JSON string array of {name, values} objects.
+Filter parameters (`filters`) are a list of {name, values} objects (a JSON string also works).
 Valid filter names by operation:
 - list_automation_events / list_automation_event_summaries: AccountId, ResourceType,
   EventType, EventStatus
@@ -523,7 +524,7 @@ Filter values:
   ResourceTagsKey and ResourceTagsValue each search keys and values, so a key filter also
   matches tag values and the reverse. EBS volume types are lowercased for you.
 
-Rule criteria (`criteria`, preview operations) is a JSON object string of the form
+Rule criteria (`criteria`, preview operations) is an object (or JSON string) of the form
 {"<field>": [{"comparison": "<operator>", "values": [...]}]}. Text fields: `region`,
 `resourceArn`, `ebsVolumeType`, `restartNeeded`; they take String* operators (StringEquals,
 StringLike, StringEqualsIgnoreCase, ...). Number fields: `ebsVolumeSizeInGib`,
@@ -561,15 +562,15 @@ async def compute_optimizer_automation(
     event_id: Optional[str] = None,
     rule_arn: Optional[str] = None,
     resource_arn: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     start_time: Optional[str] = None,
     end_time: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     rule_type: Optional[str] = None,
-    recommended_action_types: Optional[str] = None,
-    organization_scope: Optional[str] = None,
-    criteria: Optional[str] = None,
+    recommended_action_types: Optional[Union[str, List[str]]] = None,
+    organization_scope: Optional[Union[str, Dict[str, Any]]] = None,
+    criteria: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -584,7 +585,7 @@ async def compute_optimizer_automation(
         event_id: Automation event ID (get_automation_event, list_automation_event_steps).
         rule_arn: Automation rule ARN (get_automation_rule).
         resource_arn: Resource ARN (list_tags_for_resource).
-        filters: Optional JSON string list of {name, values} filter objects.
+        filters: Optional list (or JSON string) of {name, values} filter objects.
         start_time: Optional inclusive start datetime for list_automation_events (UTC;
             YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS, trailing Z allowed).
         end_time: Optional exclusive end datetime for list_automation_events (UTC;
@@ -592,10 +593,10 @@ async def compute_optimizer_automation(
         start_date: Optional inclusive start date for list_automation_event_summaries.
         end_date: Optional exclusive end date for list_automation_event_summaries.
         rule_type: Rule type for the preview operations ('OrganizationRule'/'AccountRule').
-        recommended_action_types: JSON string array of action types for the preview operations.
-        organization_scope: Optional JSON string {accountIds: [...]} for the preview operations.
+        recommended_action_types: List (or JSON string) of action types for the preview operations.
+        organization_scope: Optional object (or JSON string) {accountIds: [...]} for the preview operations.
             Required when rule_type is OrganizationRule.
-        criteria: Optional JSON object string of rule criteria for the preview operations:
+        criteria: Optional object (or JSON string) of rule criteria for the preview operations:
             {"<field>": [{"comparison": "<operator>", "values": [...]}]}. See the tool
             description for the fields and operators.
         max_items: Total number of items to return across all pages (per region when
@@ -607,6 +608,10 @@ async def compute_optimizer_automation(
     Returns:
         Dict containing the requested Compute Optimizer Automation data.
     """
+    filters = empty_json_as_text(filters)
+    recommended_action_types = empty_json_as_text(recommended_action_types)
+    organization_scope = empty_json_as_text(organization_scope)
+    criteria = empty_json_as_text(criteria)
     try:
         await ctx.info(f'Compute Optimizer Automation operation: {operation}')
 
@@ -714,15 +719,15 @@ async def dispatch_regional(
     event_id: Optional[str] = None,
     rule_arn: Optional[str] = None,
     resource_arn: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     start_time: Optional[str] = None,
     end_time: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     rule_type: Optional[str] = None,
-    recommended_action_types: Optional[str] = None,
-    organization_scope: Optional[str] = None,
-    criteria: Optional[str] = None,
+    recommended_action_types: Optional[Union[str, List[str]]] = None,
+    organization_scope: Optional[Union[str, Dict[str, Any]]] = None,
+    criteria: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -756,7 +761,7 @@ async def dispatch_regional(
             ctx,
             client,
             str(rule_type),
-            str(recommended_action_types),
+            recommended_action_types or '',
             organization_scope,
             criteria,
             max_items,
@@ -766,7 +771,7 @@ async def dispatch_regional(
             ctx,
             client,
             str(rule_type),
-            str(recommended_action_types),
+            recommended_action_types or '',
             organization_scope,
             criteria,
             max_items,
@@ -791,15 +796,15 @@ async def dispatch_multi_region(
     operation: str,
     regions: List[str],
     event_id: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     start_time: Optional[str] = None,
     end_time: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     rule_type: Optional[str] = None,
-    recommended_action_types: Optional[str] = None,
-    organization_scope: Optional[str] = None,
-    criteria: Optional[str] = None,
+    recommended_action_types: Optional[Union[str, List[str]]] = None,
+    organization_scope: Optional[Union[str, Dict[str, Any]]] = None,
+    criteria: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -856,7 +861,7 @@ async def dispatch_multi_region(
                 ctx,
                 client,
                 str(rule_type),
-                str(recommended_action_types),
+                recommended_action_types or '',
                 organization_scope,
                 criteria,
                 max_items,
@@ -870,7 +875,7 @@ async def dispatch_multi_region(
                 ctx,
                 client,
                 str(rule_type),
-                str(recommended_action_types),
+                recommended_action_types or '',
                 organization_scope,
                 criteria,
                 max_items,
@@ -1159,7 +1164,7 @@ def _validate_operation_params(
     rule_arn: Optional[str],
     resource_arn: Optional[str],
     rule_type: Optional[str],
-    recommended_action_types: Optional[str],
+    recommended_action_types: Optional[Union[str, List[str]]],
 ) -> Optional[Dict[str, Any]]:
     """Validate that operation-specific required parameters are present.
 
@@ -1257,9 +1262,9 @@ def _validate_parseable_params(
     start_time: Optional[str],
     end_time: Optional[str],
     rule_type: Optional[str],
-    recommended_action_types: Optional[str],
-    organization_scope: Optional[str],
-    criteria: Optional[str],
+    recommended_action_types: Optional[Union[str, List[str]]],
+    organization_scope: Optional[Union[str, Dict[str, Any]]],
+    criteria: Optional[Union[str, Dict[str, Any]]],
 ) -> Optional[Dict[str, Any]]:
     """Validate structured operation inputs before client creation or fan-out.
 
@@ -1282,7 +1287,7 @@ def _validate_parseable_params(
 
     if operation in _PREVIEW_API_NAMES:
         request = _rule_preview_request(
-            str(rule_type), str(recommended_action_types), organization_scope, criteria
+            str(rule_type), recommended_action_types or '', organization_scope, criteria
         )
         # organizationScope is optional in the model, but AWS rejects an OrganizationRule
         # without it in every region.
@@ -1303,7 +1308,9 @@ def _validate_parseable_params(
     return None
 
 
-def _validate_filters(operation: str, filters: Optional[str]) -> Optional[Dict[str, Any]]:
+def _validate_filters(
+    operation: str, filters: Optional[Union[str, List[Dict[str, Any]]]]
+) -> Optional[Dict[str, Any]]:
     """Validate the `filters` JSON string and its filter names for an operation.
 
     Returns a friendly error response (rather than surfacing a raw JSON error or an

@@ -34,7 +34,7 @@ from ..utilities.time_utils import (
 )
 from datetime import datetime, timezone
 from fastmcp import Context
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 
 # ===== Formatting helpers =====
@@ -504,7 +504,7 @@ async def list_accounts(
 async def list_automation_events(
     ctx: Context,
     client: Any,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     start_time: Optional[str] = None,
     end_time: Optional[str] = None,
     max_items: Optional[int] = None,
@@ -515,7 +515,7 @@ async def list_automation_events(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional JSON string list of {name, values} filter objects.
+        filters: Optional list (or JSON string) of {name, values} filter objects.
             Valid filter names: AccountId, ResourceType, EventType, EventStatus.
         start_time: Optional inclusive start of the time range (YYYY-MM-DD or
             YYYY-MM-DDTHH:MM:SS, interpreted as UTC).
@@ -566,7 +566,7 @@ async def list_automation_event_steps(
 async def list_automation_event_summaries(
     ctx: Context,
     client: Any,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     max_items: Optional[int] = None,
@@ -577,7 +577,7 @@ async def list_automation_event_summaries(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional JSON string list of {name, values} filter objects.
+        filters: Optional list (or JSON string) of {name, values} filter objects.
             Valid filter names: AccountId, ResourceType, EventType, EventStatus.
         start_date: Optional inclusive start date string for filtering.
         end_date: Optional exclusive end date string for filtering.
@@ -631,7 +631,7 @@ def _format_event_summary(summary: Dict[str, Any]) -> Dict[str, Any]:
 async def list_automation_rules(
     ctx: Context,
     client: Any,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -640,7 +640,7 @@ async def list_automation_rules(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional JSON string list of {name, values} filter objects.
+        filters: Optional list (or JSON string) of {name, values} filter objects.
             Valid filter names: Name, RecommendedActionType, Status, RuleType,
             OrganizationConfigurationRuleApplyOrder, AccountId.
         max_items: Total number of items to return. None fetches every page.
@@ -674,7 +674,7 @@ async def list_automation_rules(
 async def list_recommended_actions(
     ctx: Context,
     client: Any,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -683,7 +683,7 @@ async def list_recommended_actions(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional JSON string list of {name, values} filter objects.
+        filters: Optional list (or JSON string) of {name, values} filter objects.
             Valid filter names: ResourceType, RecommendedActionType, ResourceId,
             LookBackPeriodInDays, CurrentResourceDetailsEbsVolumeType, ResourceTagsKey,
             ResourceTagsValue, AccountId, RestartNeeded.
@@ -705,7 +705,7 @@ async def list_recommended_actions(
 async def list_recommended_action_summaries(
     ctx: Context,
     client: Any,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -714,7 +714,7 @@ async def list_recommended_action_summaries(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional JSON string list of {name, values} filter objects.
+        filters: Optional list (or JSON string) of {name, values} filter objects.
             Same valid filter names as list_recommended_actions.
         max_items: Total number of items to return. None fetches every page.
         next_token: Optional pagination token from a previous response.
@@ -739,9 +739,9 @@ async def list_automation_rule_preview(
     ctx: Context,
     client: Any,
     rule_type: str,
-    recommended_action_types: str,
-    organization_scope: Optional[str] = None,
-    criteria: Optional[str] = None,
+    recommended_action_types: Union[str, List[str]],
+    organization_scope: Optional[Union[str, Dict[str, Any]]] = None,
+    criteria: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -753,8 +753,8 @@ async def list_automation_rule_preview(
         rule_type: The type of rule ('OrganizationRule' or 'AccountRule'). Required.
         recommended_action_types: JSON string array of recommended action types to
             include. Required.
-        organization_scope: Optional JSON string with an accountIds list.
-        criteria: Optional JSON string of the rule criteria conditions.
+        organization_scope: Optional object or JSON string with an accountIds list.
+        criteria: Optional object (or JSON string) of the rule criteria conditions.
         max_items: Total number of items to return. None fetches every page.
         next_token: Optional pagination token from a previous response.
 
@@ -781,9 +781,9 @@ async def list_automation_rule_preview_summaries(
     ctx: Context,
     client: Any,
     rule_type: str,
-    recommended_action_types: str,
-    organization_scope: Optional[str] = None,
-    criteria: Optional[str] = None,
+    recommended_action_types: Union[str, List[str]],
+    organization_scope: Optional[Union[str, Dict[str, Any]]] = None,
+    criteria: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -795,8 +795,8 @@ async def list_automation_rule_preview_summaries(
         rule_type: The type of rule ('OrganizationRule' or 'AccountRule'). Required.
         recommended_action_types: JSON string array of recommended action types to
             include. Required.
-        organization_scope: Optional JSON string with an accountIds list.
-        criteria: Optional JSON string of the rule criteria conditions.
+        organization_scope: Optional object or JSON string with an accountIds list.
+        criteria: Optional object (or JSON string) of the rule criteria conditions.
         max_items: Total number of items to return. None fetches every page.
         next_token: Optional pagination token from a previous response.
 
@@ -883,7 +883,7 @@ async def _paginate(
 async def _collect_automation_events(
     ctx: Context,
     client: Any,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     start_time: Optional[str] = None,
     end_time: Optional[str] = None,
     max_items: Optional[int] = None,
@@ -941,7 +941,7 @@ async def _collect_automation_event_steps(
 async def _collect_automation_event_summaries(
     ctx: Context,
     client: Any,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     max_items: Optional[int] = None,
@@ -976,7 +976,7 @@ async def _collect_automation_event_summaries(
 async def _collect_recommended_actions(
     ctx: Context,
     client: Any,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -1005,7 +1005,7 @@ async def _collect_recommended_actions(
 async def _collect_recommended_action_summaries(
     ctx: Context,
     client: Any,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -1033,9 +1033,9 @@ async def _collect_recommended_action_summaries(
 
 def _rule_preview_request(
     rule_type: str,
-    recommended_action_types: str,
-    organization_scope: Optional[str],
-    criteria: Optional[str],
+    recommended_action_types: Union[str, List[str]],
+    organization_scope: Optional[Union[str, Dict[str, Any]]],
+    criteria: Optional[Union[str, Dict[str, Any]]],
 ) -> Dict[str, Any]:
     """Build the request shared by the two rule preview operations."""
     request_params: Dict[str, Any] = {
@@ -1076,9 +1076,9 @@ async def _collect_automation_rule_preview(
     ctx: Context,
     client: Any,
     rule_type: str,
-    recommended_action_types: str,
-    organization_scope: Optional[str] = None,
-    criteria: Optional[str] = None,
+    recommended_action_types: Union[str, List[str]],
+    organization_scope: Optional[Union[str, Dict[str, Any]]] = None,
+    criteria: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -1102,9 +1102,9 @@ async def _collect_automation_rule_preview_summaries(
     ctx: Context,
     client: Any,
     rule_type: str,
-    recommended_action_types: str,
-    organization_scope: Optional[str] = None,
-    criteria: Optional[str] = None,
+    recommended_action_types: Union[str, List[str]],
+    organization_scope: Optional[Union[str, Dict[str, Any]]] = None,
+    criteria: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:

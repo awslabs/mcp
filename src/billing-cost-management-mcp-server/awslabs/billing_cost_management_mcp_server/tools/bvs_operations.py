@@ -36,7 +36,7 @@ from ..utilities.time_utils import (
 )
 from datetime import datetime, timezone
 from fastmcp import Context
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 # AWS Billing is a global service that operates in us-east-1
@@ -207,9 +207,9 @@ async def list_billing_views(
     ctx: Context,
     active_after_inclusive: Optional[str] = None,
     active_before_inclusive: Optional[str] = None,
-    arns: Optional[str] = None,
-    billing_view_types: Optional[str] = None,
-    names: Optional[str] = None,
+    arns: Optional[Union[str, List[str]]] = None,
+    billing_view_types: Optional[Union[str, List[str]]] = None,
+    names: Optional[Union[str, List[Dict[str, Any]]]] = None,
     owner_account_id: Optional[str] = None,
     source_account_id: Optional[str] = None,
     max_items: Optional[int] = None,
@@ -233,12 +233,12 @@ async def list_billing_views(
             Must be used together with active_after_inclusive, later than it and in the
             same UTC calendar month. A date-only value means 00:00:00 of that day;
             use YYYY-MM-DDT23:59:59 to include the whole day.
-        arns: Optional JSON string containing a list of billing view ARNs to filter by
+        arns: Optional list or JSON string of billing view ARNs to filter by
             (maximum 10 items).
-        billing_view_types: Optional JSON string containing a list of billing view types
+        billing_view_types: Optional list or JSON string of billing view types
             to filter by (PRIMARY, BILLING_GROUP, CUSTOM, BILLING_TRANSFER,
             BILLING_TRANSFER_SHOWBACK).
-        names: Optional JSON string containing a list of StringSearch objects with
+        names: Optional list or JSON string of StringSearch objects with
             searchOption and searchValue fields for filtering by name.
         owner_account_id: Optional owner account ID to filter by (12-digit AWS account ID).
         source_account_id: Optional 12-digit AWS account ID. The service returns only

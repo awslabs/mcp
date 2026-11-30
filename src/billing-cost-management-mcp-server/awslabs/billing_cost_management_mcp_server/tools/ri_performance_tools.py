@@ -20,6 +20,7 @@ Updated to use shared utility functions.
 from ..utilities.aws_service_base import (
     PageSpec,
     create_aws_client,
+    empty_json_as_text,
     first_page_fields,
     format_response,
     get_date_range,
@@ -33,7 +34,7 @@ from ..utilities.aws_service_base import (
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from ..utilities.time_utils import monthly_period_note
 from fastmcp import Context, FastMCP
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 ri_performance_server = FastMCP(
@@ -194,10 +195,10 @@ async def ri_performance(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     granularity: str = 'DAILY',
-    metrics: Optional[str] = None,
-    group_by: Optional[str] = None,
-    filter: Optional[str] = None,
-    sort_by: Optional[str] = None,
+    metrics: Optional[Union[str, List[str]]] = None,
+    group_by: Optional[Union[str, List[Dict[str, Any]]]] = None,
+    filter: Optional[Union[str, Dict[str, Any]]] = None,
+    sort_by: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
     max_pages: Optional[int] = None,
@@ -210,10 +211,10 @@ async def ri_performance(
         start_date: Start date in YYYY-MM-DD format (inclusive). Defaults to 30 days ago if not provided.
         end_date: End date in YYYY-MM-DD format (exclusive). Defaults to today if not provided.
         granularity: Time granularity of the data (DAILY or MONTHLY). Defaults to DAILY. Ignored when group_by is provided (granularity and group_by are mutually exclusive).
-        metrics: get_reservation_coverage only. List of metrics to retrieve as a JSON string (e.g., '["Hour", "Cost"]'). Valid values are Hour, Unit and Cost; Unit is EC2 only. Defaults to Hour only. get_reservation_utilization rejects it: it has no metric selection and returns all of its utilization figures.
-        group_by: Optional grouping as a JSON string. For coverage: AZ, CACHE_ENGINE, DATABASE_ENGINE, DEPLOYMENT_OPTION, INSTANCE_TYPE, INSTANCE_TYPE_FAMILY, LINKED_ACCOUNT, PLATFORM, REGION, or TENANCY, depending on the service (see the tool description) (SERVICE is NOT valid — filter on it instead). For utilization: SUBSCRIPTION_ID only.
-        filter: Optional filter as a JSON string (e.g., by service, region, or instance type). SERVICE defaults to EC2 when omitted; valid coverage SERVICE values are "Amazon Elastic Compute Cloud - Compute", "Amazon Relational Database Service", "Amazon ElastiCache", "Amazon MemoryDB", "Amazon Redshift", "Amazon OpenSearch Service", and "Amazon Elasticsearch Service" (use the full display name, not "EC2"/"RDS"); coverage takes one SERVICE value per call and rejects more. SubscriptionId values are numeric, not ARNs/UUIDs. A wide grouped/DAILY query may exceed the result size cap (ToolResultOversized) — scope it with a filter, a shorter window, or MONTHLY granularity.
-        sort_by: Optional sort as a JSON string: '{"Key": "<key>", "SortOrder": "DESCENDING"}'. SortOrder is required: ASCENDING or DESCENDING, upper case only. Valid keys differ per operation (see SORTING in the tool description). get_reservation_utilization ignores sort_by without group_by (the response then carries a sort_by_note).
+        metrics: get_reservation_coverage only. Metrics to retrieve, as a list or a JSON string (e.g., '["Hour", "Cost"]'). Valid values are Hour, Unit and Cost; Unit is EC2 only. Defaults to Hour only. get_reservation_utilization rejects it: it has no metric selection and returns all of its utilization figures.
+        group_by: Optional grouping as a list or a JSON string. For coverage: AZ, CACHE_ENGINE, DATABASE_ENGINE, DEPLOYMENT_OPTION, INSTANCE_TYPE, INSTANCE_TYPE_FAMILY, LINKED_ACCOUNT, PLATFORM, REGION, or TENANCY, depending on the service (see the tool description) (SERVICE is NOT valid — filter on it instead). For utilization: SUBSCRIPTION_ID only.
+        filter: Optional filter as an object or a JSON string (e.g., by service, region, or instance type). SERVICE defaults to EC2 when omitted; valid coverage SERVICE values are "Amazon Elastic Compute Cloud - Compute", "Amazon Relational Database Service", "Amazon ElastiCache", "Amazon MemoryDB", "Amazon Redshift", "Amazon OpenSearch Service", and "Amazon Elasticsearch Service" (use the full display name, not "EC2"/"RDS"); coverage takes one SERVICE value per call and rejects more. SubscriptionId values are numeric, not ARNs/UUIDs. A wide grouped/DAILY query may exceed the result size cap (ToolResultOversized) — scope it with a filter, a shorter window, or MONTHLY granularity.
+        sort_by: Optional sort as an object or a JSON string: '{"Key": "<key>", "SortOrder": "DESCENDING"}'. SortOrder is required: ASCENDING or DESCENDING, upper case only. Valid keys differ per operation (see SORTING in the tool description). get_reservation_utilization ignores sort_by without group_by (the response then carries a sort_by_note).
         max_items: Total number of groups to return across all pages. Omit it to fetch every
             page within the time limit. Applies only to get_reservation_coverage with group_by set.
         next_token: The pagination.next_token from a previous response; continue with otherwise
@@ -224,6 +225,10 @@ async def ri_performance(
     Returns:
         Dict containing the reservation coverage/utilization information
     """
+    metrics = empty_json_as_text(metrics)
+    group_by = empty_json_as_text(group_by)
+    filter = empty_json_as_text(filter)
+    sort_by = empty_json_as_text(sort_by)
     try:
         await ctx.info(f'Reservation Coverage/Utilization operation: {operation}')
 
@@ -337,7 +342,7 @@ CE_GET_RESERVATION_COVERAGE = PageSpec(
 )
 
 
-def _parse_list(value: Optional[str], name: str) -> Any:
+def _parse_list(value: Optional[Union[str, List[Any]]], name: str) -> Any:
     """Parse a JSON array parameter. Omitted or an empty list ('[]') returns None.
 
     The API rejects an empty Metrics or GroupBy list, so '[]' means the same as omitting the
@@ -360,10 +365,10 @@ async def get_reservation_coverage(
     start_date: Optional[str],
     end_date: Optional[str],
     granularity: str,
-    metrics: Optional[str],
-    group_by: Optional[str],
-    filter_expr: Optional[str],
-    sort_by: Optional[str],
+    metrics: Optional[Union[str, List[str]]],
+    group_by: Optional[Union[str, List[Dict[str, Any]]]],
+    filter_expr: Optional[Union[str, Dict[str, Any]]],
+    sort_by: Optional[Union[str, Dict[str, Any]]],
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
     max_pages: Optional[int] = None,
@@ -376,10 +381,10 @@ async def get_reservation_coverage(
         start_date: Start date for the query
         end_date: End date for the query
         granularity: Time granularity (DAILY/MONTHLY)
-        metrics: Metrics to retrieve as JSON string
-        group_by: Grouping dimensions as JSON string
-        filter_expr: Filter expression as JSON string
-        sort_by: Sort configuration as JSON string
+        metrics: Metrics to retrieve as a JSON string or the parsed value
+        group_by: Grouping dimensions as a JSON string or the parsed value
+        filter_expr: Filter expression as a JSON string or the parsed value
+        sort_by: Sort configuration as a JSON string or the parsed value
         max_items: Total number of groups to return. None fetches every page.
         next_token: The token from a previous response.
         max_pages: Not supported; set only to report a validation error.
@@ -535,13 +540,13 @@ async def get_reservation_utilization(
     start_date: Optional[str],
     end_date: Optional[str],
     granularity: str,
-    group_by: Optional[str],
-    filter_expr: Optional[str],
-    sort_by: Optional[str],
+    group_by: Optional[Union[str, List[Dict[str, Any]]]],
+    filter_expr: Optional[Union[str, Dict[str, Any]]],
+    sort_by: Optional[Union[str, Dict[str, Any]]],
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
     max_pages: Optional[int] = None,
-    metrics: Optional[str] = None,
+    metrics: Optional[Union[str, List[str]]] = None,
 ) -> Dict[str, Any]:
     """Retrieves reservation utilization data using the AWS Cost Explorer API.
 
@@ -551,9 +556,9 @@ async def get_reservation_utilization(
         start_date: Start date for the query
         end_date: End date for the query
         granularity: Time granularity (DAILY/MONTHLY)
-        group_by: Grouping dimensions as JSON string
-        filter_expr: Filter expression as JSON string
-        sort_by: Sort configuration as JSON string
+        group_by: Grouping dimensions as a JSON string or the parsed value
+        filter_expr: Filter expression as a JSON string or the parsed value
+        sort_by: Sort configuration as a JSON string or the parsed value
         max_items: Not supported with group_by, where pages have a fixed size of 500 groups;
             set only to report a validation error. Ignored without group_by.
         next_token: The token from a previous response. Ignored without group_by.

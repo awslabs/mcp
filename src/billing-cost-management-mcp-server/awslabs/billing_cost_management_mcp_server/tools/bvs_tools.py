@@ -19,7 +19,7 @@ retrieving billing view metadata, listing billing views, listing source views,
 and retrieving resource-based policies.
 """
 
-from ..utilities.aws_service_base import handle_aws_error
+from ..utilities.aws_service_base import empty_json_as_text, handle_aws_error
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from .bvs_operations import (
     get_billing_view as _get_billing_view,
@@ -37,7 +37,7 @@ from .bvs_operations import (
     list_source_views_for_billing_view as _list_source_views_for_billing_view,
 )
 from fastmcp import Context, FastMCP
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 bvs_server = FastMCP(
@@ -168,9 +168,9 @@ async def list_billing_views(
     ctx: Context,
     active_after_inclusive: Optional[str] = None,
     active_before_inclusive: Optional[str] = None,
-    arns: Optional[str] = None,
-    billing_view_types: Optional[str] = None,
-    names: Optional[str] = None,
+    arns: Optional[Union[str, List[str]]] = None,
+    billing_view_types: Optional[Union[str, List[str]]] = None,
+    names: Optional[Union[str, List[Dict[str, Any]]]] = None,
     owner_account_id: Optional[str] = None,
     source_account_id: Optional[str] = None,
     max_items: Optional[int] = None,
@@ -189,12 +189,12 @@ async def list_billing_views(
             Must be provided together with active_after_inclusive, later than it and in
             the same UTC calendar month. A date-only value means 00:00:00 of that day;
             use YYYY-MM-DDT23:59:59 to include the whole day.
-        arns: Optional JSON string containing a list of billing view ARNs to filter by.
+        arns: Optional list (or JSON string) of billing view ARNs to filter by.
             Maximum 10 items.
-        billing_view_types: Optional JSON string containing a list of billing view types.
+        billing_view_types: Optional list (or JSON string) of billing view types.
             Valid values: PRIMARY, BILLING_GROUP, CUSTOM, BILLING_TRANSFER,
             BILLING_TRANSFER_SHOWBACK.
-        names: Optional JSON string containing a list of StringSearch objects.
+        names: Optional list (or JSON string) of StringSearch objects.
             Each object has searchOption (valid value: STARTS_WITH) and searchValue
             (1-128 characters). Fixed number of 1 item. The prefix match is case-sensitive.
         owner_account_id: Optional owner account ID to filter by (12-digit AWS account ID).
@@ -209,6 +209,9 @@ async def list_billing_views(
     Returns:
         Dict containing the list of billing views.
     """
+    arns = empty_json_as_text(arns)
+    billing_view_types = empty_json_as_text(billing_view_types)
+    names = empty_json_as_text(names)
     try:
         return await _list_billing_views(
             ctx,

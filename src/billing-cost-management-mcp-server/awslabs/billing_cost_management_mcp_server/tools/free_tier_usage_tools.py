@@ -20,6 +20,7 @@ Updated to use shared utility functions.
 from ..utilities.aws_service_base import (
     PageSpec,
     create_aws_client,
+    empty_json_as_text,
     format_response,
     handle_aws_error,
     paginate_aws_items,
@@ -30,7 +31,7 @@ from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from ..utilities.time_utils import format_timestamp_to_utc_iso
 from botocore.exceptions import ClientError
 from fastmcp import Context, FastMCP
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 # GetFreeTierUsage returns up to 1,000 usage rows per page.
@@ -73,7 +74,7 @@ SUMMARY (`data.summary`):
 - forecast_exceeds_limit_items lists rows still under the limit whose month-end forecast (forecastedUsageAmount) reaches 99.9% or more of it, highest first. The forecast is month-to-date usage projected in a straight line to month end, so early in the month it can greatly overstate. Rows already at the limit are not repeated there.
 - Each item is one row, with its `forecast`, `region` and `free_tier_type`, and `forecast_percentage` when the forecast is at least the actual usage (the API defaults the forecast to 0, and a forecast below actual usage is not a real one). One service can have a row per region, so read `region` before saying which limit is reached. free_tier_type tells whether the offer ends ("12 Months Free", "Free Trial") or does not ("Always Free"); an empty one says neither.
 
-FILTER (optional JSON string):
+FILTER (optional object or JSON string):
 - Shape: {"Dimensions": {"Key": "SERVICE", "Values": ["AmazonSNS"], "MatchOptions": ["EQUALS"]}}. MatchOptions is required and takes exactly one option. A row matches if it matches any of the Values.
 - Combine filters with {"And": [...]} or {"Or": [...]} (at least 2 filters each) or {"Not": {...}}. Each object holds exactly one of Dimensions, And, Or, Not.
 - Keys SERVICE, OPERATION, USAGE_TYPE, REGION, FREE_TIER_TYPE and DESCRIPTION take EQUALS, STARTS_WITH, ENDS_WITH or CONTAINS. Matching ignores case and spaces, so "awslambda" matches "AWS Lambda".
@@ -106,7 +107,7 @@ This tool is read-only: it cannot change the account's plan.
 async def free_tier_usage(
     ctx: Context,
     operation: str = 'get_free_tier_usage',
-    filter: Optional[str] = None,
+    filter: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -116,13 +117,14 @@ async def free_tier_usage(
         ctx: The MCP context object
         operation: The operation to perform: 'get_free_tier_usage', 'get_account_plan_state' or
             'list_account_activities'
-        filter: Optional filter as a JSON string, in the shape the description gives.
+        filter: Optional filter as an object or a JSON string, in the shape the description gives.
         max_items: Total rows to return (usage rows or activities). None fetches every page.
         next_token: Continuation token from a previous response.
 
     Returns:
         Dict containing the operation's result
     """
+    filter = empty_json_as_text(filter)
     try:
         await ctx.info(f'Free Tier Usage operation: {operation}')
 
@@ -273,7 +275,7 @@ async def list_account_activities(
 async def get_free_tier_usage_data(
     ctx: Context,
     freetier_client: Any,
-    filter_expr: Optional[str],
+    filter_expr: Optional[Union[str, Dict[str, Any]]],
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -282,7 +284,7 @@ async def get_free_tier_usage_data(
     Args:
         ctx: The MCP context
         freetier_client: Free Tier API client
-        filter_expr: Optional filter as JSON string
+        filter_expr: Optional filter as a JSON string or the parsed value
         max_items: Total usage rows to return. None fetches every page.
         next_token: Continuation token from a previous response.
 

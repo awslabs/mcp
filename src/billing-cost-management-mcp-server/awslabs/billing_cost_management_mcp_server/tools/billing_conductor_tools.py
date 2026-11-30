@@ -19,7 +19,7 @@ billing groups, account associations, cost reports, pricing rules/plans,
 custom line items, and billing transfer preferences.
 """
 
-from ..utilities.aws_service_base import handle_aws_error
+from ..utilities.aws_service_base import empty_json_as_text, handle_aws_error
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from .billing_conductor_operations import (
     get_billing_group_cost_report as _get_billing_group_cost_report,
@@ -58,7 +58,7 @@ from .billing_conductor_operations import (
     list_resources_associated_to_custom_line_item as _list_resources_associated_to_cli,
 )
 from fastmcp import Context, FastMCP
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 billing_conductor_server = FastMCP(
@@ -111,7 +111,7 @@ Example 2 (with filter): {"filters": "{\\"Statuses\\": [\\"ACTIVE\\"], \\"Billin
 async def list_billing_groups(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -122,7 +122,7 @@ async def list_billing_groups(
         billing_period: Optional billing period in YYYY-MM format (e.g., "2025-01").
             If not provided, the current billing period is used.
             A month after the current month (UTC) returns a projection (billing_period_is_future).
-        filters: Optional JSON string containing filter criteria. Supported filters:
+        filters: Optional object (or JSON string) containing filter criteria. Supported filters:
             - Arns: List of billing group ARNs to retrieve
             - Names: Exactly one name search object with SearchOption "STARTS_WITH" and
               SearchValue (a case-sensitive prefix)
@@ -138,6 +138,7 @@ async def list_billing_groups(
     Returns:
         Dict containing the billing group information.
     """
+    filters = empty_json_as_text(filters)
     try:
         return await _list_billing_groups(ctx, billing_period, filters, max_items, next_token)
     except Exception as e:
@@ -187,7 +188,7 @@ Example 3 (by account IDs): {"filters": "{\\"AccountIds\\": [\\"123456789012\\",
 async def list_account_associations(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -198,7 +199,7 @@ async def list_account_associations(
         billing_period: Optional billing period in YYYY-MM format (e.g., "2025-01").
             If not provided, the current billing period is used.
             A month after the current month (UTC) returns a projection (billing_period_is_future).
-        filters: Optional JSON string containing filter criteria. Supported filters:
+        filters: Optional object (or JSON string) containing filter criteria. Supported filters:
             - AccountId: A single AWS account ID (12 digits). Not with AccountIds.
             - AccountIds: List of AWS account IDs (up to 30, each 12 digits). Not with AccountId.
             - Association: One of "MONITORED", "UNMONITORED", or a full billing group ARN
@@ -208,6 +209,7 @@ async def list_account_associations(
     Returns:
         Dict containing the account association information.
     """
+    filters = empty_json_as_text(filters)
     try:
         return await _list_account_associations(
             ctx, billing_period, filters, max_items, next_token
@@ -257,7 +259,7 @@ Example 2 (with filter): {"filters": "{\\"BillingGroupArns\\": [\\"arn:aws:billi
 async def list_billing_group_cost_reports(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -268,7 +270,7 @@ async def list_billing_group_cost_reports(
         billing_period: Optional billing period in YYYY-MM format (e.g., "2025-01").
             If not provided, the current billing period is used.
             A month after the current month (UTC) fails with validation_error.
-        filters: Optional JSON string containing filter criteria. Supported filters:
+        filters: Optional object (or JSON string) containing filter criteria. Supported filters:
             - BillingGroupArns: List of billing group ARNs (minimum 1, maximum 100)
         max_items: Optional total number of items to return. Omit it to fetch every page.
         next_token: Optional pagination token from a previous response.
@@ -276,6 +278,7 @@ async def list_billing_group_cost_reports(
     Returns:
         Dict containing the billing group cost report information.
     """
+    filters = empty_json_as_text(filters)
     try:
         return await _list_billing_group_cost_reports(
             ctx, billing_period, filters, max_items, next_token
@@ -338,8 +341,8 @@ Example 2: {"arn": "arn:aws:billingconductor::123456789012:billinggroup/abcdef12
 async def get_billing_group_cost_report(
     ctx: Context,
     arn: str,
-    billing_period_range: Optional[str] = None,
-    group_by: Optional[str] = None,
+    billing_period_range: Optional[Union[str, Dict[str, Any]]] = None,
+    group_by: Optional[Union[str, List[str]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -348,10 +351,10 @@ async def get_billing_group_cost_report(
     Args:
         ctx: The MCP context object
         arn: The ARN that uniquely identifies the billing group.
-        billing_period_range: Optional JSON string with InclusiveStartBillingPeriod and
+        billing_period_range: Optional object (or JSON string) with InclusiveStartBillingPeriod and
             ExclusiveEndBillingPeriod (YYYY-MM, end month excluded, up to 12 months). Omitted:
             the current month, month-to-date.
-        group_by: Optional JSON string with attributes to group by ("PRODUCT_NAME", "BILLING_PERIOD").
+        group_by: Optional list (or JSON string) of attributes to group by ("PRODUCT_NAME", "BILLING_PERIOD").
             Include "BILLING_PERIOD" for one row per month; without it a multi-month range is summed.
         max_items: Optional total number of items to return. Omit it to fetch every page.
             A max_items below 200 can return up to 200, the service's smallest page.
@@ -360,6 +363,8 @@ async def get_billing_group_cost_report(
     Returns:
         Dict containing the billing group cost report results.
     """
+    billing_period_range = empty_json_as_text(billing_period_range)
+    group_by = empty_json_as_text(group_by)
     try:
         return await _get_billing_group_cost_report(
             ctx, arn, billing_period_range, group_by, max_items, next_token
@@ -408,7 +413,7 @@ Example 2 (with filter): {"filters": "{\\"Names\\": [\\"MyCustomLineItem\\"]}", 
 async def list_custom_line_items(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -418,13 +423,14 @@ async def list_custom_line_items(
         ctx: The MCP context object
         billing_period: Optional billing period in YYYY-MM format (e.g., "2025-01").
             A month after the current month (UTC) returns a projection (billing_period_is_future).
-        filters: Optional JSON string with filter criteria (AccountIds, Arns, BillingGroups, Names).
+        filters: Optional object (or JSON string) with filter criteria (AccountIds, Arns, BillingGroups, Names).
         max_items: Optional total number of items to return. Omit it to fetch every page.
         next_token: Optional pagination token from a previous response.
 
     Returns:
         Dict containing the custom line item information.
     """
+    filters = empty_json_as_text(filters)
     try:
         return await _list_custom_line_items(ctx, billing_period, filters, max_items, next_token)
     except Exception as e:
@@ -457,7 +463,7 @@ Example 2: {"arn": "...", "filters": "{\\"BillingPeriodRange\\": {\\"StartBillin
 async def list_custom_line_item_versions(
     ctx: Context,
     arn: str,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -466,13 +472,14 @@ async def list_custom_line_item_versions(
     Args:
         ctx: The MCP context object
         arn: The ARN for the custom line item. Required.
-        filters: Optional JSON string with filter criteria (BillingPeriodRange).
+        filters: Optional object (or JSON string) with filter criteria (BillingPeriodRange).
         max_items: Optional total number of items to return. Omit it to fetch every page.
         next_token: Optional pagination token from a previous response.
 
     Returns:
         Dict containing the custom line item version information.
     """
+    filters = empty_json_as_text(filters)
     try:
         return await _list_custom_line_item_versions(ctx, arn, filters, max_items, next_token)
     except Exception as e:
@@ -514,7 +521,7 @@ async def list_resources_associated_to_custom_line_item(
     ctx: Context,
     arn: str,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -525,13 +532,14 @@ async def list_resources_associated_to_custom_line_item(
         arn: The ARN of the custom line item. Required.
         billing_period: Optional billing period in YYYY-MM format.
             A month after the current month (UTC) returns a projection (billing_period_is_future).
-        filters: Optional JSON string with filter criteria (Relationship).
+        filters: Optional object (or JSON string) with filter criteria (Relationship).
         max_items: Optional total number of items to return. Omit it to fetch every page.
         next_token: Optional pagination token from a previous response.
 
     Returns:
         Dict containing the associated resource information.
     """
+    filters = empty_json_as_text(filters)
     try:
         return await _list_resources_associated_to_cli(
             ctx, arn, billing_period, filters, max_items, next_token
@@ -574,7 +582,7 @@ Example 2: {"filters": "{\\"Arns\\": [\\"arn:aws:billingconductor::123456789012:
 async def list_pricing_rules(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -584,13 +592,14 @@ async def list_pricing_rules(
         ctx: The MCP context object
         billing_period: Optional billing period in YYYY-MM format.
             A month after the current month (UTC) returns a projection (billing_period_is_future).
-        filters: Optional JSON string with filter criteria (Arns).
+        filters: Optional object (or JSON string) with filter criteria (Arns).
         max_items: Optional total number of items to return. Omit it to fetch every page.
         next_token: Optional pagination token from a previous response.
 
     Returns:
         Dict containing the pricing rule information.
     """
+    filters = empty_json_as_text(filters)
     try:
         return await _list_pricing_rules(ctx, billing_period, filters, max_items, next_token)
     except Exception as e:
@@ -627,7 +636,7 @@ Example 2: {"filters": "{\\"Arns\\": [\\"arn:aws:billingconductor::123456789012:
 async def list_pricing_plans(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -637,13 +646,14 @@ async def list_pricing_plans(
         ctx: The MCP context object
         billing_period: Optional billing period in YYYY-MM format.
             A month after the current month (UTC) returns a projection (billing_period_is_future).
-        filters: Optional JSON string with filter criteria (Arns).
+        filters: Optional object (or JSON string) with filter criteria (Arns).
         max_items: Optional total number of items to return. Omit it to fetch every page.
         next_token: Optional pagination token from a previous response.
 
     Returns:
         Dict containing the pricing plan information.
     """
+    filters = empty_json_as_text(filters)
     try:
         return await _list_pricing_plans(ctx, billing_period, filters, max_items, next_token)
     except Exception as e:

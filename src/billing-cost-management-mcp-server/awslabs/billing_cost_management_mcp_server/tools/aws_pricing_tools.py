@@ -17,7 +17,7 @@
 Updated to use shared utility functions.
 """
 
-from ..utilities.aws_service_base import format_response, handle_aws_error
+from ..utilities.aws_service_base import empty_json_as_text, format_response, handle_aws_error
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 
 # Import operation handlers from local module
@@ -29,7 +29,7 @@ from .aws_pricing_operations import (
     get_service_codes,
 )
 from fastmcp import Context, FastMCP
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 aws_pricing_server = FastMCP(
@@ -87,7 +87,7 @@ async def aws_pricing(
     operation: str,
     service_code: Optional[str] = None,
     attribute_name: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any], List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -98,13 +98,14 @@ async def aws_pricing(
         operation: The pricing operation to perform ('get_service_codes', 'get_service_attributes', 'get_attribute_values', 'get_pricing_from_api')
         service_code: AWS service code (e.g., 'AmazonEC2', 'AmazonS3', 'AmazonES'). Required for get_service_attributes, get_attribute_values, and get_pricing_from_api operations.
         attribute_name: Attribute name (e.g., 'instanceType', 'location', 'storageClass'). Required for get_attribute_values operation.
-        filters: Optional filters for pricing queries as a JSON string: an object of whole-value, case-insensitive matches, where a list value matches any of its values ('{"instanceType": ["m5.large", "m5.xlarge"], "regionCode": "us-east-1"}'), or the API's list of {"Field", "Type", "Value"} filters.
+        filters: Optional filters for pricing queries as an object, a list or a JSON string: an object of whole-value, case-insensitive matches, where a list value matches any of its values ('{"instanceType": ["m5.large", "m5.xlarge"], "regionCode": "us-east-1"}'), or the API's list of {"Field", "Type", "Value"} filters.
         max_items: Total items to return for the paginated operations. None fetches every page.
         next_token: Continuation token from a previous response of the same operation.
 
     Returns:
         Dict containing the pricing information
     """
+    filters = empty_json_as_text(filters)
     try:
         await ctx.info(f'AWS Pricing operation: {operation}')
 

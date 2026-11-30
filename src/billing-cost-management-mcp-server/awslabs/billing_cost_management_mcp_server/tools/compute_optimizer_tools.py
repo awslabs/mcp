@@ -23,6 +23,7 @@ import re
 from ..utilities.aws_service_base import (
     PageSpec,
     create_aws_client,
+    empty_json_as_text,
     format_response,
     handle_aws_error,
     paginate_aws_items,
@@ -36,7 +37,7 @@ from botocore import xform_name
 from botocore.exceptions import ClientError
 from fastmcp import Context, FastMCP
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 compute_optimizer_server = FastMCP(
@@ -177,12 +178,12 @@ async def compute_optimizer(
     operation: str,
     region: Optional[str] = None,
     max_items: Optional[int] = None,
-    filters: Optional[str] = None,
-    account_ids: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
+    account_ids: Optional[Union[str, List[str]]] = None,
     next_token: Optional[str] = None,
-    resource_arns: Optional[str] = None,
-    order_by: Optional[str] = None,
-    cpu_vendor_architectures: Optional[str] = None,
+    resource_arns: Optional[Union[str, List[str]]] = None,
+    order_by: Optional[Union[str, Dict[str, Any]]] = None,
+    cpu_vendor_architectures: Optional[Union[str, List[str]]] = None,
 ) -> Dict[str, Any]:
     """Retrieves recommendations from AWS Compute Optimizer.
 
@@ -192,22 +193,27 @@ async def compute_optimizer(
         region: AWS region to query (e.g., 'us-west-2'). Defaults to AWS_REGION env var or us-east-1.
         max_items: Total number of items to return across all pages. Omit it to fetch
             every page.
-        filters: Optional filter expression as JSON string
-        account_ids: Optional JSON array with a single AWS account ID, e.g. '["123456789012"]',
+        filters: Optional filter expression as a list or a JSON string
+        account_ids: Optional list (or JSON string) with a single AWS account ID, e.g. '["123456789012"]',
             or the bare ID
         next_token: The pagination.next_token from a previous response; continue with
             otherwise identical parameters.
-        resource_arns: Optional JSON array of resource ARNs to return recommendations for
-        order_by: get_idle_recommendations only. Optional JSON object
+        resource_arns: Optional list (or JSON string) of resource ARNs to return recommendations for
+        order_by: get_idle_recommendations only. Optional object (or JSON string)
             {"dimension": "SavingsValue"|"SavingsValueAfterDiscount", "order": "Asc"|"Desc"};
             defaults to SavingsValueAfterDiscount, Desc
-        cpu_vendor_architectures: EC2, Auto Scaling group, and RDS only. Optional JSON
-            array of CURRENT and/or AWS_ARM64, sent as
+        cpu_vendor_architectures: EC2, Auto Scaling group, and RDS only. Optional list (or JSON string)
+            of CURRENT and/or AWS_ARM64, sent as
             recommendationPreferences.cpuVendorArchitectures; the API defaults to CURRENT
 
     Returns:
         Dict containing the Compute Optimizer recommendations
     """
+    filters = empty_json_as_text(filters)
+    account_ids = empty_json_as_text(account_ids)
+    resource_arns = empty_json_as_text(resource_arns)
+    order_by = empty_json_as_text(order_by)
+    cpu_vendor_architectures = empty_json_as_text(cpu_vendor_architectures)
     # Get context logger for consistent logging
     ctx_logger = get_context_logger(ctx, __name__)
 
@@ -520,14 +526,14 @@ async def compute_optimizer(
         return await handle_aws_error(ctx, e, operation, 'Compute Optimizer')
 
 
-def _parse_resource_arns(resource_arns: Optional[str]) -> Optional[List[str]]:
+def _parse_resource_arns(resource_arns: Optional[Union[str, List[str]]]) -> Optional[List[str]]:
     """Parse the resource_arns JSON array into a list of ARN strings.
 
     A single unwrapped ARN is accepted too, since callers sometimes pass one bare.
     """
     if not resource_arns:
         return None
-    if resource_arns.strip().startswith('arn:'):
+    if isinstance(resource_arns, str) and resource_arns.strip().startswith('arn:'):
         parsed: Any = [resource_arns.strip()]
     else:
         parsed = parse_json(resource_arns, 'resource_arns')
@@ -538,18 +544,19 @@ def _parse_resource_arns(resource_arns: Optional[str]) -> Optional[List[str]]:
     return parsed or None
 
 
-def _parse_account_ids(account_ids: str) -> List[str]:
+def _parse_account_ids(account_ids: Union[str, List[str]]) -> List[str]:
     """Parse account_ids into the list of ID strings the API expects.
 
     Bare IDs are accepted too, alone or separated by commas or spaces. They are kept as
     text: JSON would read 123456789012 as a number (which botocore rejects) and cannot read
     012345678901 at all.
     """
-    text = account_ids.strip()
-    if re.fullmatch(r'[0-9]+(?:[\s,]+[0-9]+)*', text):
-        parsed: Any = re.split(r'[\s,]+', text)
+    if isinstance(account_ids, list):
+        parsed: Any = account_ids
+    elif re.fullmatch(r'[0-9]+(?:[\s,]+[0-9]+)*', account_ids.strip()):
+        parsed = re.split(r'[\s,]+', account_ids.strip())
     else:
-        parsed = parse_json(text, 'account_ids')
+        parsed = parse_json(account_ids.strip(), 'account_ids')
     if not isinstance(parsed, list):
         parsed = [parsed]
     if not all(isinstance(i, (str, int)) and not isinstance(i, bool) for i in parsed):
@@ -809,8 +816,8 @@ def _normalize_filters(operation: str, filters: Any) -> Tuple[Any, Optional[Dict
 
 def _build_request_params(
     operation: str,
-    filters: Optional[str],
-    account_ids: Optional[str],
+    filters: Optional[Union[str, List[Dict[str, Any]]]],
+    account_ids: Optional[Union[str, List[str]]],
     resource_arns: Optional[List[str]],
     arn_param: str,
     cpu_vendor_architectures: Optional[List[str]] = None,
@@ -856,7 +863,7 @@ def _build_request_params(
 
 
 def _resolve_cpu_vendor_architectures(
-    operation: str, cpu_vendor_architectures: str
+    operation: str, cpu_vendor_architectures: Union[str, List[str]]
 ) -> Tuple[Optional[List[str]], Optional[Dict[str, Any]]]:
     """Parse cpu_vendor_architectures onto the API's enum spelling.
 
@@ -867,8 +874,11 @@ def _resolve_cpu_vendor_architectures(
         (architectures, None), or (None, error response) for an invalid value.
     """
     valid = list(_CPU_VENDOR_ARCHITECTURES)
-    text = cpu_vendor_architectures.strip()
-    parsed: Any = parse_json(text, 'cpu_vendor_architectures') if text.startswith('[') else [text]
+    if isinstance(cpu_vendor_architectures, list):
+        parsed: Any = cpu_vendor_architectures
+    else:
+        text = cpu_vendor_architectures.strip()
+        parsed = parse_json(text, 'cpu_vendor_architectures') if text.startswith('[') else [text]
     if not isinstance(parsed, list) or not parsed:
         return None, _error_response(
             operation,
@@ -894,7 +904,7 @@ def _resolve_cpu_vendor_architectures(
 
 
 def _resolve_idle_order_by(
-    order_by: Optional[str],
+    order_by: Optional[Union[str, Dict[str, Any]]],
 ) -> Tuple[Dict[str, str], Optional[Dict[str, Any]]]:
     """Resolve the idle order_by input onto the API's orderBy, filling in the defaults.
 
@@ -1459,8 +1469,8 @@ async def get_rds_recommendations(
         ctx: MCP context
         co_client: AWS Compute Optimizer client
         max_items: Total number of recommendations to return; None fetches every page
-        filters: Optional filters as JSON string
-        account_ids: Optional list of account IDs as JSON string
+        filters: Optional filters as a JSON string or the parsed value
+        account_ids: Optional list of account IDs as a JSON string or the parsed value
         next_token: The pagination.next_token from a previous response
         resource_arns: Optional list of RDS DB instance or cluster ARNs
         cpu_vendor_architectures: Optional resolved list for
