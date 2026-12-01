@@ -62,3 +62,16 @@ MAX_SQL_LEN = 65_536
 # How long the stored discovery answers every lookup, a cluster's absence included, before the
 # control plane is asked again.
 CLUSTER_RESOLVE_TTL = 300
+
+# Compute types. Discovery writes the first two. Express is not discovered: it is addressed by
+# EXPRESS_IDENTIFIER as the cluster identifier together with CLUSTER_TYPE_EXPRESS. Not named a
+# token, which bandit reads as a hardcoded password.
+EXPRESS_IDENTIFIER = 'Express'
+CLUSTER_TYPE_PROVISIONED = 'provisioned'
+CLUSTER_TYPE_SERVERLESS = 'serverless'
+CLUSTER_TYPE_EXPRESS = 'express'
+
+# How a request without a session addresses Express: its workgroup, and the database it
+# connects to unless an execute_query statement names an external database.
+EXPRESS_WORKGROUP = 'express-default'
+EXPRESS_DATABASE = 'dev'

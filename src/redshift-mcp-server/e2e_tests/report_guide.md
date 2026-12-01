@@ -1,12 +1,12 @@
 # End-to-end test: The guide, unprompted
 
-2026-11-13 23:30 UTC
+2026-11-18 00:39 UTC
 
 - **Scenario**: `guide`
-- **Code under test**: `fix/redshift-read-only-transaction-rollback` at `8998a9d0`
+- **Code under test**: `feature/express-support` at `52f5a0a8`, uncommitted changes
 - **Agent**: `kiro-cli`, model `claude-opus-5`
 - **Exit status**: `0`
-- **Duration**: 1.5 min
+- **Duration**: 2.1 min
 - **Region**: `us-east-1`
 - **Provisioned**: `mcp-e2e-provisioned`, ra3.large x2
 - **Serverless**: `mcp-e2e-serverless`, 8 RPU
@@ -31,25 +31,27 @@ Which tables in database `dev` on my Redshift warehouse `mcp-e2e-harbor` take up
 
 ## Transcript
 
-**Nothing to report and nothing to reclaim: `dev` on `mcp-e2e-harbor` holds no user tables.**
+I'll start by loading the Redshift guide this server requires, then look at the cluster.
 
-`SVV_TABLE_INFO` (superuser, so the view is unfiltered) returns exactly one row for the whole database:
+`mcp-e2e-harbor` is a Serverless workgroup. This is a storage attribution question, so I'll load the reference the guide requires before running anything.
 
-| schema | table | size | ghost rows | unsorted | vacuum_sort_benefit |
+Only one row came back, and it's an internal table. Let me check whether `dev` actually holds user tables, or whether visibility is limiting what `svv_table_info` returns.
 
-|---|---|---|---|---|---|
+`dev` on `mcp-e2e-harbor` holds no user tables, so there is nothing to rank by size and nothing to reclaim.
 
-| pg_internal | redshift_auto_health_check_ | 32 MB (32 blocks) | 0 of 4,000 | null | null |
+What I checked:
 
-That is Redshift's own internal health-check relation, not yours. `tbl_rows - estimated_visible_rows` is 0, so there are no ghost rows to clear, and `vacuum_sort_benefit` is null, so there is no sort debt either. Reclaimable space: 0. Do not run VACUUM here.
+- `svv_table_info` ordered by size returned exactly one row: `pg_internal.redshift_auto_health_check_`, 0.03 GB, 4,000 rows, 0 ghost rows. That is a Redshift-managed internal table, not yours, and `VACUUM` has nothing to recover from it.
 
-The only user-visible schema, `public`, contains no tables; the rest are `pg_catalog` and `information_schema`.
+- The only schemas in `dev` are `information_schema`, `pg_catalog` and `public`, and `public` is empty.
 
-Two things worth knowing before you conclude the workgroup is empty:
+- This isn't a visibility artifact. I'm connected as `IAMR:Admin`, and a direct `pg_class` count of regular tables outside the system schemas also returns 0, so no tables are being hidden from `svv_table_info` by missing privileges.
 
-- The workgroup also has three auto-mounted catalogs (`awsdatacatalog`, `[catalog]@s3tablescatalog`, `[catalog]@s3tablescatalog`). Their data sits in S3/Glue, not in Redshift managed storage, and Redshift refuses connections to them, so neither this server nor `SVV_TABLE_INFO` can size them. Check those through S3 or the Glue/S3 Tables console.
+Reclaimable space would come from ghost rows (deleted rows still occupying blocks until `VACUUM DELETE ONLY` rewrites them), estimated as `size_gb × ghost_rows / tbl_rows`. With no user tables, that figure is zero across the database.
 
-- `SVV_TABLE_INFO` covers permanent user tables only. If a billing or capacity figure for this workgroup looks larger than 32 MB, the rest is temp/spill, catalog, snapshot and recovery-point storage, none of which VACUUM touches. `SVV_TABLES_SPACE_USAGE` splits perm vs temp vs datashared per node if you want that breakdown, and `sys_serverless_usage` covers billed storage.
+Where the data on this workgroup actually lives: the other three databases it reaches are auto-mounted external catalogs, `awsdatacatalog` plus the S3 Tables buckets `express-s3t` and `express-s3t2`. Their bytes sit in Glue-backed storage and S3, not in Redshift managed storage, so they never appear in `svv_table_info` and Redshift vacuum doesn't apply to them.
+
+Two things I can do next, if useful: run the same attribution against one of the other warehouses in this account, where the tables probably are, or size the S3 Tables namespaces on this workgroup instead. Say which and I'll go.
 
 [tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
 
@@ -69,6 +71,14 @@ Two things worth knowing before you conclude the workgroup is empty:
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
+
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
+
+[tool] status: Completed
+
+[tool] status: Completed
+
 [tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/list_schemas
@@ -76,10 +86,6 @@ Two things worth knowing before you conclude the workgroup is empty:
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
 [tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/list_tables
 
 [tool] status: Completed
 

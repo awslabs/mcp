@@ -1,12 +1,12 @@
 # End-to-end test: Changes on this branch
 
-2026-11-13 23:20 UTC
+2026-11-18 00:26 UTC
 
 - **Scenario**: `branch`
-- **Code under test**: `fix/redshift-read-only-transaction-rollback` at `8998a9d0`
+- **Code under test**: `feature/express-support` at `52f5a0a8`, uncommitted changes
 - **Agent**: `kiro-cli`, model `claude-opus-5`
 - **Exit status**: `0`
-- **Duration**: 12.6 min
+- **Duration**: 11.7 min
 - **Region**: `us-east-1`
 - **Provisioned**: `mcp-e2e-provisioned`, ra3.large x2
 - **Serverless**: `mcp-e2e-serverless`, 8 RPU
@@ -15,30 +15,45 @@
 ## Summary
 
 | Scenario | Result | Comment |
-| --- | --- | --- |
-| Read-only `commit_transaction` closes the transaction with `ROLLBACK` (provisioned) | PASS | `sys_query_history` for the session shows `BEGIN READ ONLY`, the two reads, then `ROLLBACK`; no `COMMIT` |
-| Read-only `rollback_transaction` closes with `ROLLBACK` (provisioned) | PASS | Unchanged closer, same session trace |
-| Read-only statement plus `commit_transaction` in one call closes with `ROLLBACK` (serverless) | PASS | Session shows the caller's `SELECT` then `ROLLBACK`, in that order |
-| Read-only `commit_transaction` reports success and drops the name | PASS | Closing again is refused with `No open transaction named 'ro_commit'` |
-| Read-only `commit_transaction` that fails once sent says the transaction is discarded | PASS | With the session terminated: `failed before its ROLLBACK was confirmed, and is discarded either way`; server log names `ROLLBACK unconfirmed` |
-| Read-write `commit_transaction` still issues `COMMIT` (confirming configuration) | PASS | Session shows `BEGIN` then `COMMIT` |
-| Read-write commit persists rows and rollback discards them | PASS | Of two inserts into a scratch table, only the committed row was readable afterwards |
-| Read-write `commit_transaction` that fails once sent still reports the `COMMIT` as possibly applied | PASS | Same forced failure: `was never seen to finish its COMMIT, which may have applied` |
-| Read-only standalone statement still wraps in `BEGIN READ ONLY … ROLLBACK` | PASS | The parity the change is modelled on; confirmed from the session trace |
-| A write inside a read-only transaction is refused and the name released | PASS | Engine answers `ERROR: transaction is read-only`; tool reports the transaction released |
-| `TRUNCATE` refused inside a transaction in read-write mode, transaction left open | PASS | Refusal names the implicit commit; a later read on the same name still worked |
-| `TRUNCATE` refused in read-only mode, with no transaction name reserved | PASS | `Statement type not allowed in read-only mode: TRUNCATE`; the name was never opened |
-| Read-only guard still refuses `pg_terminate_backend` | PASS | Refused at the read-only configuration, allowed at read-write |
-| Denied `BatchExecuteStatement`, read-only: named transaction refused, reads still work | PASS | Refusal names the grant and its 300s latency; the read ran bare on the compatibility path, with no `BEGIN READ ONLY` wrapper |
-| Denied `BatchExecuteStatement`, read-only: a closer on an unknown name reports it missing | PASS | Reports `No open transaction`, not the batch denial |
-| Denied `BatchExecuteStatement`, read-write: named transaction refused, standalone write refused | PASS | Write refusal says the server serves reads only whatever the access mode |
-| Denied `BatchExecuteStatement` refusal holds on serverless as well as provisioned | PASS | Latch is per cluster; both targets refuse named transactions |
-| `execute_query` description carries the new Transactions text at every configuration | PASS | All five configurations expose the same wording: ends in `ROLLBACK`, `commit_transaction` included, and the read-only/read-write split on a failed commit |
+|---|---|---|
+| Express resolves from identifier `Express` + type `express` and runs a read | PASS | |
+| Only the exact capitalization resolves | PASS | `express` → "Express is addressed by the identifier 'Express' exactly, capitalization included" |
+| `Express` with cluster_type `provisioned` is not found, and the message gives the Express route | PASS | |
+| Express is resolved without discovery | PASS | Express-only server logged zero `discover_clusters` calls |
+| `list_clusters` omits Express and lists both seeded warehouses | PASS | Express is addressed, not enumerated |
+| `list_catalogs` on Express | PASS | `s3tablescatalog`, type `aws:s3tables` |
+| `list_catalogs` on provisioned and serverless | PASS | Service answers `ERROR: Syntax not supported.`, surfaced verbatim with the target named; see notes |
+| `list_databases` on Express | PASS | `awsdatacatalog`, `dev`, two `@s3tablescatalog` databases; `database_id`/`catalog_name` unset |
+| Catalog-scoped `list_databases` fills `database_id` and `catalog_name` | PASS | Names suffixed `@s3tablescatalog`; `database_id` reaches the caller under its field name, not `id` |
+| Catalog-scoped `list_databases` on provisioned | PASS | `Syntax not supported.`, target named |
+| `list_schemas` on an Express external database | PASS | |
+| `list_schemas` given a parent catalog name returns no schemas and no error | PASS | |
+| Express explores a Glue auto-mounted catalog, provisioned still refuses it | PASS | 3 schemas on Express; provisioned returns the `Cannot connect to shared database` FATAL |
+| `list_tables` carries `table_subtype` | PASS | `REGULAR TABLE` on both warehouses, `DATA CATALOG TABLE` on Express S3 Tables and Glue |
+| `list_columns` on an Express external table | PASS | |
+| `execute_query` passes an external database through, so two-part names resolve in it | PASS | Control with `dev` fails on the same SQL |
+| A `database_name` without `@` runs the statement in `dev` | PASS | `awsdatacatalog` → ran in `dev`; three-part name read 49,990 rows |
+| Express transaction is keyed and opened on the database it runs in, then routed by session | PASS | Transaction key `Express (express):express-s3t@s3tablescatalog:rotx` |
+| Express read-write transaction (temp table in `dev`) commits | PASS | |
+| Express refuses persistent DDL, message passed through whole | PASS | Matches the shipped `references/redshift-express.md` |
+| Read-only guard still refuses a write on Express | PASS | `ERROR: transaction is read-only` from the `BEGIN READ ONLY` wrapper |
+| `review_cluster` on Express evaluates one signal and finds nothing | PASS | `ExpressAvailability`, 0 findings |
+| `review_cluster` scope unchanged on provisioned and serverless | PASS | 48 signals incl. NodeDetails/WLMConfig vs 32 incl. ServerlessScaling; neither runs `ExpressAvailability` |
+| A read-only transaction closed by `commit_transaction` ends in `ROLLBACK` | PASS | Confirmed from query history on provisioned and on Express, in `dev` and in an external database |
+| A read-write transaction still commits | PASS | Row persisted on provisioned; Express history shows the only `BEGIN`/`COMMIT` pair |
+| A failed statement names the target and quotes the service text | PASS | `Statement failed on mcp-e2e-provisioned (provisioned): ERROR: ...`, same shape for serverless and Express |
+| Read-write mode with confirmation, from a client that cannot prompt | PASS | Refused before execution, naming `UNSAFE_SKIP_WRITE_CONFIRMATION` |
+| Batch denied: provisioned and serverless reads still work | PASS | Latched, then run on the compatibility path |
+| Batch denied: Express read works on the fallback | PASS | Latch names `Express (express)`; denied resource is `workgroup/express/express-default` |
+| Batch denied: the fallback passes an external database through on Express | PASS | `current_database()` returned `express-s3t@s3tablescatalog` |
+| Batch denied: failure on the fallback names the target | PASS | Verified on Express and provisioned |
+| Batch denied: a named transaction is refused | PASS | Refusal states the 300s re-probe window |
+| Batch denied, read-write: a write is refused, a read still works | PASS | "serves reads only, whatever the access mode" |
+| Batch denied: `list_*` and `review_cluster` work on Express and on serverless | PASS | |
 
-- The branch's denied-credential link is unit-only: with the batch action denied, `begin_transaction` is refused before any transaction exists, so the stale-latch path in `_execute_statement_in_transaction` (the test the commit switched to `enforce_read_only=False`) has no end-to-end route. The closer substitution itself was verified at the granted configurations instead.
-- The README edit in this commit is documentation the server does not serve, so it was checked by reading, not through a tool.
-- Forcing a closer to fail needed `pg_terminate_backend` on the transaction's own backend from the read-write configuration, plus a ~100s wait for the Data API to reject the next submit with `Session is not available`. Without the wait the submit is accepted and the statement fails instead, which both modes report identically.
-- Scratch table `public.e2e_txn_probe` was created on `mcp-e2e-provisioned` for the persistence check and dropped at the end; no other data was written on either warehouse, and no other cluster in the account was touched.
+- `list_catalogs` and `database_catalog_name` work only on Express in this account; on both warehouses the service answers `ERROR: Syntax not supported.`. The error is clear and names the target, but neither tool description says these surfaces are effectively Express-only, so a caller may read a generic tool as broken.
+- Under the denied-batch credentials, `list_catalogs` on Express returned an empty list with no error, and `list_databases` showed only `awsdatacatalog` and `dev`, where the admin identity sees `s3tablescatalog` and both S3 Tables databases. That role does hold `glue:GetCatalogs` (this branch added it), so the omission is catalog-level access control, not a missing action, and matches the documented "only `SHOW DATABASES` omits without erroring".
+- Not reachable from this harness, as `e2e_tests/README.md` records: the write-confirmation prompt itself (the branch changed it to name the database Express resolves to), the latch re-probe finding the action granted again, and multi-page results.
 
 ## Prompt
 
@@ -69,35 +84,29 @@ intelligible without the rest of the reply.
 
 ## Transcript
 
-I'll start by understanding the branch changes, then design and run the scenarios.
+I'll start by understanding the branch changes, then plan the test scenarios.
 
-Now let me read the code the change touches, to pin down what is externally observable.
+Now the Express target and the new metadata surfaces.
 
-Starting with the core branch behaviour: a read-only transaction closed by `commit_transaction`.
+Now the credentials denied `redshift-data:BatchExecuteStatement`.
 
-Read-only `commit_transaction` issued `ROLLBACK`. Now the rollback closer and the serverless/statement-plus-closer variant.
+All scenarios are done. Findings in brief: the Express target works end to end on every configuration, the batch-denial fallback carries Express correctly, and the two changed cross-cutting behaviours (read-only transactions ending in `ROLLBACK`, failure text naming the target) hold on all three compute types with no regression to provisioned or serverless.
 
-Read-only closes with ROLLBACK on both warehouses. Now the name after closing, and read-write mode unchanged.
+Evidence worth singling out:
 
-Now the functional read-write check: whether a committed transaction still persists and a rolled-back one still discards.
+- `Express` resolved with zero control-plane discovery: the denied read-write server, which only ever addressed Express, logged no `discover_clusters` call at all.
 
-Now the read-only guard inside a transaction, and the standalone read-only wrapper the change is modelled on.
+- The denial latch keyed `Express (express)` and the AWS error names `workgroup/express/express-default`, so both the batch attempt and the fallback addressed Express by its workgroup.
 
-Now the configurations denied `redshift-data:BatchExecuteStatement`.
+- `sys_query_history` on Express shows 11 `BEGIN READ ONLY` / 10 `ROLLBACK` and exactly one `BEGIN` / `COMMIT` pair, that pair being the read-write transaction: the closer is forced to `ROLLBACK` only when the access mode is read-only.
 
-Now the read-only failure path: what a `commit_transaction` reports when it fails once sent.
+- The external-database passthrough is real, not cosmetic: with `database_name` `express-s3t@s3tablescatalog`, `current_database()` returns that name and `demo.orders` resolves; with `dev` the same two-part name fails with `schema "demo" does not exist`.
 
-Let me try once more to reach the read-only closer-failure wording, by letting the killed session be noticed before closing.
+- TICKIT counts agree across all three targets (49,990 users on the provisioned cluster, the serverless workgroup, and the Glue Iceberg copy read from Express).
 
-That is the branch's new wording. Now the read-write contrast on the same failure path.
+Cleanup: the one scratch table this run created, `public.e2e_closer_check` on `mcp-e2e-provisioned`, was dropped; nothing else was written.
 
-All scenarios ran. The working tree was clean, so the scope was the single branch commit `8998a9d0` (read-only transactions ending in `ROLLBACK`), and I verified each claim it makes against `sys_query_history` on the cluster rather than from tool return values alone.
-
-Key evidence: a read-only transaction closed by `commit_transaction` left `SET application_name → BEGIN READ ONLY → <reads> → ROLLBACK` on its session with no `COMMIT`, on both warehouses; a read-write transaction on the same cluster still left `BEGIN → COMMIT`, and its committed row persisted while a rolled-back one did not. The failure wording split out too: with the session killed, read-only reported `failed before its ROLLBACK was confirmed, and is discarded either way`, read-write `was never seen to finish its COMMIT, which may have applied`.
-
-The scratch table `public.e2e_txn_probe` used for the persistence check was created and dropped on `mcp-e2e-provisioned`; nothing else was modified.
-
-[tool] Running: pwd && git status && echo "=== BRANCH ===" && git log --oneline -15 && echo "=== MERGE BASE ===" && git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null
+[tool] Running: cd [package root] && pwd && git status && echo "=== BRANCH ===" && git branch --show-current && echo "=== LOG ===" ...
 
 [tool] Reading listing redshift-mcp-server
 
@@ -105,31 +114,35 @@ The scratch table `public.e2e_txn_probe` used for the persistence check was crea
 
 [tool] status: Completed
 
-[tool] Running: git status --porcelain=v1 -uall . | head -30; echo "=== DIFF STAT vs merge-base ==="; git diff --stat c9102a9a631fe0d8f4b1671b154ab2bb73484a5c HEAD; echo "=== uncommitted ==="; git diff HE...
+[tool] Running: cd [package root] && git log --oneline -1 62c7873a && echo "=== DIFFSTAT vs base ===" && git diff --stat 62c7873a.....
+
+[tool] Running: cd [package root] && git diff -- tests/test_redshift.py
 
 [tool] status: Completed
 
-[tool] Running: git show --stat 8998a9d0 && echo "=== FULL DIFF ===" && git show 8998a9d0
+[tool] status: Completed
+
+[tool] Running: cd [package root] && git diff 62c7873a..HEAD -- awslabs/redshift_mcp_server/redshift.py awslabs/redshift_mcp_server...
 
 [tool] status: Completed
 
-[tool] Running: sed -n 640,1010p awslabs/redshift_mcp_server/redshift.py
+[tool] Running: cd [package root] && git diff 62c7873a..HEAD -- awslabs/redshift_mcp_server/catalog.py awslabs/redshift_mcp_server/...
 
 [tool] status: Completed
 
-[tool] Running: grep -n "_forget_closed_transaction\|def _transaction_outcome\|stands\|may have applied\|discarded\|_FALLBACK_NO_BATCH_REFUSES_TRANSACTION" awslabs/redshift_mcp_server/redshift.py | head -...
+[tool] Running: cd [package root] && git diff 62c7873a..HEAD -- awslabs/redshift_mcp_server/server.py
 
 [tool] status: Completed
 
-[tool] Running: sed -n 60,140p awslabs/redshift_mcp_server/redshift.py; echo "=== LATCH ==="; sed -n '/def _latch_no_batch/,/^async def \|^def _is_no_batch/p' awslabs/redshift_mcp_server/redshift.py | hea...
+[tool] Running: cd [package root] && git diff 62c7873a..HEAD -- tests/ | grep -E '^\+\s*(class |async def test_|def test_)' | sed '...
 
 [tool] status: Completed
 
-[tool] Running: sed -n '/class TestTransactionsNeedTheBatch/,/^class /p' tests/test_redshift.py
+[tool] Running: cd [package root] && python3 - <<'EOF' import re src=open('tests/test_redshift.py').read() for name in ['test_a_fai...
 
 [tool] status: Completed
 
-[tool] Running: grep -n "logger\.\(debug\|info\)" awslabs/redshift_mcp_server/redshift.py | head -40
+[tool] Running: cd [package root] && sed -n '60,140p' awslabs/redshift_mcp_server/redshift.py && echo ---- && grep -n "_FALLBACK_NO...
 
 [tool] status: Completed
 
@@ -143,6 +156,86 @@ The scratch table `public.e2e_txn_probe` used for the persistence check was crea
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
+[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
+
+[tool] Running: @awslabs.redshift-mcp-server/list_tables
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/list_schemas
+
+[tool] Running: @awslabs.redshift-mcp-server/list_schemas
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/list_tables
+
+[tool] Running: @awslabs.redshift-mcp-server/review_cluster
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/list_columns
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: cd [package root]/e2e_tests/.logs && ls -la && tail -n 60 awslabs.redshift-mcp-server.log | grep -iE "rollback|comm...
+
 [tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
@@ -161,35 +254,15 @@ The scratch table `public.e2e_txn_probe` used for the persistence check was crea
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
 
 [tool] status: Completed
 
@@ -213,127 +286,139 @@ The scratch table `public.e2e_txn_probe` used for the persistence check was crea
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+[tool] Running: cd [package root] && git diff 62c7873a..HEAD -- e2e_tests/deploy.py && echo "=== denied role policy ===" && grep -n...
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/retrieve_skill_file
 
 [tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
 [tool] status: Completed
 
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_catalogs
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_databases
+
 [tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: cd [package root] && grep -n "_REDSHIFT_FULL\|DENIED_ROLE\|denied-batch\|role_name\|RoleName" e2e_tests/deploy.py |...
+
+[tool] status: Completed
+
+[tool] Running: cd [package root] && sed -n '270,300p' e2e_tests/deploy.py
+
+[tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/review_cluster
 
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server-no-batch-write/execute_query
 
 [tool] Running: @awslabs.redshift-mcp-server-no-batch-write/execute_query
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server-no-batch-write/execute_query
-
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
 [tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: grep -n "SESSION_KEEPALIVE\|session_keepalive" awslabs/redshift_mcp_server/settings.py awslabs/redshift_mcp_server/consts.py | head; echo "=== e2e config ==="; cat e2e_tests/config.toml | ...
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: sleep 100; echo waited
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: sleep 100; echo waited
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
 
 [tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_tables
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
 [tool] status: Completed
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+[tool] status: Completed
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+[tool] Running: @awslabs.redshift-mcp-server/review_cluster
+
+[tool] Running: @awslabs.redshift-mcp-server/review_cluster
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
 
 [tool] status: Completed
 
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/list_schemas
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/list_schemas
+
+[tool] Running: @awslabs.redshift-mcp-server/list_tables
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
 [tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: cd [package root]/e2e_tests/.logs && echo "=== read-only: discovery lines ===" && grep -n "Discovering clusters\|Di...
+
+[tool] status: Completed
+
+[tool] Running: cd [package root]/e2e_tests/.logs && echo "=== latch keys seen today ===" && grep -h "_latch_no_batch" awslabs.reds...
+
+[tool] status: Completed
+
+[tool] Running: cd [package root]/e2e_tests/.logs && echo "nbw discovery lines today:" && grep "2026-11-18" awslabs.redshift-mcp-se...
 
 [tool] status: Completed
 
@@ -341,14 +426,10 @@ The scratch table `public.e2e_txn_probe` used for the persistence check was crea
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
 [tool] status: Completed
 
-[tool] status: Completed
-
-[tool] Running: grep -n "ro_fail2\|rw_fail\|ro_commit\|ro_rollback" e2e_tests/.logs/awslabs.redshift-mcp-server.log e2e_tests/.logs/awslabs.redshift-mcp-server-read-write-unsafe.log | grep -i "rollback\|c...
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
 
 [tool] status: Completed
