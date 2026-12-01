@@ -15,6 +15,10 @@
 """Validate CWL in a subprocess without workflow-controlled external fetches."""
 
 import sys
+from awslabs.aws_healthomics_mcp_server.consts import (
+    CWL_RESOURCE_DENIED_EXIT,
+    ERROR_CWL_RESOURCE_OUTSIDE_BUNDLE,
+)
 from cwltool.context import LoadingContext
 from cwltool.main import main
 from pathlib import Path
@@ -22,9 +26,6 @@ from schema_salad.exceptions import ValidationException
 from schema_salad.fetcher import DefaultFetcher
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
-
-
-RESOURCE_DENIED_EXIT = 65
 
 
 def _bundle_file(root: Path, url: str) -> Path:
@@ -41,7 +42,7 @@ def _bundle_file(root: Path, url: str) -> Path:
             raise ValueError
         return path
     except (OSError, ValueError, RuntimeError):
-        raise ValidationException('CWL resource is outside the workflow bundle.') from None
+        raise ValidationException(ERROR_CWL_RESOURCE_OUTSIDE_BUNDLE) from None
 
 
 def validate(root: Path, workflow: Path) -> int:
@@ -77,7 +78,7 @@ def validate(root: Path, workflow: Path) -> int:
     # Do not pass caller-controlled extension schemas to the RDF parser. The
     # built-in CWL schemas are still loaded and used for validation.
     result = main(['--validate', '--skip-schemas', str(workflow)], loadingContext=context)
-    return RESOURCE_DENIED_EXIT if denied else result
+    return CWL_RESOURCE_DENIED_EXIT if denied else result
 
 
 if __name__ == '__main__':

@@ -23,6 +23,7 @@ from awslabs.aws_healthomics_mcp_server.tools.workflow_linting import (
     lint_workflow_bundle,
     lint_workflow_definition,
 )
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -770,7 +771,7 @@ steps:
         assert 'cwltool not found' in result['message']
 
     @pytest.mark.asyncio
-    @patch('tempfile.NamedTemporaryFile')
+    @patch('tempfile.TemporaryDirectory')
     async def test_lint_wdl_tempfile_exception(self, mock_tempfile):
         """Test WDL linting with temporary file creation error."""
         mock_tempfile.side_effect = OSError('No space left on device')
@@ -794,25 +795,35 @@ steps:
         assert 'CWL linting failed' in result['message']
 
     @pytest.mark.asyncio
-    @patch('pathlib.Path.unlink')
-    @patch('subprocess.run')
-    async def test_lint_wdl_cleanup_exception(self, mock_subprocess, mock_unlink):
-        """Test WDL linting with file cleanup exception."""
-        # Mock successful subprocess
-        mock_result = MagicMock()
-        mock_result.stdout = 'Success'
-        mock_result.stderr = ''
-        mock_result.returncode = 0
-        mock_subprocess.return_value = mock_result
+    @pytest.mark.parametrize('timed_out', [False, True])
+    async def test_lint_wdl_removes_private_workflow_directory(self, tmp_path, timed_out):
+        """Keep the input isolated and clean it after success or timeout."""
+        captured = []
 
-        # Mock cleanup failure
-        mock_unlink.side_effect = PermissionError('Permission denied')
+        def check_module(module, args):
+            assert module == 'WDL'
+            assert args[:2] == ['check', '--no-outside-imports']
+            input_path = Path(args[2])
+            captured.append(input_path)
+            assert input_path.parent.parent == tmp_path
+            assert input_path.read_text(encoding='utf-8') == 'workflow test {}'
+            if timed_out:
+                raise subprocess.TimeoutExpired(args, 30)
+            return subprocess.CompletedProcess(args, 0, stdout='Success', stderr='')
 
-        result = await self.wdl_linter.lint_workflow('workflow test {}', 'test.wdl')
+        with (
+            patch('tempfile.tempdir', str(tmp_path)),
+            patch(
+                'awslabs.aws_healthomics_mcp_server.tools.workflow_linting._run_linter_module',
+                side_effect=check_module,
+            ),
+        ):
+            result = await self.wdl_linter.lint_workflow('workflow test {}', 'test.wdl')
 
-        # Should still succeed despite cleanup failure
-        assert result['status'] == 'success'
-        assert result['format'] == 'wdl'
+        assert len(captured) == 1
+        assert result['status'] == ('error' if timed_out else 'success')
+        assert result['filename'] == 'test.wdl'
+        assert not captured[0].parent.exists()
 
     @pytest.mark.asyncio
     @patch('pathlib.Path.unlink')

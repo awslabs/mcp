@@ -19,7 +19,11 @@ import subprocess  # nosec B404 - subprocess needed for workflow linting
 import sys
 import tempfile
 from abc import ABC, abstractmethod
-from awslabs.aws_healthomics_mcp_server.consts import ERROR_LINT_UNAVAILABLE_OVER_NETWORK
+from awslabs.aws_healthomics_mcp_server.consts import (
+    CWL_RESOURCE_DENIED_EXIT,
+    ERROR_CWL_RESOURCE_OUTSIDE_BUNDLE,
+    ERROR_LINT_UNAVAILABLE_OVER_NETWORK,
+)
 from awslabs.aws_healthomics_mcp_server.utils.content_resolver import (
     resolve_bundle_content,
     resolve_single_content,
@@ -151,8 +155,6 @@ class WorkflowLinter(ABC):
 
 
 _CWL_VALIDATOR_MODULE = 'awslabs.aws_healthomics_mcp_server.tools.cwl_validation'
-_CWL_RESOURCE_DENIED_EXIT = 65
-_CWL_RESOURCE_DENIED = 'CWL validation may only access files inside the workflow bundle.'
 
 
 class WDLWorkflowLinter(WorkflowLinter):
@@ -168,20 +170,22 @@ class WDLWorkflowLinter(WorkflowLinter):
         """Lint WDL workflow using miniwdl."""
         tmp_path = None
         try:
-            # Create temporary file for the WDL content
-            with tempfile.NamedTemporaryFile(
-                mode='w', suffix='.wdl', delete=False, encoding='utf-8'
-            ) as tmp_file:
-                tmp_file.write(workflow_content)
-                tmp_path = Path(tmp_file.name)
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+                bundle_root = Path(tmp_dir)
+                tmp_path = bundle_root / f'{bundle_root.name}.wdl'
+                tmp_path.write_text(workflow_content, encoding='utf-8')
 
-            # Capture raw linter output using miniwdl check command
-            result = _run_linter_module('WDL', ['check', '--no-outside-imports', str(tmp_path)])
-            raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
+                result = _run_linter_module(
+                    'WDL', ['check', '--no-outside-imports', str(tmp_path)]
+                )
+                raw_output = (
+                    f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\n'
+                    f'Return code: {result.returncode}'
+                )
 
-            return self._create_success_response(
-                raw_output=raw_output, linter='miniwdl', filename=filename or tmp_path.name
-            )
+                return self._create_success_response(
+                    raw_output=raw_output, linter='miniwdl', filename=filename or tmp_path.name
+                )
 
         except subprocess.TimeoutExpired:
             return self._create_error_response(
@@ -191,14 +195,6 @@ class WDLWorkflowLinter(WorkflowLinter):
         except Exception as e:
             logger.error(f'Error in WDL linting: {str(e)}')
             return self._create_error_response(f'WDL linting failed: {str(e)}', filename)
-
-        finally:
-            # Clean up temporary file
-            if tmp_path:
-                try:
-                    tmp_path.unlink()
-                except Exception as e:
-                    logger.warning(f'Failed to clean up temporary WDL file {tmp_path}: {str(e)}')
 
     async def lint_workflow_bundle(
         self, workflow_files: Dict[str, str], main_workflow_file: str
@@ -291,8 +287,10 @@ class CWLWorkflowLinter(WorkflowLinter):
 
     def _validate_cwl(self, workflow_path: Path, bundle_root: Path, **metadata) -> Dict[str, Any]:
         result = _run_linter_module(_CWL_VALIDATOR_MODULE, [str(bundle_root), str(workflow_path)])
-        if result.returncode == _CWL_RESOURCE_DENIED_EXIT:
-            return self._create_error_response(_CWL_RESOURCE_DENIED, metadata.get('filename'))
+        if result.returncode == CWL_RESOURCE_DENIED_EXIT:
+            return self._create_error_response(
+                ERROR_CWL_RESOURCE_OUTSIDE_BUNDLE, metadata.get('filename')
+            )
 
         raw_output = (
             f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'

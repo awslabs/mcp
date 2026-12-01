@@ -54,7 +54,9 @@ async def test_resolves_nested_step_and_include_in_bundle():
 
 def test_cwl_resource_policy_rejects_remote_url(tmp_path):
     """Reject network URLs before accessing resources."""
-    with pytest.raises(ValidationException, match='outside the workflow bundle'):
+    with pytest.raises(
+        ValidationException, match='must remain within the workflow bundle directory'
+    ):
         _bundle_file(tmp_path.resolve(), 'https://example.invalid/resource')
 
 
@@ -64,9 +66,11 @@ def test_cwl_resource_policy_rejects_neighbor_and_accepts_bundle_file(tmp_path):
     root.mkdir()
     local = root / 'nested name.cwl'
     local.touch()
-    neighbor = tmp_path / 'bundle-other' / 'neighbor.cwl'
+    neighbor = tmp_path / 'bundle-other' / 'neighbor file.cwl'
     assert _bundle_file(root.resolve(), local.as_uri() + '#step') == local.resolve()
-    with pytest.raises(ValidationException, match='outside the workflow bundle'):
+    with pytest.raises(
+        ValidationException, match='must remain within the workflow bundle directory'
+    ):
         _bundle_file(root.resolve(), neighbor.as_uri())
 
 
@@ -81,7 +85,9 @@ def test_cwl_resource_policy_rejects_symlink_outside_bundle(tmp_path):
         link.symlink_to(neighbor)
     except OSError:
         pytest.skip('Creating symlinks is not allowed on this machine')
-    with pytest.raises(ValidationException, match='outside the workflow bundle'):
+    with pytest.raises(
+        ValidationException, match='must remain within the workflow bundle directory'
+    ):
         _bundle_file(root.resolve(), link.as_uri())
 
 
@@ -92,5 +98,8 @@ async def test_cwl_policy_error_does_not_echo_external_resource(tmp_path):
     workflow = _WORKFLOW + f'doc:\n  $include: {missing.as_uri()}\nsteps: []\n'
     result = await CWLWorkflowLinter().lint_workflow(workflow)
     assert result['status'] == 'error'
-    assert 'only access files inside the workflow bundle' in result['message']
+    assert (
+        result['message']
+        == 'CWL import and include references must remain within the workflow bundle directory.'
+    )
     assert missing.name not in result['message']
