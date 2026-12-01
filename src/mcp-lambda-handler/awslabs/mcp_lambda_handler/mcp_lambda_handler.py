@@ -212,7 +212,20 @@ class MCPLambdaHandler:
 
                 # Handle Enums
                 if isinstance(type_hint, type) and issubclass(type_hint, Enum):
-                    return {'type': 'string', 'enum': [e.value for e in type_hint]}
+                    values = [e.value for e in type_hint]
+                    schema: Dict[str, Any] = {'enum': values}
+                    # Derive JSON Schema type from homogeneous scalar member values.
+                    value_types = {type(v) for v in values}
+                    if value_types == {str}:
+                        schema['type'] = 'string'
+                    elif value_types <= {int} and not any(isinstance(v, bool) for v in values):
+                        schema['type'] = 'integer'
+                    elif value_types <= {int, float} and not any(isinstance(v, bool) for v in values):
+                        schema['type'] = 'number'
+                    elif value_types == {bool}:
+                        schema['type'] = 'boolean'
+                    # Mixed-type enums omit 'type' and rely on the enum constraint alone.
+                    return schema
 
                 # Get origin type (e.g., Dict from Dict[str, int])
                 origin = get_origin(type_hint)
