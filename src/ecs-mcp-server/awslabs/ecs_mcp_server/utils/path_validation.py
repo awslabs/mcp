@@ -34,7 +34,7 @@ from typing import Optional, Tuple
 _SENSITIVE_HOME_DIRS: Tuple[str, ...] = (".aws", ".ssh", ".kube", ".gnupg", ".docker")
 
 # System directories that hold host configuration and service state.
-_SENSITIVE_SYSTEM_DIRS: Tuple[str, ...] = ("/etc", "/root", "/var/lib")
+_SENSITIVE_SYSTEM_DIRS: Tuple[str, ...] = ("/etc", "/proc", "/root", "/var/lib")
 
 
 def _home_dirs() -> Tuple[str, ...]:

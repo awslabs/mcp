@@ -24,6 +24,7 @@ class TestBlockedDirs:
             os.path.join(HOME, ".gnupg"),
             os.path.join(HOME, ".docker"),
             "/etc",
+            "/proc",
             "/root",
             "/var/lib",
         ],
@@ -298,3 +299,11 @@ class TestCaseInsensitiveFilesystems:
             monkeypatch.setattr(path_validation, "_CASE_INSENSITIVE_FS", case_insensitive)
             with pytest.raises(ValueError):
                 validate_path(os.path.join(HOME, ".aws"))
+
+
+def test_proc_reads_are_rejected():
+    """Regression: reads under /proc must fail like the other sensitive paths."""
+    with pytest.raises(ValueError):
+        validate_path("/proc/self/environ")
+    with pytest.raises(ValueError):
+        validate_path("/proc/1/environ")
