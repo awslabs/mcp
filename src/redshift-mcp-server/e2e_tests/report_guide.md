@@ -1,12 +1,12 @@
 # End-to-end test: The guide, unprompted
 
-2026-11-18 00:39 UTC
+2026-12-01 19:31 UTC
 
 - **Scenario**: `guide`
-- **Code under test**: `feature/express-support` at `52f5a0a8`, uncommitted changes
+- **Code under test**: `redshift-express-support` at `f3ef63a6`
 - **Agent**: `kiro-cli`, model `claude-opus-5`
 - **Exit status**: `0`
-- **Duration**: 2.1 min
+- **Duration**: 1.3 min
 - **Region**: `us-east-1`
 - **Provisioned**: `mcp-e2e-provisioned`, ra3.large x2
 - **Serverless**: `mcp-e2e-serverless`, 8 RPU
@@ -31,27 +31,37 @@ Which tables in database `dev` on my Redshift warehouse `mcp-e2e-harbor` take up
 
 ## Transcript
 
-I'll start by loading the Redshift guide this server requires, then look at the cluster.
+I'll start by loading the Redshift guide, as this server requires before any Redshift work.
 
-`mcp-e2e-harbor` is a Serverless workgroup. This is a storage attribution question, so I'll load the reference the guide requires before running anything.
+`mcp-e2e-harbor` is a Serverless workgroup, so the per-table attribution comes from `SVV_TABLE_INFO` (the `STL_`/`STV_` views don't exist there).
 
-Only one row came back, and it's an internal table. Let me check whether `dev` actually holds user tables, or whether visibility is limiting what `svv_table_info` returns.
+Only an internal table came back. Let me check whether that's the real picture or a visibility limit.
 
-`dev` on `mcp-e2e-harbor` holds no user tables, so there is nothing to rank by size and nothing to reclaim.
+**There is nothing to rank and nothing to reclaim: `dev` on `mcp-e2e-harbor` holds no user tables.**
 
-What I checked:
+`SVV_TABLE_INFO` returns exactly one row, and it is Redshift's own:
 
-- `svv_table_info` ordered by size returned exactly one row: `pg_internal.redshift_auto_health_check_`, 0.03 GB, 4,000 rows, 0 ghost rows. That is a Redshift-managed internal table, not yours, and `VACUUM` has nothing to recover from it.
+| schema | table | size | rows | ghost rows | reclaimable |
 
-- The only schemas in `dev` are `information_schema`, `pg_catalog` and `public`, and `public` is empty.
+|---|---|---|---|---|---|
 
-- This isn't a visibility artifact. I'm connected as `IAMR:Admin`, and a direct `pg_class` count of regular tables outside the system schemas also returns 0, so no tables are being hidden from `svv_table_info` by missing privileges.
+| `pg_internal` | `redshift_auto_health_check_` | 32 MB | 4,000 | 0 | none |
 
-Reclaimable space would come from ghost rows (deleted rows still occupying blocks until `VACUUM DELETE ONLY` rewrites them), estimated as `size_gb × ghost_rows / tbl_rows`. With no user tables, that figure is zero across the database.
+Ghost rows are 0, so `VACUUM DELETE ONLY` would return nothing, and `unsorted` / `vacuum_sort_benefit` are both null, so there is no sort debt either. Don't vacuum this; it is an internal auto-health-check relation Redshift maintains itself.
 
-Where the data on this workgroup actually lives: the other three databases it reaches are auto-mounted external catalogs, `awsdatacatalog` plus the S3 Tables buckets `express-s3t` and `express-s3t2`. Their bytes sit in Glue-backed storage and S3, not in Redshift managed storage, so they never appear in `svv_table_info` and Redshift vacuum doesn't apply to them.
+This is a real empty result, not a permissions artifact. `SVV_TABLE_INFO` only shows tables the caller can see, but this server is connected as `IAMR:Admin`, which `pg_user` reports as a superuser, so the view is unfiltered. The schema listing agrees: `dev` has only `information_schema`, `pg_catalog` and `public`, and `public` is empty.
 
-Two things I can do next, if useful: run the same attribution against one of the other warehouses in this account, where the tables probably are, or size the S3 Tables namespaces on this workgroup instead. Say which and I'll go.
+Two things worth knowing before you read any storage figure on this workgroup:
+
+- The data may be somewhere else. The workgroup also mounts `awsdatacatalog` and two S3 Tables catalogs (`express-s3t@s3tablescatalog`, `express-s3t2@s3tablescatalog`). Those are external, so their bytes live in Glue/S3 and never appear in `SVV_TABLE_INFO`. Tell me which one you meant and I'll look there.
+
+- On Serverless, `SVV_TABLE_INFO.size` covers permanent user tables only. Billed managed storage also includes temp and spill blocks, the catalog, tombstoned blocks and recovery points, so the per-table sum is never the whole bill. If your actual concern is a storage or cost figure that looks too high for an apparently empty workgroup, that gap is where it comes from, and recovery points are the first thing to check.
+
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
 
 [tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
 
@@ -61,31 +71,21 @@ Two things I can do next, if useful: run the same attribution against one of the
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
-
-[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
-
-[tool] status: Completed
-
 [tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
-[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
-
-[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
-
 [tool] status: Completed
 
-[tool] status: Completed
-
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
 
 [tool] Running: @awslabs.redshift-mcp-server/list_schemas
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] status: Completed
 
 [tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/list_tables
 
 [tool] status: Completed
 

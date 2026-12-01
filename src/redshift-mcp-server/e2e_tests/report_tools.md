@@ -1,12 +1,12 @@
 # End-to-end test: Every tool, both warehouse types
 
-2026-11-18 00:37 UTC
+2026-12-01 19:30 UTC
 
 - **Scenario**: `tools`
-- **Code under test**: `feature/express-support` at `52f5a0a8`, uncommitted changes
+- **Code under test**: `redshift-express-support` at `f3ef63a6`
 - **Agent**: `kiro-cli`, model `claude-opus-5`
 - **Exit status**: `0`
-- **Duration**: 10.8 min
+- **Duration**: 8.2 min
 - **Region**: `us-east-1`
 - **Provisioned**: `mcp-e2e-provisioned`, ra3.large x2
 - **Serverless**: `mcp-e2e-serverless`, 8 RPU
@@ -16,20 +16,21 @@
 
 | Scenario | Result | Comment |
 |---|---|---|
-| retrieve_skill_file | PASS | Guide served with no argument; `references/redshift-storage-utilization.md` served as both chunks requested in parallel. |
-| list_clusters | PASS | 7 entries with type, status, endpoint and tags; both e2e targets `available`. Express is absent from the result (resolved without discovery) and was added to the listing by hand. |
-| list_catalogs | PASS | Fails on both e2e warehouses with the engine's `ERROR: Syntax not supported.` propagated verbatim, because their engine version has no `SHOW CATALOGS`; propagating rather than reporting zero catalogs is the pinned behaviour. Verified working on Express, which returned `s3tablescatalog`. |
-| list_databases | PASS | `dev` (local) plus auto-mounted catalogs on both warehouses; the `database_catalog_name` argument was exercised on Express and returned child databases with `database_id` and `catalog_name` set. |
-| list_schemas | PASS | `tickit` listed on both; connecting to the auto-mounted `awsdatacatalog` fails with the engine's FATAL naming three-part notation, as documented. |
-| list_tables | PASS | Same 7 `tickit` tables on both; an unknown schema returns an empty list, not an error. |
-| list_columns | PASS | 10 columns of `tickit.sales` identical on both, with types, precision and nullability; an unknown table returns an empty list. |
-| execute_query | PASS | Reads on both targets; row cap refused at 1001 and served at 1000; every read-only guard case and the engine read-only backstop held; transaction control refused in both modes; `TRUNCATE` refused inside a transaction without closing it; rollback discarded and commit persisted; failed statements released their transaction; the write-confirmation gate refused rather than running unconfirmed; on batch-denied credentials reads work while transactions and writes are refused. |
-| review_cluster | PASS | Provisioned: 48 signals, 11 findings. Serverless: 32 signals, 3 findings, with the provisioned-only sections (NodeDetails, WLMConfig, CopyPerformance, WorkloadEvaluation) skipped and ServerlessScaling added. |
+| retrieve_skill_file | PASS | Guide, a cited reference file, and chunk 2 of a 2-chunk file all returned. |
+| list_clusters | PASS | Both e2e warehouses reported `available`; other account clusters left untouched. Tool output carries no Express entry — the agent adds it, per the tool contract. |
+| list_catalogs | PASS | Returned `s3tablescatalog` on Express; refused on provisioned and Serverless, pointing the caller at `list_databases`. |
+| list_databases | PASS | Both warehouses; Express catalog children listed via `database_catalog_name`, which is refused off Express. |
+| list_schemas | PASS | Both warehouses, database `dev`. |
+| list_tables | PASS | Same 7 `tickit` tables on both; unknown schema returns an empty list, not an error. |
+| list_columns | PASS | Same 10 columns and types for `tickit.sales` on both; unknown table returns an empty list. |
+| execute_query | PASS | Reads, guard refusals, engine read-only backstop, named transactions, writes, failed user SQL and the result-row cap all as specified, on both warehouses. |
+| review_cluster | PASS | 48 signals / 10 findings on provisioned; 32 signals / 3 findings on Serverless, with provisioned-only diagnostics skipped and `ServerlessScaling` added. |
 
-- The write confirmation could only be tested as a gate, not as a prompt: this MCP client does not support elicitation, so `rw_execute_query` refused the write with the documented message pointing at elicitation or `UNSAFE_SKIP_WRITE_CONFIRMATION`. Accepting or declining a prompt remains outside an automated run; all durable writes here ran through the unconfirmed configuration and were dropped afterwards.
-- `list_catalogs` is only observable on a target whose engine supports `SHOW CATALOGS`; on `mcp-e2e-provisioned` and `mcp-e2e-serverless` the tool can only be confirmed to surface the engine error faithfully.
-- The Serverless workgroup carries leftovers from earlier harness runs (a `ro_probe` schema and a stale materialized view), which is why its review findings differ from the provisioned cluster's beyond the skipped provisioned-only sections.
-- Both batch-denied configurations answer with the same shape of message, naming the missing `redshift-data:BatchExecuteStatement`, what still works, and the 300-second window before a new grant takes effect.
+- A write accepted or declined at a confirmation prompt was not reachable: `rw_execute_query` refused the write because this client cannot elicit, which is the documented behaviour. Accept, decline and close still need a person in an MCP client.
+- Failed user SQL surfaced the engine's own text, prefixed with the target: `relation "tickit.no_such_table_xyz" does not exist` and `Divide by zero`, the latter including Redshift's error detail block.
+- A 1,500-row result was refused whole with the `MAX_RESULT_ROWS` limit of 1,000 named and a remedy suggested; a 1,000-row result came back complete across pages.
+- The batch-denied configurations produced the two distinct refusals and nothing landed: writes cite the denied action and the 300-second window, named transactions explain that each statement gets its own connection, and the guard still ran ahead of both.
+- Test data: `public.e2e_write_probe` was created on both warehouses and dropped at the end. `public.mcp_demo_rows` on the Serverless workgroup pre-existed this run and was left alone; it is why the Serverless review counts 8 small tables where provisioned counts 7.
 
 ## Prompt
 
@@ -58,31 +59,39 @@ intelligible without the rest of the reply.
 
 ## Transcript
 
-I'll start by loading the server's guide, as every configuration instructs.
+I'll start by loading the server guide, as every configuration's tools instruct, and looking at the project's unit tests for scenario ideas.
 
-Loaded the guide. Both targets are `available`. Now schema exploration on both warehouses.
+Guide loaded and unit tests reviewed. Now running discovery on both warehouses.
 
-Now `execute_query`: reads on both targets, the read-only guard, the engine backstop, and failed user SQL.
+Discovery matches on both warehouses. Now `execute_query` reads and `list_catalogs`.
 
-Now the transaction machinery: a read-only transaction, a read-write one, the in-transaction breaker, and the write-confirmation gate.
+`list_catalogs` correctly refuses non-Express. Now the read-only SQL guard battery.
 
-Express is activated in this account, so I can exercise `list_catalogs` where `SHOW CATALOGS` exists.
+The read-only transaction is visibly active (`transaction_read_only = on`). Now failed user SQL and the result-size cap.
 
-All checks are done and nothing was left behind on either warehouse (`e2e%` tables: none on both).
+The result-row cap and multi-page read both behave. Now named transactions in read-only mode.
 
-What I covered, briefly:
+Transaction abort and release behave. Now the read-write configurations.
 
-- **Discovery on both warehouses**: identical `tickit` schema (7 tables, 10 columns on `sales` with matching types), plus unknown-schema and unknown-table paths, and the auto-mounted Glue catalog refusal.
+Confirmed: a client without elicitation is refused rather than run unconfirmed. Now a real write lifecycle at the unconfirmed configuration.
 
-- **Reads**: joins and aggregates on both targets, typed values (integer, DECIMAL as string, timestamp, boolean, null), the 1000-row cap honoured at 1000 and refused at 1001.
+Now the batch-denied configurations (`nb_*`, `nbw_*`), which exercise the compatibility fallback.
 
-- **Read-only protection**: `TRUNCATE`, `UNLOAD`, `SET`, `set_config`, `pg_terminate_backend`, stacked statements, absent statement, unparseable SQL, a nested-comment smuggling attempt; keyword text as a literal or alias still runs; `CREATE TABLE` reaches the engine and is refused by `transaction is read-only`.
+Both reviews ran, with provisioned-only diagnostics correctly skipped on Serverless (32 signals vs 48). Now the Express-only catalog argument, then cleanup.
 
-- **Transaction breaker**: `COMMIT` refused in both modes (read-write refusal names the four parameters), `TRUNCATE` refused inside a named transaction while leaving it open, a read-only transaction closed by `commit_transaction` ending in rollback, a read-write transaction whose rollback discarded its table and whose commit persisted one, a failed statement releasing its transaction, and closed names reported as not open.
+No batch-denied write landed. Cleaning up the two scratch tables I created.
 
-- **Failed user SQL**: missing relation and permission denied surfaced with the engine's own text, inside and outside a transaction.
+All tools exercised on both warehouses, and the scratch tables I created are dropped (`mcp_demo_rows` on Serverless pre-existed and was left alone).
 
-- **Batch-denied credentials**: reads and discovery work on the compatibility path; named transactions and writes are refused with the 300-second re-probe wording.
+What the run showed, briefly:
+
+**Discovery is consistent across compute types.** `list_databases`, `list_schemas`, `list_tables` and `list_columns` returned matching structure on `mcp-e2e-provisioned` and `mcp-e2e-serverless`: the same 7 `tickit` tables and the same 10 columns on `tickit.sales` with identical types. Unknown schemas and tables returned empty lists rather than errors. The same analytic join returned byte-identical aggregates on both (Pop 97,582 sales / 62,434,243 revenue).
+
+**The read-only guard refused everything the unit tests pin.** `TRUNCATE`, `GRANT`, `UNLOAD`, `SET transaction_read_only`, the `set_config` function form, `pg_terminate_backend`, `change_user_priority`, stacked statements, comment-only input and unparseable SQL were each refused with the expected reason, including a `TRUNCATE` hidden behind a nested comment prefix. A deny-listed keyword used as a string literal still ran, and `current_setting('transaction_read_only')` returned `on`, confirming the `BEGIN READ ONLY` wrapper is real: a `CREATE TABLE` passed the guard on purpose and the engine rejected it with `transaction is read-only`.
+
+**The transaction breaker holds in both modes.** `COMMIT` as SQL was refused in read-only mode; `BEGIN TRANSACTION` in read-write mode was refused with a message naming the four transaction parameters. Inside a named transaction, `TRUNCATE` and `CALL` were refused as statements that can commit what cannot be rolled back, and the transaction stayed open afterwards. A statement refused before being sent left the transaction intact; a statement that failed on the cluster released it, and the next `commit_transaction` on that name reported it gone rather than committing nothing.
+
+**Writes behaved per configuration.** At `rw_*` a write was refused because this client cannot prompt, which is the documented fallback rather than an unconfirmed execution. At `rwu_*` an autocommit insert persisted, a staged insert disappeared after `rollback_transaction`, and a staged insert persisted after `commit_transaction`. At the batch-denied configurations, reads fell back to the single-statement path, named transactions were refused with the 300-second grant window named, and writes were refused before being sent — confirmed by the target table being empty afterwards.
 
 [tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
 
@@ -92,7 +101,7 @@ What I covered, briefly:
 
 [tool] status: Completed
 
-[tool] Running: ls -R .. | head -60; echo ---; ls ../tests
+[tool] Running: cd .. && ls && echo "--- tests ---" && ls tests/
 
 [tool] Running: @awslabs.redshift-mcp-server/list_clusters
 
@@ -100,87 +109,71 @@ What I covered, briefly:
 
 [tool] status: Completed
 
-[tool] Running: wc -l ../tests/*.py; echo ===; sed -n 1,200p ../tests/test_sql_guard.py
+[tool] Running: cd .. && wc -l tests/*.py && echo "=== sql_guard ===" && sed -n 1,200p tests/test_sql_guard.py
 
 [tool] status: Completed
 
-[tool] Running: sed -n 200,500p ../tests/test_sql_guard.py
+[tool] Running: cd .. && sed -n 200,480p tests/test_sql_guard.py
 
 [tool] status: Completed
 
-[tool] Running: sed -n 500,825p ../tests/test_sql_guard.py
+[tool] Running: cd .. && sed -n 480,825p tests/test_sql_guard.py
 
 [tool] status: Completed
 
-[tool] Running: sed -n 1,351p ../tests/test_transactions.py
+[tool] Running: cd .. && grep -n "def test_\|^class " tests/test_transactions.py && echo "=== catalog classes ===" && grep -n "^class " tests/test_catalog.py && echo "=== server classes ===" && grep -n "^...
 
 [tool] status: Completed
 
-[tool] Running: grep -n "name=\|title\|^###\|^##" scenarios.py | head -120
-
-[tool] Running: grep -n "class Test" ../tests/test_redshift.py | head -80
+[tool] Running: cd .. && sed -n 3515,3560p tests/test_redshift.py && echo "=== TransactionsNeedTheBatch ===" && sed -n 4220,4320p tests/test_redshift.py
 
 [tool] status: Completed
 
-[tool] status: Completed
-
-[tool] Running: sed -n 120,200p scenarios.py
-
-[tool] Running: sed -n 3515,3560p ../tests/test_redshift.py; echo ===; sed -n 4220,4280p ../tests/test_redshift.py
+[tool] Running: cd .. && grep -n "MAX_RESULT_ROWS\|MAX_SQL_LEN\|FALLBACK_NO_BATCH_REPROBE\|SESSION_KEEPALIVE\|MAX_OPEN_TRANSACTIONS" awslabs/redshift_mcp_server/consts.py | head -40
 
 [tool] status: Completed
 
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
 
 [tool] Running: @awslabs.redshift-mcp-server/list_databases
 
 [tool] Running: @awslabs.redshift-mcp-server/list_databases
 
-[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
+[tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
+[tool] status: Completed
+
+[tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/list_schemas
 
 [tool] Running: @awslabs.redshift-mcp-server/list_schemas
 
+[tool] status: Completed
+
+[tool] status: Completed
+
 [tool] Running: @awslabs.redshift-mcp-server/list_tables
 
 [tool] Running: @awslabs.redshift-mcp-server/list_tables
+
+[tool] Running: @awslabs.redshift-mcp-server/list_tables
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/list_columns
 
 [tool] Running: @awslabs.redshift-mcp-server/list_columns
 
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server/list_columns
 
 [tool] status: Completed
 
 [tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: grep -n "SHOW CATALOGS\|Syntax not supported\|not supported" ../awslabs/redshift_mcp_server/catalog.py ../awslabs/redshift_mcp_server/redshift.py ../tests/test_catalog.py | head -40
-
-[tool] status: Completed
-
-[tool] Running: sed -n 110,165p ../tests/test_catalog.py
-
-[tool] status: Completed
-
-[tool] Running: grep -n "MAX_RESULT_ROWS\|MAX_OPEN_TRANSACTIONS\|SESSION_KEEPALIVE\|FALLBACK_NO_BATCH_REPROBE\|MAX_SQL_LEN" ../awslabs/redshift_mcp_server/consts.py
 
 [tool] status: Completed
 
@@ -188,19 +181,19 @@ What I covered, briefly:
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
@@ -216,13 +209,13 @@ What I covered, briefly:
 
 [tool] status: Completed
 
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
 
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
 
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
 
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
 
 [tool] status: Completed
 
@@ -233,6 +226,20 @@ What I covered, briefly:
 [tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
@@ -242,85 +249,153 @@ What I covered, briefly:
 
 [tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
 
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
 [tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
 
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_clusters
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: cd .. && grep -n "might_write\|no_batch\|fallback" awslabs/redshift_mcp_server/redshift.py | head -50
+
+[tool] status: Completed
+
+[tool] Running: cd .. && sed -n 730,760p awslabs/redshift_mcp_server/redshift.py
+
+[tool] status: Completed
+
 [tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
 [tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
-[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_tables
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
 [tool] status: Completed
 
 [tool] status: Completed
 
-[tool] status: Completed
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_schemas
 
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
 [tool] Running: @awslabs.redshift-mcp-server-no-batch-write/execute_query
 
@@ -328,15 +403,9 @@ What I covered, briefly:
 
 [tool] status: Completed
 
-[tool] Running: sed -n 1195,1235p ../tests/test_redshift.py; echo ===; grep -rn "serves reads only" ../awslabs | head
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
-
 [tool] status: Completed
 
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+[tool] Running: @awslabs.redshift-mcp-server/review_cluster
 
 [tool] Running: @awslabs.redshift-mcp-server/review_cluster
 
@@ -344,74 +413,34 @@ What I covered, briefly:
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
 
-[tool] Running: @awslabs.redshift-mcp-server/review_cluster
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
 
 [tool] status: Completed
 
 [tool] status: Completed
 
+[tool] status: Completed
+
 [tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
 
 [tool] Running: @awslabs.redshift-mcp-server/list_tables
 
-[tool] Running: @awslabs.redshift-mcp-server/list_columns
-
-[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
-
-[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
-
-[tool] Running: @awslabs.redshift-mcp-server/list_schemas
-
-[tool] Running: @awslabs.redshift-mcp-server/list_databases
+[tool] Running: @awslabs.redshift-mcp-server/list_tables
 
 [tool] status: Completed
 
 [tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/list_databases
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
 
 [tool] status: Completed
