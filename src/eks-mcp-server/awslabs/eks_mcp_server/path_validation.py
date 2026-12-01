@@ -40,6 +40,10 @@ BLOCKED_DIRS: tuple[str, ...] = tuple(
             os.path.join(_HOME, '.docker'),
             '/etc',
             '/root',
+            # /proc exposes this process's and other processes' environment,
+            # command lines and mounts (e.g. /proc/self/environ), a direct
+            # credential source the directory list above does not cover.
+            '/proc',
         )
     )
 )
