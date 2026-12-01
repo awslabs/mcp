@@ -124,8 +124,8 @@ Base for any statement: `redshift-data:ExecuteStatement`, `DescribeStatement`,
 | `SHOW DATABASES FROM CATALOG`, `SHOW SCHEMAS` | `glue:GetDatabases` |
 | `SHOW TABLES`, `SHOW COLUMNS` | `glue:GetTables` |
 | Read a Glue-over-S3 table | `glue:GetTable`, `s3:GetObject`, plus `s3:ListBucket` when files are resolved by prefix listing |
-| Read S3 Tables or a Lake Formation-registered location | `lakeformation:GetDataAccess`, no `s3:*` |
-| Read an RMS datashare | producer-side grants only — no `s3:*`, no Lake Formation |
+| Read S3 Tables or a Lake Formation-registered location | `glue:GetTable`, `lakeformation:GetDataAccess`, no `s3:*` |
+| Read an RMS datashare | `glue:GetTable` and producer-side grants — no `s3:*`, no Lake Formation |
 
 Access control is per catalog. IAM mode vends data with no Lake Formation grant. Lake Formation
 mode needs `SELECT` and `DESCRIBE` on the resource — `DESCRIBE` alone is refused — and the

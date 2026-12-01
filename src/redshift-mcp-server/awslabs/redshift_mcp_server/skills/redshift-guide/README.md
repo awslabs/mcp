@@ -25,11 +25,11 @@ reason.
 
 ## Edits
 
-All five are in `SKILL.md`; the references carry none. Each AWS CLI call left in them is either
-a control-plane call with no tool in this server, such as `aws redshift describe-*` or `aws iam`,
-or part of a Data API shell recipe for the user's own scripts. CloudWatch metrics appear only in
-prose, and no tool here reads them. The paragraph the first edit adds tells the agent what to do
-with both kinds of call.
+Five are in `SKILL.md` and one in `references/redshift-express.md`. Each AWS CLI call left in the
+references is either a control-plane call with no tool in this server, such as
+`aws redshift describe-*` or `aws iam`, or part of a Data API shell recipe for the user's own
+scripts. CloudWatch metrics appear only in prose, and no tool here reads them. The paragraph the
+first edit adds tells the agent what to do with both kinds of call.
 
 | Site | Change |
 |---|---|
@@ -38,3 +38,4 @@ with both kinds of call.
 | Routing Table, the sentence before the table | Same rule as STEP 0 |
 | STEP 0, the Express bullet | Adds that this server addresses Express as `cluster_identifier` `Express` with `cluster_type` `express`, not by `--workgroup-name`, and that its `execute_query` takes an external database as `database_name`, as `--database` does, and runs a statement given any other name in `dev` |
 | The paragraph the first edit adds, after its sentence on system-view row visibility | Adds that Express refuses the `sys:monitor` and `SYSLOG ACCESS UNRESTRICTED` grants that sentence names, as it refuses `GRANT` and `CREATE USER`, and that its superuser-only views open only through a `sys:superuser` role association, pointing at `references/redshift-sql-metadata.md` |
+| `references/redshift-express.md`, Permissions, the S3 Tables and RMS read rows | Adds `glue:GetTable`, which both reads need, as the package README's Express Permissions table says |
