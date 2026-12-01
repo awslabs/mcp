@@ -55,6 +55,15 @@ class OutputPathError(ValueError):
     """Raised when output_file is rejected by path-confinement validation."""
 
 
+def _output_base_dir() -> Path:
+    """Return the resolved base directory reports may be written to.
+
+    Defaults to the current working directory and can be overridden with the
+    AWS_PRICING_MCP_OUTPUT_DIR environment variable.
+    """
+    return Path(os.environ.get(OUTPUT_DIR_ENV_VAR) or Path.cwd()).resolve()
+
+
 def _validate_output_path(output_file: str) -> Path:
     """Resolve and confine output_file within the permitted output directory.
 
@@ -62,6 +71,13 @@ def _validate_output_path(output_file: str) -> Path:
     overridden with the AWS_PRICING_MCP_OUTPUT_DIR environment variable. Paths
     are canonicalized with resolve() so that '..' segments, absolute paths and
     symlinks that escape the base directory are all rejected.
+
+    This is a syntactic/static gate. It rejects '..' traversal, absolute paths
+    that land outside the base, and symlinks that already exist and escape the
+    base. It cannot, on its own, defend against a directory component that is
+    swapped for an outside-pointing symlink after this check and before the
+    file is opened; _write_report_file performs the actual write through
+    descriptor-anchored, no-follow operations to close that race.
 
     Args:
         output_file: Caller-supplied destination path for the report.
@@ -73,7 +89,7 @@ def _validate_output_path(output_file: str) -> Path:
         OutputPathError: if output_file contains '..' segments or resolves
             outside the permitted base directory.
     """
-    base = Path(os.environ.get(OUTPUT_DIR_ENV_VAR) or Path.cwd()).resolve()
+    base = _output_base_dir()
 
     if '..' in Path(output_file).parts:
         raise OutputPathError(f"output_file '{output_file}' must not contain '..' path segments")
@@ -87,10 +103,75 @@ def _validate_output_path(output_file: str) -> Path:
     return resolved
 
 
+# Descriptor-anchored writes are only available where the OS supports the
+# dir_fd argument to os.open/os.mkdir and the O_NOFOLLOW open flag (POSIX).
+# Elsewhere (e.g. Windows) we fall back to the validated-pathname write.
+_SUPPORTS_FD_ANCHORED_WRITE = {os.open, os.mkdir} <= os.supports_dir_fd and hasattr(
+    os, 'O_NOFOLLOW'
+)
+
+
+def _write_confined_fd_anchored(base: Path, relative: Path, content: str) -> None:
+    """Write content to base/relative without ever following a symlink.
+
+    Each path component is opened relative to a file descriptor for its parent
+    (anchored at the already-resolved base directory) using O_NOFOLLOW, so a
+    directory component that is concurrently swapped for an outside-pointing
+    symlink causes the open to fail rather than escape the base. This closes
+    the check-to-open (TOCTOU) race that a pathname-based open leaves open.
+
+    Args:
+        base: The resolved, trusted output base directory.
+        relative: The destination path relative to base (no '..', not absolute).
+        content: Report content to write.
+    """
+    parts = relative.parts
+    *dir_parts, filename = parts
+
+    o_directory = getattr(os, 'O_DIRECTORY', 0)
+    open_dir_flags = os.O_RDONLY | os.O_NOFOLLOW | o_directory
+
+    open_fds: List[int] = []
+    try:
+        # Opening the trusted base by pathname is the single trust anchor; the
+        # base is the operator-configured output dir (or cwd) and is not
+        # attacker-controlled. O_DIRECTORY ensures it really is a directory.
+        parent_fd = os.open(base, os.O_RDONLY | o_directory)
+        open_fds.append(parent_fd)
+
+        for component in dir_parts:
+            try:
+                os.mkdir(component, dir_fd=parent_fd)
+            except FileExistsError:
+                pass
+            # O_NOFOLLOW: if this component is (or was just swapped to) a
+            # symlink, the open fails instead of following it outside the base.
+            child_fd = os.open(component, open_dir_flags, dir_fd=parent_fd)
+            open_fds.append(child_fd)
+            parent_fd = child_fd
+
+        file_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+        file_fd = os.open(filename, file_flags, 0o644, dir_fd=parent_fd)
+        with os.fdopen(file_fd, 'w') as f:
+            f.write(content)
+    finally:
+        for fd in reversed(open_fds):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 async def _write_report_file(
     output_file: str, content: str, ctx: Optional[Context] = None
 ) -> None:
     """Validate the destination and write report content to a confined path.
+
+    The path is first validated against '..' traversal, absolute-outside paths
+    and static symlink escapes. The write itself is then performed through
+    descriptor-anchored, no-symlink-follow operations so that a directory
+    component swapped between validation and open cannot redirect the write
+    outside the permitted base directory.
 
     Args:
         output_file: Caller-supplied destination path for the report.
@@ -99,11 +180,24 @@ async def _write_report_file(
 
     Raises:
         OutputPathError: if output_file is rejected by _validate_output_path.
+        OSError: if a path component is a symlink or is swapped concurrently
+            (the no-follow open fails rather than escaping the base).
     """
     safe_path = _validate_output_path(output_file)
-    safe_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(safe_path, 'w') as f:
-        f.write(content)
+    base = _output_base_dir()
+
+    if _SUPPORTS_FD_ANCHORED_WRITE:
+        _write_confined_fd_anchored(base, safe_path.relative_to(base), content)
+    else:
+        # Fallback for platforms without dir_fd/O_NOFOLLOW support (e.g.
+        # Windows): validated-pathname write, as before. The concurrent-swap
+        # race requires POSIX renameat2 and a shared-writable base, so this
+        # path keeps the prior behaviour where the hardened write is
+        # unavailable.
+        safe_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(safe_path, 'w') as f:
+            f.write(content)
+
     if ctx:
         await ctx.info(f'Report saved to {safe_path}')
 
