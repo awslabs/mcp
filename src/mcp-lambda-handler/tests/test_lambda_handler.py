@@ -556,6 +556,113 @@ def test_tool_decorator_enum_type():
     assert body['result']['content'][0]['text'] == 'Painted with blue'
 
 
+def test_tool_decorator_int_enum_type():
+    """Test tool decorator with IntEnum type hint."""
+    from enum import IntEnum
+
+    class Priority(IntEnum):
+        LOW = 1
+        HIGH = 2
+
+    handler = MCPLambdaHandler('test-server')
+
+    @handler.tool()
+    def choose(priority: Priority) -> str:
+        """Choose a priority.
+
+        Args:
+            priority: The priority level
+        """
+        return priority.name
+
+    schema = handler.tools['choose']
+    assert schema['inputSchema']['properties']['priority']['type'] == 'integer'
+    assert set(schema['inputSchema']['properties']['priority']['enum']) == {1, 2}
+
+    req = {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {'name': 'choose', 'arguments': {'priority': 2}},
+    }
+    event = make_lambda_event(req)
+    resp = handler.handle_request(event, None)
+    body = json.loads(resp['body'])
+    assert body['result']['content'][0]['text'] == 'HIGH'
+
+
+def test_tool_decorator_bool_enum_type():
+    """Test tool decorator with boolean-valued Enum type hint."""
+    from enum import Enum
+
+    class Toggle(Enum):
+        ON = True
+        OFF = False
+
+    handler = MCPLambdaHandler('test-server')
+
+    @handler.tool()
+    def flip(state: Toggle) -> str:
+        """Flip a toggle.
+
+        Args:
+            state: The toggle state
+        """
+        return state.name
+
+    schema = handler.tools['flip']
+    assert schema['inputSchema']['properties']['state']['type'] == 'boolean'
+    assert set(schema['inputSchema']['properties']['state']['enum']) == {True, False}
+
+
+def test_tool_decorator_mixed_enum_type():
+    """Test tool decorator with mixed-value Enum type hint (no type constraint)."""
+    from enum import Enum
+
+    class Mixed(Enum):
+        A = 'alpha'
+        B = 42
+
+    handler = MCPLambdaHandler('test-server')
+
+    @handler.tool()
+    def pick(value: Mixed) -> str:
+        """Pick a mixed value.
+
+        Args:
+            value: A mixed-type enum
+        """
+        return str(value.value)
+
+    schema = handler.tools['pick']
+    assert 'type' not in schema['inputSchema']['properties']['value']
+    assert set(schema['inputSchema']['properties']['value']['enum']) == {'alpha', 42}
+
+
+def test_tool_decorator_float_enum_type():
+    """Test tool decorator with float-valued Enum type hint."""
+    from enum import Enum
+
+    class Threshold(Enum):
+        LOW = 0.1
+        HIGH = 0.9
+
+    handler = MCPLambdaHandler('test-server')
+
+    @handler.tool()
+    def threshold(level: Threshold) -> str:
+        """Set threshold.
+
+        Args:
+            level: The threshold level
+        """
+        return str(level.value)
+
+    schema = handler.tools['threshold']
+    assert schema['inputSchema']['properties']['level']['type'] == 'number'
+    assert set(schema['inputSchema']['properties']['level']['enum']) == {0.1, 0.9}
+
+
 def test_tool_decorator_type_hints():
     """Test tool decorator with type hints."""
     handler = MCPLambdaHandler('test-server')
