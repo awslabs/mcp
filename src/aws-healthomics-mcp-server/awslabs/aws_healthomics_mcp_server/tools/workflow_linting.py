@@ -15,6 +15,7 @@
 """Workflow linting tools for WDL and CWL workflow definitions."""
 
 import os
+import re
 import subprocess  # nosec B404 - subprocess needed for workflow linting
 import sys
 import tempfile
@@ -150,6 +151,41 @@ class WorkflowLinter(ABC):
         return response
 
 
+# CWL $import/$include directive targets must stay inside the working directory.
+# cwltool resolves these directives itself (absolute paths, parent-directory
+# traversal and remote URLs included), so every directive is validated up front,
+# matching the restriction miniwdl enforces for WDL via --no-outside-imports.
+_CWL_DIRECTIVE_RE = re.compile(
+    r'\$\b(?:import|include)\b["\']?\s*:\s*["\']?([^"\'\s,}]+)'
+)
+
+
+def _find_unrestricted_cwl_directive(content: str) -> Optional[str]:
+    """Return the first $import/$include target that escapes the working directory.
+
+    Checks the target of every $import/$include directive in CWL content and
+    rejects absolute paths, parent-directory traversal, home-relative paths and
+    remote URLs. Relative targets within the workflow bundle are allowed.
+
+    Args:
+        content: The CWL content to validate.
+
+    Returns:
+        The offending target string, or None when every directive stays in scope.
+    """
+    for match in _CWL_DIRECTIVE_RE.finditer(content):
+        target = match.group(1).strip().strip('"\'')
+        if not target:
+            continue
+        if target.startswith('/') or target.startswith('~'):
+            return target
+        if '..' in target.split('/') or '..' in target.split('\\'):
+            return target
+        if re.match(r'^[A-Za-z][A-Za-z0-9+.\-]*:', target):
+            return target
+    return None
+
+
 class WDLWorkflowLinter(WorkflowLinter):
     """Linter for WDL workflow definitions using miniwdl."""
 
@@ -276,6 +312,16 @@ class CWLWorkflowLinter(WorkflowLinter):
                 tmp_file.write(workflow_content)
                 tmp_path = Path(tmp_file.name)
 
+            offender = _find_unrestricted_cwl_directive(workflow_content)
+            if offender:
+                return self._create_error_response(
+                    f'CWL $import/$include references "{offender}", which is outside '
+                    f'the working directory. Imports must remain within the provided '
+                    f'workflow files, mirroring the --no-outside-imports restriction '
+                    f'applied to WDL.',
+                    filename or tmp_path.name,
+                )
+
             # Capture raw linter output using cwltool --validate
             result = _run_linter_module('cwltool', ['--validate', str(tmp_path)])
             raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
@@ -341,6 +387,17 @@ class CWLWorkflowLinter(WorkflowLinter):
                     return self._create_error_response(
                         f'Main workflow file "{main_workflow_file}" not found in provided files'
                     )
+
+                for bundle_path, bundle_content in workflow_files.items():
+                    bundle_offender = _find_unrestricted_cwl_directive(bundle_content)
+                    if bundle_offender:
+                        return self._create_error_response(
+                            f'CWL $import/$include in bundle file "{bundle_path}" '
+                            f'references "{bundle_offender}", which is outside the '
+                            f'working directory. Imports must remain within the provided '
+                            f'workflow files, mirroring the --no-outside-imports '
+                            f'restriction applied to WDL.'
+                        )
 
                 # Capture raw linter output using cwltool --validate
                 result = _run_linter_module('cwltool', ['--validate', str(main_file_path)])
