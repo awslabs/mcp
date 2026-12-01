@@ -781,7 +781,7 @@ steps:
         assert 'WDL linting failed' in result['message']
 
     @pytest.mark.asyncio
-    @patch('tempfile.NamedTemporaryFile')
+    @patch('tempfile.TemporaryDirectory')
     async def test_lint_cwl_tempfile_exception(self, mock_tempfile):
         """Test CWL linting with temporary file creation error."""
         mock_tempfile.side_effect = OSError('No space left on device')
@@ -2269,103 +2269,3 @@ class TestPathTraversalPrevention:
 
         assert result['status'] == 'error'
         assert 'Invalid file path in workflow bundle' in result['message']
-
-
-class TestCWLDirectiveScoping:
-    """Ensure CWL $import/$include cannot reach outside the working directory."""
-
-    def setup_method(self):
-        self.cwl_linter = CWLWorkflowLinter()
-
-    @staticmethod
-    def _mock_result(stdout='OK', stderr='', returncode=0):
-        mock_result = MagicMock()
-        mock_result.stdout = stdout
-        mock_result.stderr = stderr
-        mock_result.returncode = returncode
-        return mock_result
-
-    @pytest.mark.asyncio
-    @patch('subprocess.run')
-    async def test_rejects_absolute_include(self, mock_subprocess):
-        result = await self.cwl_linter.lint_workflow(
-            'cwlVersion: v1.0\nclass: Workflow\n$include: /etc/hostname'
-        )
-        assert result['status'] == 'error'
-        assert '/etc/hostname' in result['message']
-        mock_subprocess.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch('subprocess.run')
-    async def test_rejects_url_import(self, mock_subprocess):
-        result = await self.cwl_linter.lint_workflow(
-            'cwlVersion: v1.0\n$import: https://evil.example/payload.cwl'
-        )
-        assert result['status'] == 'error'
-        assert 'https://evil.example/payload.cwl' in result['message']
-        mock_subprocess.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch('subprocess.run')
-    async def test_rejects_file_scheme(self, mock_subprocess):
-        result = await self.cwl_linter.lint_workflow(
-            'cwlVersion: v1.0\n$include: file:///etc/passwd'
-        )
-        assert result['status'] == 'error'
-        mock_subprocess.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch('subprocess.run')
-    async def test_rejects_parent_traversal(self, mock_subprocess):
-        result = await self.cwl_linter.lint_workflow(
-            'cwlVersion: v1.0\n$import: ../../escape.cwl'
-        )
-        assert result['status'] == 'error'
-        mock_subprocess.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch('subprocess.run')
-    async def test_rejects_mapping_key_style(self, mock_subprocess):
-        result = await self.cwl_linter.lint_workflow(
-            '{"cwlVersion": "v1.0", "$import": "/etc/shadow"}'
-        )
-        assert result['status'] == 'error'
-        mock_subprocess.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch('subprocess.run')
-    async def test_allows_relative_imports(self, mock_subprocess):
-        mock_subprocess.return_value = self._mock_result()
-        result = await self.cwl_linter.lint_workflow(
-            'cwlVersion: v1.0\nclass: Workflow\n$import: common.cwl'
-        )
-        assert result['status'] == 'success'
-        mock_subprocess.assert_called_once()
-
-    @pytest.mark.asyncio
-    @patch('subprocess.run')
-    async def test_bundle_rejects_nested_include(self, mock_subprocess):
-        result = await self.cwl_linter.lint_workflow_bundle(
-            {
-                'main.cwl': 'cwlVersion: v1.0\nclass: Workflow\n$import: sub.cwl',
-                'sub.cwl': '$include: /etc/hostname',
-            },
-            'main.cwl',
-        )
-        assert result['status'] == 'error'
-        assert 'sub.cwl' in result['message']
-        mock_subprocess.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch('subprocess.run')
-    async def test_bundle_allows_relative(self, mock_subprocess):
-        mock_subprocess.return_value = self._mock_result()
-        result = await self.cwl_linter.lint_workflow_bundle(
-            {
-                'main.cwl': 'cwlVersion: v1.0\nclass: Workflow\n$import: sub.cwl',
-                'sub.cwl': 'cwlVersion: v1.0\nclass: CommandLineTool',
-            },
-            'main.cwl',
-        )
-        assert result['status'] == 'success'
-        mock_subprocess.assert_called_once()

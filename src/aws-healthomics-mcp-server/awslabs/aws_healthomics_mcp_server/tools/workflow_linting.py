@@ -15,7 +15,6 @@
 """Workflow linting tools for WDL and CWL workflow definitions."""
 
 import os
-import re
 import subprocess  # nosec B404 - subprocess needed for workflow linting
 import sys
 import tempfile
@@ -151,39 +150,9 @@ class WorkflowLinter(ABC):
         return response
 
 
-# CWL $import/$include directive targets must stay inside the working directory.
-# cwltool resolves these directives itself (absolute paths, parent-directory
-# traversal and remote URLs included), so every directive is validated up front,
-# matching the restriction miniwdl enforces for WDL via --no-outside-imports.
-_CWL_DIRECTIVE_RE = re.compile(
-    r'\$\b(?:import|include)\b["\']?\s*:\s*["\']?([^"\'\s,}]+)'
-)
-
-
-def _find_unrestricted_cwl_directive(content: str) -> Optional[str]:
-    """Return the first $import/$include target that escapes the working directory.
-
-    Checks the target of every $import/$include directive in CWL content and
-    rejects absolute paths, parent-directory traversal, home-relative paths and
-    remote URLs. Relative targets within the workflow bundle are allowed.
-
-    Args:
-        content: The CWL content to validate.
-
-    Returns:
-        The offending target string, or None when every directive stays in scope.
-    """
-    for match in _CWL_DIRECTIVE_RE.finditer(content):
-        target = match.group(1).strip().strip('"\'')
-        if not target:
-            continue
-        if target.startswith('/') or target.startswith('~'):
-            return target
-        if '..' in target.split('/') or '..' in target.split('\\'):
-            return target
-        if re.match(r'^[A-Za-z][A-Za-z0-9+.\-]*:', target):
-            return target
-    return None
+_CWL_VALIDATOR_MODULE = 'awslabs.aws_healthomics_mcp_server.tools.cwl_validation'
+_CWL_RESOURCE_DENIED_EXIT = 65
+_CWL_RESOURCE_DENIED = 'CWL validation may only access files inside the workflow bundle.'
 
 
 class WDLWorkflowLinter(WorkflowLinter):
@@ -303,49 +272,32 @@ class CWLWorkflowLinter(WorkflowLinter):
         self, workflow_content: str, filename: Optional[str] = None
     ) -> Dict[str, Any]:
         """Lint CWL workflow using cwltool."""
-        tmp_path = None
         try:
-            # Create temporary file for the CWL content
-            with tempfile.NamedTemporaryFile(
-                mode='w', suffix='.cwl', delete=False, encoding='utf-8'
-            ) as tmp_file:
-                tmp_file.write(workflow_content)
-                tmp_path = Path(tmp_file.name)
-
-            offender = _find_unrestricted_cwl_directive(workflow_content)
-            if offender:
-                return self._create_error_response(
-                    f'CWL $import/$include references "{offender}", which is outside '
-                    f'the working directory. Imports must remain within the provided '
-                    f'workflow files, mirroring the --no-outside-imports restriction '
-                    f'applied to WDL.',
-                    filename or tmp_path.name,
+            # A lone workflow gets its own empty bundle, not the shared temp directory.
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_path = Path(tmp_dir) / 'workflow.cwl'
+                tmp_path.write_text(workflow_content, encoding='utf-8')
+                return self._validate_cwl(
+                    tmp_path, Path(tmp_dir), filename=filename or tmp_path.name
                 )
-
-            # Capture raw linter output using cwltool --validate
-            result = _run_linter_module('cwltool', ['--validate', str(tmp_path)])
-            raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
-
-            return self._create_success_response(
-                raw_output=raw_output, linter='cwltool', filename=filename or tmp_path.name
-            )
 
         except subprocess.TimeoutExpired:
             return self._create_error_response(
-                'Linter execution timed out after 30 seconds',
-                filename or (tmp_path.name if tmp_path else None),
+                'Linter execution timed out after 30 seconds', filename
             )
         except Exception as e:
             logger.error(f'Error in CWL linting: {str(e)}')
             return self._create_error_response(f'CWL linting failed: {str(e)}', filename)
 
-        finally:
-            # Clean up temporary file
-            if tmp_path:
-                try:
-                    tmp_path.unlink()
-                except Exception as e:
-                    logger.warning(f'Failed to clean up temporary CWL file {tmp_path}: {str(e)}')
+    def _validate_cwl(self, workflow_path: Path, bundle_root: Path, **metadata) -> Dict[str, Any]:
+        result = _run_linter_module(_CWL_VALIDATOR_MODULE, [str(bundle_root), str(workflow_path)])
+        if result.returncode == _CWL_RESOURCE_DENIED_EXIT:
+            return self._create_error_response(_CWL_RESOURCE_DENIED, metadata.get('filename'))
+
+        raw_output = (
+            f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
+        )
+        return self._create_success_response(raw_output, 'cwltool', **metadata)
 
     async def lint_workflow_bundle(
         self, workflow_files: Dict[str, str], main_workflow_file: str
@@ -388,24 +340,9 @@ class CWLWorkflowLinter(WorkflowLinter):
                         f'Main workflow file "{main_workflow_file}" not found in provided files'
                     )
 
-                for bundle_path, bundle_content in workflow_files.items():
-                    bundle_offender = _find_unrestricted_cwl_directive(bundle_content)
-                    if bundle_offender:
-                        return self._create_error_response(
-                            f'CWL $import/$include in bundle file "{bundle_path}" '
-                            f'references "{bundle_offender}", which is outside the '
-                            f'working directory. Imports must remain within the provided '
-                            f'workflow files, mirroring the --no-outside-imports '
-                            f'restriction applied to WDL.'
-                        )
-
-                # Capture raw linter output using cwltool --validate
-                result = _run_linter_module('cwltool', ['--validate', str(main_file_path)])
-                raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
-
-                return self._create_success_response(
-                    raw_output=raw_output,
-                    linter='cwltool',
+                return self._validate_cwl(
+                    main_file_path,
+                    tmp_resolved,
                     main_file=main_workflow_file,
                     files_processed=list(workflow_files.keys()),
                 )
