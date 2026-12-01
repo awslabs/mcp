@@ -1,5 +1,5 @@
 ---
-title: AWS Knowledge MCP Server
+title: AWS Knowledge MCP Server (Deprecated)
 ---
 
 import ReadmeContent from "../../../src/aws-knowledge-mcp-server/README.md";
