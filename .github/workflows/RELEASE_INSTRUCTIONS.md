@@ -8,6 +8,64 @@ IMPORTANT: A release will be made for all packages with changes since the last p
 * JSON processor, `jq`
 * Have `write` access to the repository, to request a workflow
 
+## Repository Configuration
+
+The release automation acts as a **GitHub App**, not as a bot user. Every action it takes
+(branch pushes, commits, pull requests, tags) is attributed to the App's `<app-slug>[bot]`
+identity and uses a short-lived installation token minted at the start of each job with
+[`actions/create-github-app-token`](https://github.com/actions/create-github-app-token).
+
+### GitHub App
+
+Register (or request, via the Open Source Program Office) a GitHub App with:
+
+| Setting | Value |
+|---|---|
+| Repository permissions | **Contents: Read and write**, **Pull requests: Read and write**, Metadata: Read-only (implicit) |
+| Organization / account permissions | none |
+| Webhook | inactive (the App is only used to mint tokens) |
+| Installation | this repository only |
+
+No other permission is required. In particular the App does **not** need `Workflows`,
+`Issues`, `Actions` or `Administration`, and it does **not** need to be a bypass actor on any
+ruleset: it only pushes to `release/*` and `upgrade/*` branches and creates tags that point at
+squash-merge commits already on `main`.
+
+### Actions variables and secrets
+
+| Name | Kind | Purpose |
+|---|---|---|
+| `GH_APP_CLIENT_ID` | variable | Client ID of the GitHub App |
+| `GH_APP_PRIVATE_KEY` | secret | A private key generated for the GitHub App (PEM) |
+| `SRC_DIRECTORY` | variable (optional) | Source directory, defaults to `src` |
+| `REPOSITORY` | variable (optional) | Repository allowed to publish, defaults to `awslabs/mcp` |
+
+Rotate `GH_APP_PRIVATE_KEY` by generating a new key on the App, updating the secret, and then
+deleting the old key on the App.
+
+### Why no signing key?
+
+The `tagrestrictions` ruleset requires verified signatures on tags. That rule is evaluated
+against the *commits* a tag introduces, not against the tag object itself. Release tags point
+at the squash-merge commit on `main`, which GitHub signs when it performs the merge, so the tag
+created by the App satisfies the rule without any GPG key. Version-bump commits on `release/*`
+branches carry a DCO `Signed-off-by` trailer but are not GPG-signed; the `main` branch ruleset
+does not require signatures and the final squash commit is signed by GitHub.
+
+### Testing on a fork
+
+The whole chain can be exercised on a fork:
+
+1. Register a personal GitHub App with the permissions above and install it on the fork.
+1. Set `GH_APP_CLIENT_ID`, `GH_APP_PRIVATE_KEY` and `REPOSITORY=<owner>/<fork>` on the fork.
+1. Make sure the fork's default branch contains these workflows (the `pull_request` and tag
+   `push` triggers read the workflow from the default branch).
+1. Optionally add a tag ruleset on the fork with the "require signed commits" rule to mirror
+   `tagrestrictions`.
+1. Run `gh workflow run --repo <owner>/<fork> --ref main release-initiate-branch.yml`, merge
+   the resulting pull request, and confirm that the tag and draft release appear. Package
+   publishing will fail on a fork (no trusted publisher is configured), which is expected.
+
 ## Instructions
 
 There are three roles, "Requestor", "Code Owner Reviewer", and "Repository Owner".
@@ -100,7 +158,7 @@ flowchart TD
     H -->|No| I(("⏳ Wait for PR review<br />or PR <b>Closed</b>"))
     H -->|Other PR Merged| V((❌ Close the release))
 
-    H -->|Yes| J["🏷️ <a href="https://github.com/awslabs/mcp/actions/workflows/release-merge-tag.yml">Release Merged</a><br/>Create & push signed tag<br/><i>YYYY.MM.YYYYMMDDHHIISS</i>"]
+    H -->|Yes| J["🏷️ <a href="https://github.com/awslabs/mcp/actions/workflows/release-merge-tag.yml">Release Merged</a><br/>Create tag via GitHub App<br/><i>YYYY.MM.YYYYMMDDHHIISS</i>"]
 
     J --> K[🚀 <a href="https://github.com/awslabs/mcp/actions/workflows/release.yml">Release Deploy</a><br/>Draft GitHub release]
     K --> L[🔍 Find changed packages<br/>Python/Node/Docker]
