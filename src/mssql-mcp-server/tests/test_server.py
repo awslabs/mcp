@@ -610,7 +610,8 @@ async def test_run_query_readonly_message(mocker):
     assert '"id": 1' in result
     assert 'MCP server is in read-only mode' in result
     assert 'not a security control' in result
-    assert 'can make changes that are committed' in result
+    assert 'only the permissions of the database login prevent changes' in result
+    assert 'COMMIT' not in result
     assert 'rolled back' not in result
     assert 'NOT be committed' not in result
     assert 'UNTRUSTED' in result
@@ -1371,3 +1372,131 @@ def test_new_database_connection_uses_startup_secret_not_rds_master(mocker):
         srv.server_config.configured_default_secret_arn = old_default
         db_connection_map.remove(ConnectionMethod.MSSQL_PASSWORD, 'inst1', 'ep1', 'master', 1433)
         db_connection_map.remove(ConnectionMethod.MSSQL_PASSWORD, 'inst1', 'ep1', 'TestDB', 1433)
+
+
+# ─── Parameters are substituted before the read-only checks ───────────────────
+
+
+def _string_param(value):
+    return [{'name': 'p', 'value': {'stringValue': value}}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'sql,value',
+    [
+        # Both shapes were verified to execute the injected statement on
+        # SQL Server 2022 once pymssql has substituted the parameter.
+        ("SELECT '%s'", '; DROP TABLE t; SELECT '),
+        ('SELECT 1\n-- %s', 'x\nDROP TABLE t--'),
+    ],
+)
+async def test_run_query_checks_sql_after_parameter_substitution(mocker, sql, value):
+    """A parameter that pymssql substitutes inside a literal or comment is checked."""
+    from awslabs.mssql_mcp_server.server import run_query
+
+    mock_conn = MagicMock()
+    mock_conn.readonly_query = True
+    mock_conn.execute_query = mocker.AsyncMock()
+    mocker.patch.object(db_connection_map, 'get', return_value=mock_conn)
+
+    with pytest.raises(MCPError):
+        await run_query(
+            sql=sql,
+            ctx=DummyCtx(),
+            connection_method=ConnectionMethod.MSSQL_PASSWORD,
+            instance_identifier='inst1',
+            db_endpoint='endpoint1',
+            database='db1',
+            query_parameters=_string_param(value),
+        )
+    mock_conn.execute_query.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_run_query_executes_rendered_sql_without_parameters(mocker):
+    """The SQL that was checked is the SQL that is executed, with no second substitution."""
+    from awslabs.mssql_mcp_server.server import run_query
+
+    mock_conn = MagicMock()
+    mock_conn.readonly_query = True
+    mock_conn.execute_query = mocker.AsyncMock(
+        return_value={'columnMetadata': [{'name': 'id'}], 'records': [[{'longValue': 1}]]}
+    )
+    mocker.patch.object(db_connection_map, 'get', return_value=mock_conn)
+
+    await run_query(
+        sql='SELECT id FROM t WHERE name = %s',
+        ctx=DummyCtx(),
+        connection_method=ConnectionMethod.MSSQL_PASSWORD,
+        instance_identifier='inst1',
+        db_endpoint='endpoint1',
+        database='db1',
+        query_parameters=_string_param("o'brien"),
+    )
+    mock_conn.execute_query.assert_awaited_once_with("SELECT id FROM t WHERE name = N'o''brien'")
+
+
+@pytest.mark.asyncio
+async def test_run_query_rejects_mismatched_parameters(mocker):
+    """Parameters that cannot be substituted are rejected before execution."""
+    from awslabs.mssql_mcp_server.server import run_query
+
+    mock_conn = MagicMock()
+    mock_conn.readonly_query = True
+    mock_conn.execute_query = mocker.AsyncMock()
+    mocker.patch.object(db_connection_map, 'get', return_value=mock_conn)
+
+    with pytest.raises(MCPError, match='Invalid query parameters'):
+        await run_query(
+            sql='SELECT %s, %s',
+            ctx=DummyCtx(),
+            connection_method=ConnectionMethod.MSSQL_PASSWORD,
+            instance_identifier='inst1',
+            db_endpoint='endpoint1',
+            database='db1',
+            query_parameters=_string_param('only one'),
+        )
+    mock_conn.execute_query.assert_not_called()
+
+
+@pytest.mark.parametrize('readonly,expect_warning', [(True, True), (False, False)])
+def test_master_user_secret_warning_only_in_readonly_mode(mocker, readonly, expect_warning):
+    """The MasterUserSecret warning is about read-only mode, so it is not logged in write mode."""
+    import awslabs.mssql_mcp_server.server as srv
+
+    mocker.patch.object(db_connection_map, 'get', return_value=None)
+    mocker.patch('awslabs.mssql_mcp_server.server.validate_endpoint', return_value=('ep1', 1433))
+    warn = mocker.patch.object(srv.logger, 'warning')
+    old = (
+        srv.server_config.readonly_query,
+        srv.server_config.configured_secret_arns,
+        srv.server_config.configured_default_secret_arn,
+    )
+    srv.server_config.readonly_query = readonly
+    srv.server_config.configured_secret_arns = {}
+    srv.server_config.configured_default_secret_arn = None
+    master_arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:rds-master'
+    mock_rds = MagicMock()
+    mock_rds.describe_db_instances.return_value = {
+        'DBInstances': [{'MasterUserSecret': {'SecretArn': master_arn}}]
+    }
+    mocker.patch('awslabs.mssql_mcp_server.server.boto3.client', return_value=mock_rds)
+    try:
+        internal_create_connection(
+            region='us-east-1',
+            connection_method=ConnectionMethod.MSSQL_PASSWORD,
+            instance_identifier='inst1',
+            db_endpoint='ep1',
+            port=1433,
+            database='testdb',
+        )
+        warned = any('MasterUserSecret' in str(c.args[0]) for c in warn.call_args_list)
+        assert warned is expect_warning
+    finally:
+        (
+            srv.server_config.readonly_query,
+            srv.server_config.configured_secret_arns,
+            srv.server_config.configured_default_secret_arn,
+        ) = old
+        db_connection_map.remove(ConnectionMethod.MSSQL_PASSWORD, 'inst1', 'ep1', 'testdb', 1433)

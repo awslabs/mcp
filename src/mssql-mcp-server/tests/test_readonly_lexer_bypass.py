@@ -286,10 +286,28 @@ def test_dash_dash_inside_string_cannot_hide_write():
     assert 'DELETE' in detect_mutating_keywords("WITH x AS (SELECT '--') DELETE FROM t")
 
 
-def test_indented_trailing_comment_behaviour_unchanged():
-    """Inline-comment rule keeps its existing semantics for indented lines."""
-    sql = '  SELECT   /* comment */  *\n        FROM     t -- another comment   '
-    assert check_sql_injection_risk(sql) == []
+@pytest.mark.parametrize(
+    'sql',
+    [
+        '  SELECT   /* comment */  *\n        FROM     t -- another comment   ',
+        ' SELECT 1 -- trailing',
+        '\tSELECT 1 -- trailing',
+    ],
+)
+def test_indented_trailing_comment_flagged(sql):
+    """Leading whitespace does not exempt a line from the inline-comment rule."""
+    issues = check_sql_injection_risk(sql)
+    assert issues and 'Inline comments' in issues[0]['message']
+
+
+def test_indented_standalone_comment_allowed():
+    """An indented line that is only a comment is still a standalone comment."""
+    assert check_sql_injection_risk('SELECT 1\n    -- note\nFROM t') == []
+
+
+def test_cr_separated_standalone_comment_not_inline():
+    """Lines are split on a bare CR, matching how the scanner ends -- comments."""
+    assert check_sql_injection_risk('SELECT 1\r-- note\rFROM t') == []
 
 
 def test_legitimate_strings_with_delimiters_allowed():
@@ -347,6 +365,7 @@ def test_session_state_set_option_blocked_in_readonly(sql):
         'SET @x = 1',
         'SET NOCOUNT ON',
         'SET STATISTICS IO ON',
+        'SET STATISTICS TIME OFF',
         "SELECT 'SET LANGUAGE x'",
         'SELECT [set language] FROM t',
         'SELECT "set dateformat" FROM t',
@@ -356,3 +375,118 @@ def test_session_state_set_option_blocked_in_readonly(sql):
 def test_benign_set_allowed_in_readonly(sql):
     """Variable assignment and output-only options remain allowed."""
     assert detect_mutating_keywords(sql) == []
+
+
+@pytest.mark.parametrize(
+    'sql', ['SET STATISTICS XML ON', 'SET STATISTICS PROFILE ON', 'SET STATISTICS IO, XML ON']
+)
+def test_persistent_statistics_options_blocked(sql):
+    """SET STATISTICS XML / PROFILE persist on the pooled connection and are blocked."""
+    assert 'SET STATISTICS' in detect_mutating_keywords(sql)
+
+
+# ─── Control characters as token separators ────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    'sql,keyword',
+    [
+        ('SET\x01LANGUAGE us_english', 'SET LANGUAGE'),
+        ('SET\x01NOEXEC ON', 'SET NOEXEC'),
+        ('SET\x1bCONTEXT_INFO 0x01', 'SET CONTEXT_INFO'),
+        ('SELECT NEXT\x01VALUE\x01FOR dbo.seq', 'NEXT VALUE FOR'),
+        ('SELECT * INTO\x01dbo.t2 FROM t', 'SELECT INTO'),
+        ('SELECT 1; BULK\x02INSERT t FROM x', 'BULK INSERT'),
+    ],
+)
+def test_control_character_separator_cannot_hide_keyword(sql, keyword):
+    """Control characters outside strings are treated as whitespace."""
+    assert keyword in detect_mutating_keywords(sql)
+
+
+def test_control_characters_inside_strings_untouched():
+    """Control characters inside a string literal do not affect a plain read."""
+    sql = "SELECT 'a\x01b' AS c FROM t\tWHERE x = 1"
+    assert detect_mutating_keywords(sql) == []
+    assert check_sql_injection_risk(sql) == []
+
+
+# ─── Keyword directly after a number ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    'sql,keyword',
+    [
+        ('SELECT 1DROP TABLE t', 'DROP'),
+        ('SELECT 1COMMIT', 'COMMIT'),
+        ('SELECT 0DELETE FROM t', 'DELETE'),
+        ('SELECT 1.0DROP TABLE t', 'DROP'),
+        ('SELECT 1SET LANGUAGE us_english', 'SET LANGUAGE'),
+        ('SELECT 1NEXT VALUE FOR dbo.seq', 'NEXT VALUE FOR'),
+    ],
+)
+def test_keyword_after_number_detected(sql, keyword):
+    """A keyword directly after a numeric literal is still a keyword."""
+    assert keyword in detect_mutating_keywords(sql)
+
+
+@pytest.mark.parametrize('sql', ["SELECT 1WAITFOR DELAY '0:0:5'", 'SELECT 1sp_who'])
+def test_suspicious_pattern_after_number_detected(sql):
+    """Injection patterns are not hidden by a preceding digit either."""
+    assert check_sql_injection_risk(sql) != []
+
+
+@pytest.mark.parametrize(
+    'sql', ['SELECT updated_at, deleted FROM t', 'SELECT @drop, #exec FROM t']
+)
+def test_keyword_inside_identifier_not_flagged(sql):
+    """Keywords that are part of a longer identifier or variable are not flagged."""
+    assert detect_mutating_keywords(sql) == []
+
+
+# Built with chr() so the source file stays plain ASCII.
+_UNICODE_SEPARATORS = [chr(c) for c in (0x00, 0x1F, 0xA0, 0x2002, 0x2028, 0x3000, 0x200B, 0xFEFF)]
+
+
+@pytest.mark.parametrize('sep', _UNICODE_SEPARATORS)
+@pytest.mark.parametrize(
+    'template,keyword',
+    [
+        ('SET{0}LANGUAGE us_english', 'SET LANGUAGE'),
+        ('SELECT NEXT{0}VALUE{0}FOR dbo.seq', 'NEXT VALUE FOR'),
+        ('SELECT 1; BULK{0}INSERT t FROM x', 'BULK INSERT'),
+        ('SELECT 1{0}DROP TABLE t', 'DROP'),
+    ],
+)
+def test_unicode_and_nul_separators_cannot_hide_keyword(template, keyword, sep):
+    """SQL Server separates tokens on NUL and Unicode spaces such as U+200B (verified)."""
+    assert keyword in detect_mutating_keywords(template.format(sep))
+
+
+# ─── Line comment endings (verified against SQL Server 2022) ───────────────────
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        "-- x\r'\nDROP TABLE t\n--'",
+        "SELECT 1\n-- x\rSELECT '\nDROP TABLE t\n--'",
+    ],
+)
+def test_bare_cr_ends_comment_before_quote(sql):
+    """A bare CR ends the comment, so the quote after it opens a string, as on SQL Server."""
+    assert 'DROP' not in detect_mutating_keywords(sql)
+    assert "''" in _strip_sql_comments_and_strings(sql)
+
+
+@pytest.mark.parametrize('ch', ['\x0b', '\x0c', '\x85', '\u2028', '\u2029', '\x1c'])
+def test_other_line_breaks_do_not_end_line_comment(ch):
+    """SQL Server keeps a -- comment running past VT, FF, NEL, U+2028 etc. The scanner does too."""
+    sql = f'SELECT 1\n-- c{ch}DROP TABLE t'
+    assert detect_mutating_keywords(sql) == []
+    assert check_sql_injection_risk(sql) == []
+
+
+def test_detect_mutating_keywords_fails_closed_on_unterminated():
+    """detect_mutating_keywords on its own reports input it cannot analyse."""
+    assert 'UNTERMINATED' in detect_mutating_keywords("SELECT 'x; DROP TABLE t")

@@ -160,15 +160,27 @@ the master user can write. Pass `--secret_arn` with a read-only login (see
 [Recommended: database-level read-only user](#recommended-database-level-read-only-user))
 if you need read-only access.
 
-Read-only mode applies these checks before a query reaches the database:
+Read-only mode applies these checks before a query reaches the database. Query
+parameters are substituted first, so the checks see the same SQL text that is
+sent to SQL Server:
 
 1. **Mutating keyword blocking** — rejects queries containing DML/DDL keywords
-   (INSERT, UPDATE, DELETE, DROP, CREATE, ALTER, MERGE, TRUNCATE, EXEC, GRANT, etc.)
-2. **SQL injection pattern detection** — blocks common injection vectors such as
-   stacked queries, UNION SELECT, tautologies, WAITFOR DELAY, and calls to system /
-   extended / RDS stored procedures (`sp_*`, `xp_*`, `rds_*`).
-3. **Transaction isolation** — sets `READ COMMITTED` isolation level.
-4. **Autocommit disabled + forced rollback** — in read-only mode, autocommit is off
+   (INSERT, UPDATE, DELETE, DROP, CREATE, ALTER, MERGE, TRUNCATE, EXEC, GRANT, etc.),
+   `SELECT ... INTO` and `NEXT VALUE FOR`.
+2. **Implicit procedure calls** — rejects a batch that starts with a procedure
+   name rather than a T-SQL keyword, including bracketed (`[dbo].[proc]`),
+   quoted (`"proc"`) and temporary (`#proc`) names.
+3. **Session `SET` options** — only `SET @variable`, `SET NOCOUNT` and
+   `SET STATISTICS IO | TIME` are allowed. Other `SET` options are not
+   transactional, so they would outlive the rollback on the pooled connection.
+4. **Input that cannot be analysed reliably** — rejects unterminated strings,
+   identifiers and comments.
+5. **SQL injection pattern detection** — blocks common injection vectors such as
+   stacked queries, UNION SELECT, tautologies, WAITFOR DELAY, inline `--`
+   comments after code, and calls to system / extended / RDS stored procedures
+   (`sp_*`, `xp_*`, `rds_*`).
+6. **Transaction isolation** — sets `READ COMMITTED` isolation level.
+7. **Autocommit disabled + forced rollback** — in read-only mode, autocommit is off
    and every query is followed by a rollback. This does not undo changes that a
    query commits itself, for example with a `COMMIT` in the same batch, or
    session settings and other operations that are not transactional.

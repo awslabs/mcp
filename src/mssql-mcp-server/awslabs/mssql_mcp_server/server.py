@@ -167,19 +167,28 @@ async def run_query(
         logger.error(err)
         raise MCPError(code=INVALID_PARAMS, message=err)
 
+    # pymssql substitutes parameters on the client side, including inside
+    # string literals and comments, so check the SQL as it will be sent and
+    # then execute exactly that text with no further substitution.
+    try:
+        checked_sql = PymssqlPoolConnection.render_sql(sql, query_parameters)
+    except Exception as e:
+        logger.info(f'query rejected: invalid query parameters: {type(e).__name__}')
+        raise MCPError(code=INVALID_PARAMS, message=f'Invalid query parameters: {e}')
+
     if db_connection.readonly_query:
-        matches = detect_mutating_keywords(sql)
+        matches = detect_mutating_keywords(checked_sql)
         if matches:
             logger.info(f'query rejected: readonly mode, detected keywords: {matches}')
             raise MCPError(code=INVALID_PARAMS, message=write_query_prohibited_key)
 
-    issues = check_sql_injection_risk(sql)
+    issues = check_sql_injection_risk(checked_sql)
     if issues:
         logger.info(f'query rejected: injection risk, reasons:{issues}')
         raise MCPError(code=INVALID_PARAMS, message=query_injection_risk_key)
 
     try:
-        response = await db_connection.execute_query(sql, query_parameters)
+        response = await db_connection.execute_query(checked_sql)
         if 'columnMetadata' not in response or 'records' not in response:
             raise ValueError(
                 f'execute_query must return dict with columnMetadata and records, got keys: {list(response.keys())}'
@@ -191,9 +200,8 @@ async def run_query(
         if db_connection.readonly_query:
             wrapped += (
                 '\n\nNote: MCP server is in read-only mode. '
-                'Read-only mode is a best-effort check, not a security control. '
-                'A query that bypasses it can make changes that are committed, '
-                'for example when the batch contains a COMMIT.'
+                'Read-only mode is a best-effort check, not a security control; '
+                'only the permissions of the database login prevent changes.'
             )
         return wrapped
     except ClientError as e:
@@ -533,7 +541,7 @@ def internal_create_connection(
             )
         master_secret = instances[0].get('MasterUserSecret', {})
         secret_arn = master_secret.get('SecretArn', '') if master_secret else ''
-        if secret_arn:
+        if secret_arn and server_config.readonly_query:
             logger.warning(
                 f'Using RDS MasterUserSecret for instance {target_key}. The master '
                 'user can write to the database, and read-only mode does not '
