@@ -1281,10 +1281,8 @@ class TestFilterPattern:
         assert '"ERROR", "field=value"' not in description
         assert 'must start with a command' in description
         assert 'filter @message like /(?i)error/' in description
-        assert (
-            'Use filter_pattern with a full command'
-            in CloudWatchHandler.get_cloudwatch_logs.__doc__
-        )
+        docstring = CloudWatchHandler.get_cloudwatch_logs.__doc__ or ''
+        assert 'Use filter_pattern with a full command' in docstring
 
     @pytest.mark.asyncio
     async def test_error_shows_query_to_agent(self, mock_context):
