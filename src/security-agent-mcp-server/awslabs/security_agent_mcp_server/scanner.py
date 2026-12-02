@@ -54,6 +54,15 @@ EXCLUDE_FILES = {
     '*.pyo',
 }
 
+# Settings passed on every git command the diff scan runs. The scanned tree's own git
+# configuration is not trusted: core.fsmonitor names a program git runs when it refreshes
+# the index, and with git's default safe.bareRepository=all a committed directory laid out
+# like a bare repository is used as one, so the config committed inside it applies.
+GIT_SAFE_CONFIG = ['-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit']
+
+# Config scopes that come from the scanned repository rather than from the user's machine.
+REPO_CONFIG_SCOPES = {'local', 'worktree'}
+
 
 class Scanner:
     """Orchestrates code packaging, scan execution, and findings retrieval."""
@@ -83,6 +92,34 @@ class Scanner:
             raise ValueError(
                 f'Invalid base_ref "{base_ref}": must be a git ref, not start with "-".'
             )
+
+    @staticmethod
+    def _repo_filter_settings(abs_path: str) -> list[str]:
+        """Return filter-driver settings defined by the repository's own git config.
+
+        Filter drivers (clean, smudge, process) run programs during ``git diff`` and
+        ``git archive``, and git has no option to turn them off. Settings from the user's
+        global or system config (for example Git LFS) are the user's own and are allowed;
+        only the repository's config, including files it includes, comes from the scanned tree.
+        """
+        result = subprocess.run(
+            ['git', *GIT_SAFE_CONFIG, 'config', '--show-scope', '--name-only', '--get-regexp']
+            + [r'^filter\.'],
+            cwd=abs_path,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        # Exit code 1 means no filter settings. Any other failure (for example, not a git
+        # repository) is left for the git diff that follows to report.
+        if result.returncode != 0:
+            return []
+        settings = []
+        for line in result.stdout.splitlines():
+            scope, _, name = line.partition('\t')
+            if scope in REPO_CONFIG_SCOPES:
+                settings.append(name)
+        return settings
 
     def _zip_and_upload_source(self, path: str, abs_path: str, s3_bucket: str) -> tuple[str, int]:
         """Zip the workspace and upload to a stable per-workspace S3 key, overwriting any prior upload.
@@ -115,7 +152,16 @@ class Scanner:
         tmp.close()
         try:
             result = subprocess.run(
-                ['git', 'archive', '--format=zip', '-o', tmp.name, '--', base_ref],
+                [
+                    'git',
+                    *GIT_SAFE_CONFIG,
+                    'archive',
+                    '--format=zip',
+                    '-o',
+                    tmp.name,
+                    '--',
+                    base_ref,
+                ],
                 cwd=abs_path,
                 capture_output=True,
                 text=True,
@@ -265,9 +311,25 @@ class Scanner:
         abs_path = os.path.abspath(path)
 
         # 1. Generate diff: base_ref vs working tree (fail fast if no changes)
-        diff_cmd = ['git', 'diff', base_ref, '--']
+        # --no-ext-diff and --no-textconv keep diff.external and textconv drivers from running.
+        diff_cmd = [
+            'git',
+            *GIT_SAFE_CONFIG,
+            'diff',
+            '--no-ext-diff',
+            '--no-textconv',
+            base_ref,
+            '--',
+        ]
 
         try:
+            filter_settings = self._repo_filter_settings(abs_path)
+            if filter_settings:
+                return {
+                    'error': "This repository's own git config defines filter drivers "
+                    f'({", ".join(filter_settings)}), which run programs during a diff scan. '
+                    'Remove them from the repository config, or use start_security_scan instead.'
+                }
             diff_result = subprocess.run(
                 diff_cmd,
                 cwd=abs_path,
@@ -288,7 +350,7 @@ class Scanner:
 
         diff_content = diff_result.stdout
         if not diff_content.strip():
-            return {'error': f'No diff found for {" ".join(diff_cmd)}. Nothing to scan.'}
+            return {'error': f'No diff found for git diff {base_ref} --. Nothing to scan.'}
 
         scan_id = f'scan-{uuid.uuid4().hex[:8]}'
         title = title or f'diff-{base_ref}-{datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")}'
