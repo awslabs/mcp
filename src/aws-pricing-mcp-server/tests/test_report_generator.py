@@ -16,6 +16,7 @@
 
 import os
 import pytest
+import threading
 from awslabs.aws_pricing_mcp_server.helpers import CostAnalysisHelper
 from awslabs.aws_pricing_mcp_server.report_generator import (
     _SUPPORTS_FD_ANCHORED_WRITE,
@@ -509,28 +510,16 @@ class TestOutputPathValidation:
 
 @pytest.mark.skipif(
     not _SUPPORTS_FD_ANCHORED_WRITE,
-    reason='descriptor-anchored (dir_fd/O_NOFOLLOW) writes require a POSIX platform',
+    reason='descriptor-anchored writes require dir_fd and O_NOFOLLOW (POSIX)',
 )
-class TestOutputPathSwapRace:
-    """Regression tests for the check-to-open (TOCTOU) directory-swap race.
-
-    After _validate_output_path confirms the destination is inside the base, a
-    directory component could be swapped for an outside-pointing symlink before
-    the file is opened. The write must be anchored to the validated directory
-    and must not follow such a swapped-in symlink.
-    """
+class TestConfinedWrite:
+    """Tests for writes that must stay inside the base when the base changes."""
 
     @pytest.mark.asyncio
-    async def test_parent_dir_swapped_to_symlink_mid_write_does_not_escape(
+    async def test_parent_dir_swapped_after_validation_does_not_escape(
         self, tmp_path, monkeypatch, mock_context
     ):
-        """A directory swapped for an outside symlink after validation is refused.
-
-        This reproduces the race deterministically: the swap is injected in the
-        window between validation and the write. With the pathname-based open
-        the report lands in ``outside``; with the descriptor-anchored, no-follow
-        write the open fails and nothing is written outside the base.
-        """
+        """A directory swapped for an outside symlink after validation is refused."""
         base = tmp_path / 'base'
         base.mkdir()
         outside = tmp_path / 'outside'
@@ -543,61 +532,84 @@ class TestOutputPathSwapRace:
         original_validate = rg._validate_output_path
 
         def validate_then_swap(output_file: str) -> Path:
-            # Validate against the current (clean) filesystem state...
             resolved = original_validate(output_file)
-            # ...then the attacker atomically swaps the validated directory
-            # component for a symlink pointing outside the base.
             (base / 'slot').rmdir()
             (base / 'slot').symlink_to(outside, target_is_directory=True)
             return resolved
 
         monkeypatch.setattr(rg, '_validate_output_path', validate_then_swap)
 
-        with pytest.raises(OSError):
+        with pytest.raises(OutputPathError):
             await rg._write_report_file('slot/out.md', 'pwned', mock_context)
 
-        assert not (outside / 'out.md').exists()
+        assert list(outside.iterdir()) == []
 
-    @pytest.mark.asyncio
-    async def test_existing_symlinked_parent_component_is_refused(
-        self, tmp_path, monkeypatch, mock_context
-    ):
-        """A parent component that is a symlink is not followed by the writer."""
+    def test_symlinked_parent_component_is_refused(self, tmp_path):
+        """A parent component that is a symlink is not followed."""
         base = tmp_path / 'base'
         base.mkdir()
         outside = tmp_path / 'outside'
         outside.mkdir()
-        monkeypatch.setenv(OUTPUT_DIR_ENV_VAR, str(base))
-
-        # Build a destination relative to base whose first component is a
-        # symlink to outside, and drive the writer directly (bypassing the
-        # static validator) to prove the no-follow open refuses it.
         (base / 'link').symlink_to(outside, target_is_directory=True)
 
         with pytest.raises(OSError):
             _write_confined_fd_anchored(base.resolve(), Path('link/out.md'), 'pwned')
 
-        assert not (outside / 'out.md').exists()
+        assert list(outside.iterdir()) == []
 
-    @pytest.mark.asyncio
-    async def test_final_component_symlink_is_refused(self, tmp_path, monkeypatch, mock_context):
-        """A final-component symlink to an outside file is not followed."""
+    def test_final_component_symlink_is_replaced_not_followed(self, tmp_path):
+        """A symlink at the target name is replaced; its target is unchanged."""
         base = tmp_path / 'base'
         base.mkdir()
         outside_file = tmp_path / 'outside.md'
         outside_file.write_text('original')
-        monkeypatch.setenv(OUTPUT_DIR_ENV_VAR, str(base))
-
         (base / 'out.md').symlink_to(outside_file)
 
-        with pytest.raises(OSError):
-            _write_confined_fd_anchored(base.resolve(), Path('out.md'), 'pwned')
+        _write_confined_fd_anchored(base.resolve(), Path('out.md'), 'report')
 
         assert outside_file.read_text() == 'original'
+        assert not (base / 'out.md').is_symlink()
+        assert (base / 'out.md').read_text() == 'report'
+
+    def test_final_component_hard_link_is_replaced_not_written_through(self, tmp_path):
+        """A hard link at the target name is replaced; the linked file is unchanged."""
+        base = tmp_path / 'base'
+        base.mkdir()
+        outside_file = tmp_path / 'outside.md'
+        outside_file.write_text('original')
+        os.link(outside_file, base / 'out.md')
+
+        _write_confined_fd_anchored(base.resolve(), Path('out.md'), 'report')
+
+        assert outside_file.read_text() == 'original'
+        assert (base / 'out.md').read_text() == 'report'
+
+    def test_final_component_fifo_does_not_block(self, tmp_path):
+        """A FIFO at the target name is replaced instead of blocking the write."""
+        base = tmp_path / 'base'
+        base.mkdir()
+        os.mkfifo(base / 'out.md')
+
+        writer = threading.Thread(
+            target=_write_confined_fd_anchored,
+            args=(base.resolve(), Path('out.md'), 'report'),
+            daemon=True,
+        )
+        writer.start()
+        writer.join(timeout=5)
+
+        assert not writer.is_alive()
+        assert (base / 'out.md').read_text() == 'report'
+
+    def test_no_temporary_files_left_behind(self, tmp_path):
+        """A successful write leaves only the target file in the directory."""
+        _write_confined_fd_anchored(tmp_path.resolve(), Path('reports/cost.md'), 'hello')
+
+        assert [p.name for p in (tmp_path / 'reports').iterdir()] == ['cost.md']
 
     @pytest.mark.asyncio
-    async def test_normal_nested_write_still_succeeds(self, tmp_path, monkeypatch, mock_context):
-        """The hardened path still writes a normal nested report correctly."""
+    async def test_normal_nested_write_succeeds(self, tmp_path, monkeypatch, mock_context):
+        """A normal nested report is written inside the base."""
         monkeypatch.setenv(OUTPUT_DIR_ENV_VAR, str(tmp_path))
 
         await _write_report_file('reports/nested/cost.md', 'hello', mock_context)
