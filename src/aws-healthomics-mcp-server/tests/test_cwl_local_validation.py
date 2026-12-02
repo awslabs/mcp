@@ -112,6 +112,7 @@ async def test_cwl_policy_error_does_not_echo_external_resource(tmp_path):
     assert result['status'] == 'error'
     assert (
         result['message']
-        == 'CWL import and include references must remain within the workflow bundle directory.'
+        == 'Path traversal detected in CWL import or include reference. '
+        'File paths must remain within the workflow bundle directory.'
     )
     assert missing.name not in result['message']
