@@ -4,8 +4,6 @@ description: |
   This workflow initiates a release branch when changes are detected in the source directory.
   It finds changed directories since the last published release, creates a new branch,
   bumps versions in changed directories, and creates a pull request for the changes.
-  The branch, commit and pull request are created with a GitHub App installation token so that
-  the pull request triggers the usual CI workflows (events raised by GITHUB_TOKEN never do).
 on:
   workflow_dispatch:
 permissions:
