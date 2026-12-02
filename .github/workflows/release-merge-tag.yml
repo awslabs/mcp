@@ -3,10 +3,7 @@ name: Release Merged (automatic)
 description: |
   This workflow creates a tag on the `main` branch when a pull request is merged from a `release/**` branch.
   It is triggered by the `pull_request` event with the `closed` type, specifically when the PR is merged.
-  The tag is created through the GitHub REST API with a GitHub App installation token so that the
-  resulting tag push event starts the release workflow (events raised by GITHUB_TOKEN never do).
-  The tag points at the squash-merge commit, which GitHub has already signed, so it satisfies the
-  "required signatures" tag ruleset without any signing key in this workflow.
+  The tag will be created on the merge commit and pushed to the repository.
 on:
   pull_request:
     types:
@@ -64,29 +61,45 @@ jobs:
     if: github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'release/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Validate release branch and extract tag
-        id: validate-and-extract-tag
         env:
           BRANCH_REF: ${{ github.event.pull_request.head.ref }}
           MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        id: validate-and-extract-tag
         run: |
           set -euo pipefail
 
-          echo "::debug::Processing release branch: $BRANCH_REF"
+          # Use environment variable safely
+          BRANCH_REF_SAFE="$BRANCH_REF"
 
-          # Validate branch format (release/YYYY.MM.YYYYMMDDHHIISS)
-          if [[ ! "$BRANCH_REF" =~ ^release/[0-9]{4}\.[0-9]+\.[0-9]{14}$ ]]; then
-            echo "::error::Invalid release branch format: $BRANCH_REF" >&2
+          echo "::debug::Processing release branch: $BRANCH_REF_SAFE"
+
+          # Validate branch format (YYYY.MM.YYYYMMDDHHIISS)
+          if [[ ! "$BRANCH_REF_SAFE" =~ ^release/[0-9]{4}\.[0-9]+\.[0-9]{14}$ ]]; then
+            echo "::error::Invalid release branch format: $BRANCH_REF_SAFE" >&2
             echo "::error::Expected format: release/YYYY.MM.YYYYMMDDHHIISS" >&2
             exit 1
           fi
 
           # Extract and validate tag
-          TAG="${BRANCH_REF#release/}"
+          TAG=$(echo "$BRANCH_REF_SAFE" | cut -d'/' -f2)
 
+          # Additional tag format validation
           if [[ -z "$TAG" ]]; then
             echo "::error::Tag cannot be empty" >&2
+            exit 1
+          fi
+
+          # Check if tag already exists
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "::error::Tag $TAG already exists" >&2
             exit 1
           fi
 
@@ -96,15 +109,17 @@ jobs:
             exit 1
           fi
 
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "::debug::Validated tag: $TAG"
+
           # Validate the merge commit the tag will point at
           if [[ ! "$MERGE_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Pull request has no valid merge commit SHA: '$MERGE_COMMIT_SHA'" >&2
             exit 1
           fi
 
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "sha=$MERGE_COMMIT_SHA" >> "$GITHUB_OUTPUT"
-          echo "::debug::Validated tag: $TAG -> $MERGE_COMMIT_SHA"
+          echo "sha=$MERGE_COMMIT_SHA" >> $GITHUB_OUTPUT
+          echo "::debug::Validated merge commit: $MERGE_COMMIT_SHA"
       - name: Mint GitHub App installation token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -123,12 +138,6 @@ jobs:
           set -euo pipefail
 
           echo "::debug::Creating tag: $TAG at $SHA"
-
-          # Fail if the tag already exists
-          if gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "::error::Tag $TAG already exists" >&2
-            exit 1
-          fi
 
           # Create the annotated tag object (tagger is the GitHub App's bot identity)
           TAG_OBJECT_SHA="$(gh api --method POST "repos/$REPO/git/tags" \
