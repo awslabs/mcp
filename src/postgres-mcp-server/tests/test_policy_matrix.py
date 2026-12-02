@@ -109,6 +109,7 @@ SET_2_WRITES = sorted(
 SET_3_DANGEROUS = sorted(
     set(guard_tests.DANGEROUS_BOTH_MODES)
     | set(guard_tests.EVASION_VARIANTS)
+    | set(guard_tests.SQL_STRING_EXECUTOR_BYPASS)
     | {f'SELECT {name}()' for name in DANGEROUS_FUNCTIONS}
     | {f'SELECT {schema}.{name}()' for schema, name in DANGEROUS_QUALIFIED_FUNCTIONS}
     | {f'SET {guc} = off' for guc in SECURITY_SENSITIVE_GUCS}
@@ -254,6 +255,7 @@ CORPUS_REGISTRY: dict[tuple[str, str], object] = {
     ('test_sql_guard', 'WRITE_SET_STATEMENTS'): 2,
     ('test_sql_guard', 'DANGEROUS_BOTH_MODES'): 3,
     ('test_sql_guard', 'EVASION_VARIANTS'): 3,
+    ('test_sql_guard', 'SQL_STRING_EXECUTOR_BYPASS'): 3,
     ('test_sql_guard', 'FAIL_CLOSED'): 4,
     ('test_sql_guard', 'DANGEROUS_FUNCTIONS'): 3,
     ('test_sql_guard', 'DANGEROUS_QUALIFIED_FUNCTIONS'): 3,
