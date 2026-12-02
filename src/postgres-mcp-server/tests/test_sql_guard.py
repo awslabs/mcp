@@ -271,8 +271,7 @@ SQL_STRING_EXECUTOR_BYPASS = [
     "SELECT pg_catalog.query_to_xml('SELECT pg_read_file(''/etc/passwd'')', false, false, '')",
     # core: full-text helpers that execute a SQL-string argument
     "SELECT * FROM ts_stat('SELECT pg_read_file(''/etc/passwd'')::tsvector')",
-    "SELECT ts_rewrite('a'::tsquery, 'SELECT pg_read_file(''/etc/passwd''), "
-    "pg_read_file(''/etc/passwd'')')",
+    "SELECT ts_rewrite('a'::tsquery, 'SELECT pg_read_file(''/etc/passwd''), pg_read_file(''/etc/passwd'')')",
     # contrib tablefunc: crosstab runs its string argument(s)
     "SELECT * FROM crosstab('SELECT pg_read_file(''/etc/passwd''), 1, 2')",
     "SELECT * FROM crosstab('SELECT 1,2,3', 'SELECT pg_read_file(''/x'')')",
