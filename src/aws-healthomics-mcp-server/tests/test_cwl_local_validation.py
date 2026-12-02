@@ -60,6 +60,18 @@ def test_cwl_resource_policy_rejects_remote_url(tmp_path):
         _bundle_file(tmp_path.resolve(), 'https://example.invalid/resource')
 
 
+def test_cwl_resource_policy_rejects_percent_encoded_traversal(tmp_path):
+    """Reject parent-directory traversal written as %2e%2e in a file URL."""
+    root = tmp_path / 'bundle'
+    root.mkdir()
+    (tmp_path / 'outside.txt').touch()
+    encoded = f'{root.as_uri()}/%2e%2e/outside.txt'
+    with pytest.raises(
+        ValidationException, match='must remain within the workflow bundle directory'
+    ):
+        _bundle_file(root.resolve(), encoded)
+
+
 def test_cwl_resource_policy_rejects_neighbor_and_accepts_bundle_file(tmp_path):
     """Check canonical directory membership, not a prefix."""
     root = tmp_path / 'bundle'
