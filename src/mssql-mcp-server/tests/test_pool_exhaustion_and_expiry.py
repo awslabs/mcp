@@ -16,7 +16,10 @@
 
 import asyncio
 import pytest
-from awslabs.mssql_mcp_server.connection.pymssql_pool_connection import PymssqlPoolConnection
+from awslabs.mssql_mcp_server.connection.pymssql_pool_connection import (
+    PymssqlPoolConnection,
+    render_pymssql_sql,
+)
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -108,6 +111,7 @@ async def test_connection_returned_when_pool_not_replaced():
 
     pool = asyncio.Queue(maxsize=2)
     mock_conn = MagicMock()
+    mock_conn.render_sql = render_pymssql_sql
     pool.put_nowait(mock_conn)
     conn._pool = pool
 

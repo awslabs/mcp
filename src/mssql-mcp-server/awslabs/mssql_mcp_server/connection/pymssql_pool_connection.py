@@ -224,6 +224,12 @@ class PymssqlPoolConnection(AbstractDBConnection):
 
         await self.initialize_pool()
 
+    def render_sql(
+        self, sql: str, parameters: Optional[Union[List[Dict[str, Any]], Tuple]] = None
+    ) -> str:
+        """Return the SQL exactly as pymssql will send it (see ``render_pymssql_sql``)."""
+        return render_pymssql_sql(sql, parameters)
+
     async def execute_query(
         self, sql: str, parameters: Optional[Union[List[Dict[str, Any]], Tuple]] = None
     ) -> Dict[str, Any]:
@@ -283,11 +289,21 @@ class PymssqlPoolConnection(AbstractDBConnection):
             logger.exception(f'Database connection error: {str(e)}')
             raise
 
-    def _convert_parameters(self, parameters: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Transform structured parameter format to ordered dict for positional binding."""
+    @staticmethod
+    def _convert_parameters(parameters: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Transform structured parameter format to ordered dict for positional binding.
+
+        Parameters are keyed by name, so a repeated name (or more than one
+        nameless parameter) would silently collapse and reorder the values;
+        that is rejected instead.
+        """
         result = {}
         for param in parameters:
             name = param.get('name')
+            if name in result:
+                raise ValueError(
+                    f'Duplicate parameter name {name!r}: each parameter needs a unique name'
+                )
             value = param.get('value', {})
             if 'stringValue' in value:
                 result[name] = value['stringValue']
@@ -370,3 +386,30 @@ class PymssqlPoolConnection(AbstractDBConnection):
         except Exception as e:
             logger.exception(f'Connection health check failed: {str(e)}')
             return False
+
+
+def render_pymssql_sql(
+    sql: str, parameters: Optional[Union[List[Dict[str, Any]], Tuple]] = None
+) -> str:
+    """Return the SQL exactly as pymssql will send it, with parameters substituted.
+
+    pymssql substitutes ``%s`` / ``%(name)s`` on the client side, including
+    inside string literals and comments. Callers that analyse a query (the
+    read-only and injection checks) must analyse this rendered text and then
+    execute it with no parameters, so the text that was checked is the text
+    that SQL Server runs.
+
+    "Exactly as sent" depends on ``substitute_params`` using the same options
+    as the connection: pymssql's default charset (UTF-8) and ``use_datetime2``
+    off. ``_create_raw_connection`` sets neither; if it ever does, pass the same
+    values here.
+    """
+    if not parameters:
+        return sql
+    from pymssql import _mssql
+
+    if isinstance(parameters, tuple):
+        params = parameters
+    else:
+        params = tuple(PymssqlPoolConnection._convert_parameters(parameters).values())
+    return _mssql.substitute_params(sql, params).decode('utf-8')
