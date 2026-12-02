@@ -18,6 +18,7 @@ This module provides functionality for generating cost analysis reports for AWS 
 It supports both markdown and CSV output formats with detailed cost breakdowns.
 """
 
+import contextlib
 import csv
 import errno
 import io
@@ -132,10 +133,8 @@ def _write_confined_fd_anchored(base: Path, relative: Path, content: str) -> Non
                 f.write(content)
             os.replace(tmp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         except BaseException:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp_name, dir_fd=dir_fd)
-            except OSError:
-                pass
             raise
     finally:
         for fd in reversed(open_fds):

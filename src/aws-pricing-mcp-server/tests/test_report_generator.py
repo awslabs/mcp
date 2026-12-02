@@ -14,6 +14,7 @@
 
 """Tests for the report generator module."""
 
+import errno
 import os
 import pytest
 import threading
@@ -616,3 +617,78 @@ class TestConfinedWrite:
 
         assert (tmp_path / 'reports' / 'nested' / 'cost.md').read_text() == 'hello'
         mock_context.info.assert_awaited()
+
+    def test_failed_write_removes_temporary_file(self, tmp_path, monkeypatch):
+        """If the final rename fails, the error propagates and no temp file is left."""
+        import awslabs.aws_pricing_mcp_server.report_generator as rg
+
+        def failing_replace(*args, **kwargs):
+            raise OSError(errno.EIO, 'simulated rename failure')
+
+        monkeypatch.setattr(rg.os, 'replace', failing_replace)
+
+        with pytest.raises(OSError, match='simulated rename failure'):
+            _write_confined_fd_anchored(tmp_path.resolve(), Path('cost.md'), 'hello')
+
+        assert list(tmp_path.iterdir()) == []
+
+
+class TestWriteReportFileErrors:
+    """Tests for how _write_report_file reports write failures."""
+
+    @pytest.mark.asyncio
+    async def test_symlink_loop_error_becomes_output_path_error(self, tmp_path, monkeypatch):
+        """An ELOOP from the confined write is raised as OutputPathError."""
+        import awslabs.aws_pricing_mcp_server.report_generator as rg
+
+        def raise_eloop(*args, **kwargs):
+            raise OSError(errno.ELOOP, 'Too many levels of symbolic links')
+
+        monkeypatch.setenv(OUTPUT_DIR_ENV_VAR, str(tmp_path))
+        monkeypatch.setattr(rg, '_SUPPORTS_FD_ANCHORED_WRITE', True)
+        monkeypatch.setattr(rg, '_write_confined_fd_anchored', raise_eloop)
+
+        with pytest.raises(OutputPathError):
+            await rg._write_report_file('cost.md', 'hello')
+
+    @pytest.mark.asyncio
+    async def test_not_a_directory_error_becomes_output_path_error(self, tmp_path, monkeypatch):
+        """A NotADirectoryError from the confined write is raised as OutputPathError."""
+        import awslabs.aws_pricing_mcp_server.report_generator as rg
+
+        def raise_enotdir(*args, **kwargs):
+            raise NotADirectoryError(errno.ENOTDIR, 'Not a directory')
+
+        monkeypatch.setenv(OUTPUT_DIR_ENV_VAR, str(tmp_path))
+        monkeypatch.setattr(rg, '_SUPPORTS_FD_ANCHORED_WRITE', True)
+        monkeypatch.setattr(rg, '_write_confined_fd_anchored', raise_enotdir)
+
+        with pytest.raises(OutputPathError):
+            await rg._write_report_file('cost.md', 'hello')
+
+    @pytest.mark.asyncio
+    async def test_other_os_errors_are_not_converted(self, tmp_path, monkeypatch):
+        """Unrelated OS errors, such as permission denied, propagate unchanged."""
+        import awslabs.aws_pricing_mcp_server.report_generator as rg
+
+        def raise_eacces(*args, **kwargs):
+            raise PermissionError(errno.EACCES, 'Permission denied')
+
+        monkeypatch.setenv(OUTPUT_DIR_ENV_VAR, str(tmp_path))
+        monkeypatch.setattr(rg, '_SUPPORTS_FD_ANCHORED_WRITE', True)
+        monkeypatch.setattr(rg, '_write_confined_fd_anchored', raise_eacces)
+
+        with pytest.raises(PermissionError):
+            await rg._write_report_file('cost.md', 'hello')
+
+    @pytest.mark.asyncio
+    async def test_pathname_write_used_without_fd_support(self, tmp_path, monkeypatch):
+        """Without dir_fd support, the report is written by validated pathname."""
+        import awslabs.aws_pricing_mcp_server.report_generator as rg
+
+        monkeypatch.setenv(OUTPUT_DIR_ENV_VAR, str(tmp_path))
+        monkeypatch.setattr(rg, '_SUPPORTS_FD_ANCHORED_WRITE', False)
+
+        await rg._write_report_file('reports/cost.md', 'hello')
+
+        assert (tmp_path / 'reports' / 'cost.md').read_text() == 'hello'
