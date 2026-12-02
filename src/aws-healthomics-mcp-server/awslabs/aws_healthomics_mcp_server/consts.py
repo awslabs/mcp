@@ -417,7 +417,8 @@ ERROR_LOCAL_FILE_ACCESS_DISABLED = (
 )
 CWL_RESOURCE_DENIED_EXIT = 65
 ERROR_CWL_RESOURCE_OUTSIDE_BUNDLE = (
-    'CWL import and include references must remain within the workflow bundle directory.'
+    'Path traversal detected in CWL import or include reference. '
+    'File paths must remain within the workflow bundle directory.'
 )
 
 ERROR_LINT_UNAVAILABLE_OVER_NETWORK = (
