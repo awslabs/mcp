@@ -216,9 +216,10 @@ class TestGetAllTransitGatewayRoutes:
             'TransitGatewayRegistrations': sample_tgw_registrations
         }
 
-        # First call returns NextToken, second call returns remaining data
-        mock_ec2_client.describe_transit_gateway_route_tables.side_effect = [
-            {
+        # Emulate the real API: choose the page by the NextToken passed in, so a
+        # follow-up call that fails to forward NextToken re-requests the first page.
+        pages = {
+            None: {
                 'TransitGatewayRouteTables': [
                     {
                         'TransitGatewayRouteTableId': 'tgw-rtb-1',
@@ -228,7 +229,7 @@ class TestGetAllTransitGatewayRoutes:
                 ],
                 'NextToken': 'token123',
             },
-            {
+            'token123': {
                 'TransitGatewayRouteTables': [
                     {
                         'TransitGatewayRouteTableId': 'tgw-rtb-2',
@@ -237,7 +238,16 @@ class TestGetAllTransitGatewayRoutes:
                     }
                 ]
             },
-        ]
+        }
+        tokens_seen = []
+
+        def describe_route_tables(**kwargs):
+            tokens_seen.append(kwargs.get('NextToken'))
+            # Guard against an endless loop if NextToken is never forwarded.
+            assert len(tokens_seen) <= 5, 'pagination loop did not terminate'
+            return pages[kwargs.get('NextToken')]
+
+        mock_ec2_client.describe_transit_gateway_route_tables.side_effect = describe_route_tables
         mock_cloudwan_client.get_network_routes.return_value = {
             'NetworkRoutes': sample_network_routes
         }
@@ -246,6 +256,7 @@ class TestGetAllTransitGatewayRoutes:
             transit_gateway_id='tgw-12345678', global_network_region='us-east-1'
         )
 
+        assert tokens_seen == [None, 'token123']
         assert len(result['routes']) == 2
         assert 'tgw-rtb-1' in result['routes']
         assert 'tgw-rtb-2' in result['routes']
