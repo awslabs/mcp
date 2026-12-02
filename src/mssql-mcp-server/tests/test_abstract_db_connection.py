@@ -20,6 +20,10 @@ from awslabs.mssql_mcp_server.connection.abstract_db_connection import AbstractD
 class ConcreteDBConnection(AbstractDBConnection):
     """Concrete implementation of AbstractDBConnection for testing."""
 
+    def render_sql(self, sql, parameters=None):
+        """Return the SQL unchanged."""
+        return sql
+
     async def execute_query(self, sql, parameters=None):
         """Return an empty result set."""
         return {'columnMetadata': [], 'records': []}

@@ -18,6 +18,7 @@ import json
 import pytest
 import sys
 from awslabs.mssql_mcp_server.connection.db_connection_map import ConnectionMethod
+from awslabs.mssql_mcp_server.connection.pymssql_pool_connection import render_pymssql_sql
 from awslabs.mssql_mcp_server.server import (
     DummyCtx,
     _parse_identifier_parts,
@@ -196,6 +197,7 @@ def test_validate_table_name_three_parts_ok():
 async def test_run_query_client_error(mocker):
     """ClientError from execute_query returns a structured error JSON."""
     mock_conn = MagicMock()
+    mock_conn.render_sql = render_pymssql_sql
     mock_conn.readonly_query = True
     mock_conn.execute_query = AsyncMock(
         side_effect=ClientError(
@@ -218,6 +220,7 @@ async def test_run_query_client_error(mocker):
 async def test_run_query_generic_exception(mocker):
     """Generic exception from execute_query returns a typed error JSON."""
     mock_conn = MagicMock()
+    mock_conn.render_sql = render_pymssql_sql
     mock_conn.readonly_query = True
     mock_conn.execute_query = AsyncMock(side_effect=RuntimeError('boom'))
     mocker.patch.object(db_connection_map, 'get', return_value=mock_conn)
@@ -238,6 +241,7 @@ async def test_run_query_generic_exception(mocker):
 async def test_run_query_injection_risk_blocked(mocker):
     """Injection risk in write mode is rejected even with readonly=False."""
     mock_conn = MagicMock()
+    mock_conn.render_sql = render_pymssql_sql
     mock_conn.readonly_query = False  # write mode
     mocker.patch.object(db_connection_map, 'get', return_value=mock_conn)
     with pytest.raises(MCPError):
@@ -302,6 +306,7 @@ async def test_get_table_schema_no_connection(mocker):
 async def test_get_table_schema_with_schema_name_success(mocker):
     """Passing a schema_name runs the schema-filtered query and wraps the result."""
     mock_conn = MagicMock()
+    mock_conn.render_sql = render_pymssql_sql
     mock_conn.execute_query = AsyncMock(
         return_value={
             'columnMetadata': [{'name': 'COLUMN_NAME'}],
@@ -330,6 +335,7 @@ async def test_get_table_schema_with_schema_name_success(mocker):
 async def test_get_table_schema_no_schema_name_success(mocker):
     """Without schema_name, the un-scoped query is issued with only the table name."""
     mock_conn = MagicMock()
+    mock_conn.render_sql = render_pymssql_sql
     mock_conn.execute_query = AsyncMock(
         return_value={
             'columnMetadata': [{'name': 'COLUMN_NAME'}],
@@ -355,6 +361,7 @@ async def test_get_table_schema_no_schema_name_success(mocker):
 async def test_get_table_schema_execute_error_returns_error_json(mocker):
     """An exception inside execute_query is converted to an error JSON."""
     mock_conn = MagicMock()
+    mock_conn.render_sql = render_pymssql_sql
     mock_conn.execute_query = AsyncMock(side_effect=RuntimeError('pool broken'))
     mocker.patch.object(db_connection_map, 'get', return_value=mock_conn)
 
