@@ -56,9 +56,27 @@ EXCLUDE_FILES = {
 
 # Settings passed on every git command the diff scan runs. The scanned tree's own git
 # configuration is not trusted: core.fsmonitor names a program git runs when it refreshes
-# the index, and with git's default safe.bareRepository=all a committed directory laid out
-# like a bare repository is used as one, so the config committed inside it applies.
-GIT_SAFE_CONFIG = ['-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit']
+# the index, hooks such as post-index-change run when git rewrites the index, and with git's
+# default safe.bareRepository=all a committed directory laid out like a bare repository is
+# used as one, so the config committed inside it applies.
+GIT_SAFE_CONFIG = [
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'safe.bareRepository=explicit',
+]
+
+
+def _git_env() -> dict[str, str]:
+    """Environment for the diff scan's git commands.
+
+    GIT_NO_LAZY_FETCH stops git from fetching a missing object from a promisor remote, which
+    would run the remote's upload-pack command from the scanned repository's config.
+    """
+    return {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
+
 
 # Config scopes that come from the scanned repository rather than from the user's machine.
 REPO_CONFIG_SCOPES = {'local', 'worktree'}
@@ -106,6 +124,7 @@ class Scanner:
             ['git', *GIT_SAFE_CONFIG, 'config', '--show-scope', '--name-only', '--get-regexp']
             + [r'^filter\.'],
             cwd=abs_path,
+            env=_git_env(),
             capture_output=True,
             text=True,
             timeout=30,
@@ -163,6 +182,7 @@ class Scanner:
                     base_ref,
                 ],
                 cwd=abs_path,
+                env=_git_env(),
                 capture_output=True,
                 text=True,
                 timeout=120,
@@ -333,6 +353,7 @@ class Scanner:
             diff_result = subprocess.run(
                 diff_cmd,
                 cwd=abs_path,
+                env=_git_env(),
                 capture_output=True,
                 text=True,
                 timeout=60,

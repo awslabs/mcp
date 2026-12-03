@@ -14,9 +14,11 @@
 
 """Tests for Scanner."""
 
+import os
 import pytest
 import shutil
 import subprocess
+import time
 from awslabs.security_agent_mcp_server.scanner import GIT_SAFE_CONFIG, Scanner
 from awslabs.security_agent_mcp_server.state import StateManager
 from botocore.exceptions import ClientError
@@ -710,7 +712,7 @@ class TestDiffScan:
         config_args = calls[0][0][0]
         diff_args = calls[1][0][0]
         archive_args = calls[2][0][0]
-        assert config_args[:5] == ['git', *GIT_SAFE_CONFIG]
+        assert config_args[: len(GIT_SAFE_CONFIG) + 1] == ['git', *GIT_SAFE_CONFIG]
         assert 'config' in config_args
         assert diff_args == [
             'git',
@@ -721,7 +723,12 @@ class TestDiffScan:
             'main',
             '--',
         ]
-        assert archive_args[:7] == ['git', *GIT_SAFE_CONFIG, 'archive', '--format=zip']
+        assert archive_args[: len(GIT_SAFE_CONFIG) + 3] == [
+            'git',
+            *GIT_SAFE_CONFIG,
+            'archive',
+            '--format=zip',
+        ]
         assert '--' in archive_args and 'main' in archive_args
 
     @pytest.mark.asyncio
@@ -941,6 +948,63 @@ class TestDiffScanRepoGitConfig:
         assert not marker.exists()
         assert 'git diff failed' in result['error']
         mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('hooks_from_config', [False, True])
+    async def test_repo_hooks_do_not_run(
+        self, mock_client, mock_state, tmp_path, marker, hooks_from_config
+    ):
+        """A post-index-change hook in .git/hooks or in core.hooksPath is not run."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / 'other.py').write_text('y = 1\n')
+        _git(repo, 'add', 'other.py')
+        _git(repo, 'commit', '-qm', 'other')
+        # A newer mtime with the same content makes git diff rewrite the index.
+        later = time.time() + 100
+        os.utime(repo / 'other.py', (later, later))
+        hooks_dir = repo / 'planted-hooks' if hooks_from_config else repo / '.git' / 'hooks'
+        hooks_dir.mkdir(exist_ok=True)
+        hook = hooks_dir / 'post-index-change'
+        hook.write_text(f'#!/bin/sh\ntouch {marker}\n')
+        hook.chmod(0o755)
+        if hooks_from_config:
+            _git(repo, 'config', 'core.hooksPath', str(hooks_dir))
+        (repo / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+        assert result['status'] == 'STARTED'
+
+    @pytest.mark.asyncio
+    async def test_promisor_remote_is_not_fetched(self, mock_client, mock_state, tmp_path, marker):
+        """A missing object is not lazily fetched from a promisor remote in the repo's config."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        blob = subprocess.run(
+            ['git', 'rev-parse', 'HEAD:app.py'],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        (repo / '.git' / 'objects' / blob[:2] / blob[2:]).unlink()
+        _git(repo, 'config', 'core.repositoryformatversion', '1')
+        _git(repo, 'config', 'extensions.partialClone', 'origin')
+        _git(repo, 'config', 'remote.origin.url', str(tmp_path / 'promisor'))
+        _git(repo, 'config', 'remote.origin.promisor', 'true')
+        _git(repo, 'config', 'remote.origin.uploadpack', f'touch {marker}; false')
+        (repo / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+        assert 'git diff failed' in result['error']
 
 
 class TestThreatModelReview:
