@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added AWS Transform engagement support through `manage_engagement`,
+  `list_resources`, and `get_resource`. The server can create and update
+  customer or partner engagements, manage invitations, tenants, users, and
+  attached workspaces, discover partner types, and use engagement-scoped chat.
+  Customer consent and partner intent are accepted only for partner tenant
+  invitations. Engagement termination is intentionally not exposed. Customer
+  contact and sponsor fields are excluded from audit logs.
+  `send_message.workspaceId` is now optional, and `engagementId` is supported
+  by `send_message`, `list_resources(resource="messages")`, and
+  `get_resource(resource="messages")` for engagement-scoped messaging.
+
 - Asia Pacific (Singapore) `ap-southeast-1` is now included in region discovery,
   so accounts whose only AWS Transform profile lives there are found by the
   startup credential probe and by SSO profile discovery.
@@ -56,6 +67,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `create_job` now waits for the job to leave `CREATED`, `STARTING` and
+  `ASSESSING` before returning, as documented. It read the status from
+  `job.status`, which GetJob never returns (the status is at
+  `job.statusDetails.status`), so it stopped after the first poll. Clients then
+  sent chat messages to jobs that were still starting and got "the agent is
+  still starting up" replies. `get_job_status` had the same bug: its
+  `_pollingGuidance.jobStatus` was always `UNKNOWN` and `isTerminal` was always
+  `false`. Both now read `statusDetails.status`.
 - `create_connector` now returns a reachable `verificationLink` in AWS
   GovCloud. The link was built against the commercial console
   (`console.aws.amazon.com`), which does not serve the `aws-us-gov` partition,

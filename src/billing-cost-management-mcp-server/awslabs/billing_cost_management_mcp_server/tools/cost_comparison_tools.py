@@ -109,9 +109,16 @@ def _upper_snake(metric: str) -> str:
 def _parse_month(name: str, start: str, end: str) -> Tuple[date, date]:
     """Parse one period and require it to be exactly one calendar month."""
     for value in (start, end):
-        if not isinstance(value, str) or not _DATE_PATTERN.match(value):
+        if not isinstance(value, str) or not _DATE_PATTERN.fullmatch(value):
             raise ValueError(
                 f'{name} period date {value!r} is not in YYYY-MM-DD format. {_WHOLE_MONTHS}'
+            )
+        # A time other than midnight is not a month boundary, and cutting it to the date
+        # would silently move the boundary, so reject it.
+        if len(value) > 10 and value[10:] != 'T00:00:00Z':
+            raise ValueError(
+                f'{name} period date {value!r} is not midnight UTC. Use YYYY-MM-DD. '
+                f'{_WHOLE_MONTHS}'
             )
     try:
         first, last = date.fromisoformat(start[:10]), date.fromisoformat(end[:10])
@@ -195,10 +202,10 @@ _FILTER_MATCH_OPTIONS = {
     'Tags': ('EQUALS', 'CASE_SENSITIVE', 'ABSENT'),
     'CostCategories': ('EQUALS', 'CASE_SENSITIVE', 'ABSENT'),
 }
-# A filter nested this deep fails in Cost Explorer: getCostComparisonDrivers returns
-# InternalFailure at 97 levels and both operations reject 98 ("Value is too deeply
-# nested"). Checked here also so the walk below cannot exhaust Python's recursion limit.
-MAX_FILTER_DEPTH = 97
+# Both comparison APIs reject a filter nested this many And/Or/Not levels deep
+# (ValidationException "Filter expression is nested too deeply"); 89 levels pass.
+# Checked here also so the walk below cannot exhaust Python's recursion limit.
+MAX_FILTER_DEPTH = 90
 
 
 def validate_comparison_filter(expression: Any, depth: int = 0) -> None:
@@ -336,7 +343,7 @@ AWS call:
   value would silently return $0 or no drivers (or everything under Not)
 - ABSENT together with Values: the comparison APIs drop the Values
 - A RESOURCE_ID filter
-- Nesting of 97 or more And/Or/Not levels, which fails in Cost Explorer
+- Nesting of 90 or more And/Or/Not levels, which Cost Explorer rejects
 A filter holds at most 200 values in total, counted across all its leaves (Cost Explorer
 returns ValidationException beyond that; getCostAndUsage allows 6,000).
 In group_by, Cost Explorer itself rejects RESOURCE_ID and USAGE_TYPE_GROUP.
@@ -406,6 +413,11 @@ async def cost_comparison(
             today,
         )
         validate_comparison_filter(parse_filter(filter))
+        # getCostComparisonDrivers answers 504 Gateway Timeout when any period date has a
+        # time part, even T00:00:00Z (getCostAndUsageComparisons accepts it), so send dates.
+        baseline_start_date, baseline_end_date = baseline_start_date[:10], baseline_end_date[:10]
+        comparison_start_date = comparison_start_date[:10]
+        comparison_end_date = comparison_end_date[:10]
 
         # Initialize Cost Explorer client using shared utility
         ce_client = create_aws_client('ce', region_name='us-east-1')
