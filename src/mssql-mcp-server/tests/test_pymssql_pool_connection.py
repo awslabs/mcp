@@ -188,3 +188,14 @@ def test_create_raw_connection_closes_on_isolation_level_failure():
             conn._create_raw_connection('user', 'pass')
 
     mock_pymssql_conn.close.assert_called_once()
+
+
+def test_render_sql_substitutes_like_pymssql():
+    """render_sql returns the SQL with parameters substituted the way pymssql sends it."""
+    render = PymssqlPoolConnection.render_sql
+    assert render('SELECT 1', None) == 'SELECT 1'
+    assert render('SELECT %s, %s', (1, "a'b")) == "SELECT 1, N'a''b'"
+    assert render('SELECT %s', [{'name': 'x', 'value': {'stringValue': 'v'}}]) == "SELECT N'v'"
+    assert render("SELECT '%s'", ('1; DROP TABLE t; SELECT ',)) == (
+        "SELECT 'N'1; DROP TABLE t; SELECT ''"
+    )
