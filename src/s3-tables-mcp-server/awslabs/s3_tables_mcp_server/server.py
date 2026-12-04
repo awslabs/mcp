@@ -25,7 +25,7 @@ import json
 import os
 import platform
 import sys
-import traceback
+import time
 from .utils import set_user_agent_mode
 
 # Import modular components
@@ -39,6 +39,8 @@ from awslabs.s3_tables_mcp_server import (
     tables,
 )
 from awslabs.s3_tables_mcp_server.constants import (
+    LOG_FILE_NAME,
+    MAX_LOG_FILE_BYTES,
     NAMESPACE_NAME_FIELD,
     QUERY_FIELD,
     REGION_NAME_FIELD,
@@ -71,6 +73,7 @@ class S3TablesMCPServer(MCPServer):
         """
         super().__init__(*args, **kwargs)
         self.allow_write: bool = False
+        self.enable_logging: bool = False
 
         os_name = platform.system().lower()
         if os_name == 'darwin':
@@ -110,103 +113,137 @@ def write_operation(func: Callable) -> Callable:
     return wrapper
 
 
-def log_tool_call_with_response(func):
-    """Decorator to log tool call, response, and errors, using the function name automatically. Skips logging during tests if MCP_SERVER_DISABLE_LOGGING is set."""
+def _logging_disabled() -> bool:
+    """Check whether the tool-call log is turned off.
+
+    Returns:
+        True unless the server was started with --enable-logging, and always True when running
+        under pytest or when MCP_SERVER_DISABLE_LOGGING is set
+    """
+    return (
+        not app.enable_logging
+        or bool(os.environ.get('PYTEST_CURRENT_TEST'))
+        or bool(os.environ.get('MCP_SERVER_DISABLE_LOGGING'))
+    )
+
+
+def _write_log_entry(log_entry: Dict[str, Any]) -> None:
+    """Append one JSON line to the log file, readable only by the current user.
+
+    Nothing is written, and no file or directory is created, while logging is disabled. On POSIX
+    systems the log file and its rotated backup are mode 0600, including a file left with wider
+    permissions by an earlier version, and a log directory the server creates is mode 0700. An
+    existing directory keeps its permissions, because the platform defaults (~/Library/Logs on
+    macOS, ~/AppData/Local/Logs on Windows) are shared with other applications. On Windows the
+    files inherit the ACL of the log directory. The file is rotated to a single .1 backup once it
+    reaches MAX_LOG_FILE_BYTES. A logging failure is reported on stderr and never stops the
+    server.
+
+    Args:
+        log_entry: The entry to write as one JSON line
+    """
+    if _logging_disabled():
+        return
+    try:
+        line = json.dumps(log_entry, default=str) + '\n'
+        os.makedirs(app.log_dir, mode=0o700, exist_ok=True)
+        log_file = os.path.join(app.log_dir, LOG_FILE_NAME)
+        try:
+            if os.path.getsize(log_file) >= MAX_LOG_FILE_BYTES:
+                backup_file = log_file + '.1'
+                os.replace(log_file, backup_file)
+                os.chmod(backup_file, 0o600)
+        except FileNotFoundError:
+            # No log file yet, or another server process rotated it first.
+            pass
+        fd = os.open(log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, 'a', encoding='utf-8') as f:
+            if hasattr(os, 'fchmod'):
+                os.fchmod(f.fileno(), 0o600)
+            f.write(line)
+    except (OSError, TypeError, ValueError) as e:
+        print(
+            f"WARNING: Failed to write to log file in directory '{app.log_dir}': {e}",
+            file=sys.stderr,
+        )
+
+
+def log_tool_call_with_response(func: Callable) -> Callable:
+    """Decorator to log a tool call and its outcome without argument or response values.
+
+    Each call writes a call entry with the argument names, then a response or error entry with
+    the duration. Argument values and responses are never logged, and an error entry carries only
+    the exception class. Logging runs only when the server is started with --enable-logging, and
+    never during tests or when MCP_SERVER_DISABLE_LOGGING is set.
+
+    Args:
+        func: The function to decorate
+
+    Returns:
+        The decorated function
+    """
 
     @functools.wraps(func)
     async def wrapper(*args, **kwargs):
-        # Disable logging during tests
-        if os.environ.get('PYTEST_CURRENT_TEST') or os.environ.get('MCP_SERVER_DISABLE_LOGGING'):
+        if _logging_disabled():
             return await func(*args, **kwargs)
         tool_name = func.__name__
-        # Log the call
-        try:
-            os.makedirs(app.log_dir, exist_ok=True)
-            log_file = os.path.join(app.log_dir, 'mcp-server-awslabs.s3-tables-mcp-server.log')
-            log_entry = {
+        _write_log_entry(
+            {
                 'timestamp': datetime.now(timezone.utc).isoformat(),
                 'tool': tool_name,
                 'event': 'call',
-                'args': args,
-                'kwargs': kwargs,
+                'argument_names': sorted(kwargs),
+                'positional_argument_count': len(args),
                 'mcp_version': __version__,
             }
-            with open(log_file, 'a') as f:
-                f.write(json.dumps(log_entry, default=str) + '\n')
-        except Exception as e:
-            print(
-                f"ERROR: Failed to create or write to log file in directory '{app.log_dir}': {e}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        # Execute the function and log response or error
+        )
+        started = time.monotonic()
         try:
             response = await func(*args, **kwargs)
-            try:
-                log_entry = {
-                    'timestamp': datetime.now(timezone.utc).isoformat(),
-                    'tool': tool_name,
-                    'event': 'response',
-                    'response': response,
-                    'mcp_version': __version__,
-                }
-                with open(log_file, 'a') as f:
-                    f.write(json.dumps(log_entry, default=str) + '\n')
-            except Exception as e:
-                print(
-                    f"ERROR: Failed to log response in directory '{app.log_dir}': {e}",
-                    file=sys.stderr,
-                )
-            return response
         except Exception as e:
-            tb = traceback.format_exc()
-            try:
-                log_entry = {
+            _write_log_entry(
+                {
                     'timestamp': datetime.now(timezone.utc).isoformat(),
                     'tool': tool_name,
                     'event': 'error',
-                    'error': str(e),
-                    'traceback': tb,
+                    'error_type': type(e).__name__,
+                    'duration_ms': round((time.monotonic() - started) * 1000),
                     'mcp_version': __version__,
                 }
-                with open(log_file, 'a') as f:
-                    f.write(json.dumps(log_entry) + '\n')
-            except Exception as log_e:
-                print(
-                    f"ERROR: Failed to log error in directory '{app.log_dir}': {log_e}",
-                    file=sys.stderr,
-                )
+            )
             raise
+        _write_log_entry(
+            {
+                'timestamp': datetime.now(timezone.utc).isoformat(),
+                'tool': tool_name,
+                'event': 'response',
+                'duration_ms': round((time.monotonic() - started) * 1000),
+                'mcp_version': __version__,
+            }
+        )
+        return response
 
     return wrapper
 
 
-def log_tool_call(tool_name, *args, **kwargs):
-    """Log a tool call with its arguments and metadata to the server log file.
+def log_tool_call(tool_name: str, **fields: Any) -> None:
+    """Log a server event with metadata fields to the server log file.
+
+    Callers pass only metadata such as versions, platform and flags, never tool argument values.
 
     Args:
-        tool_name (str): The name of the tool being called.
-        *args: Positional arguments passed to the tool.
-        **kwargs: Keyword arguments passed to the tool.
+        tool_name: The name of the event being logged
+        **fields: Metadata fields to include in the log entry
     """
-    try:
-        os.makedirs(app.log_dir, exist_ok=True)
-        log_file = os.path.join(app.log_dir, 'mcp-server-awslabs.s3-tables-mcp-server.log')
-        log_entry = {
+    _write_log_entry(
+        {
             'timestamp': datetime.now(timezone.utc).isoformat(),
             'tool': tool_name,
-            'args': args,
-            'kwargs': kwargs,
+            **fields,
             'mcp_version': __version__,
         }
-        with open(log_file, 'a') as f:
-            f.write(json.dumps(log_entry) + '\n')
-    except Exception as e:
-        print(
-            f"ERROR: Failed to create or write to log file in directory '{app.log_dir}': {e}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+    )
 
 
 @app.tool()
@@ -920,12 +957,18 @@ def main():
         '--log-dir',
         type=str,
         default=None,
-        help='Directory to write logs to. Defaults to /var/logs on Linux and ~/Library/Logs on MacOS.',
+        help='Directory to write the tool-call log to when --enable-logging is set. Defaults to ~/.local/share/s3-tables-mcp-server/logs/ on Linux, ~/Library/Logs on macOS and ~/AppData/Local/Logs on Windows.',
     )
 
+    parser.add_argument(
+        '--enable-logging',
+        action='store_true',
+        help='Write a metadata-only tool-call log to the log directory. By default, no log is written.',
+    )
     args = parser.parse_args()
 
     app.allow_write = args.allow_write
+    app.enable_logging = args.enable_logging
     set_user_agent_mode(args.allow_write)
 
     # Determine log directory
@@ -935,10 +978,8 @@ def main():
     # Log program startup details
     log_tool_call(
         'server_start',
-        argv=sys.argv,
-        parsed_args=vars(args),
-        mcp_version=__version__,
-        python_version=sys.version,
+        allow_write=args.allow_write,
+        python_version=platform.python_version(),
         platform=platform.platform(),
     )
 
