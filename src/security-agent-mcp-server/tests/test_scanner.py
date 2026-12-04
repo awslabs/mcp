@@ -14,9 +14,12 @@
 
 """Tests for Scanner."""
 
+import os
 import pytest
+import shutil
 import subprocess
-from awslabs.security_agent_mcp_server.scanner import Scanner
+import time
+from awslabs.security_agent_mcp_server.scanner import GIT_SAFE_CONFIG, Scanner
 from awslabs.security_agent_mcp_server.state import StateManager
 from botocore.exceptions import ClientError
 from unittest.mock import MagicMock, patch
@@ -704,12 +707,28 @@ class TestDiffScan:
             )
             await scanner.start_diff_scan(path=str(code_dir), base_ref='main')
 
-        # Verify calls: first is git diff, second is git archive
+        # Verify calls: git config (filter check), then git diff, then git archive
         calls = mock_run.call_args_list
-        diff_args = calls[0][0][0]
-        archive_args = calls[1][0][0]
-        assert diff_args == ['git', 'diff', 'main', '--']
-        assert archive_args[:3] == ['git', 'archive', '--format=zip']
+        config_args = calls[0][0][0]
+        diff_args = calls[1][0][0]
+        archive_args = calls[2][0][0]
+        assert config_args[: len(GIT_SAFE_CONFIG) + 1] == ['git', *GIT_SAFE_CONFIG]
+        assert 'config' in config_args
+        assert diff_args == [
+            'git',
+            *GIT_SAFE_CONFIG,
+            'diff',
+            '--no-ext-diff',
+            '--no-textconv',
+            'main',
+            '--',
+        ]
+        assert archive_args[: len(GIT_SAFE_CONFIG) + 3] == [
+            'git',
+            *GIT_SAFE_CONFIG,
+            'archive',
+            '--format=zip',
+        ]
         assert '--' in archive_args and 'main' in archive_args
 
     @pytest.mark.asyncio
@@ -769,6 +788,223 @@ class TestDiffScan:
         assert result['job_id'] == 'cj-recreated'
         assert mock_client.create_code_review.call_count == 1
         assert mock_client.start_code_review_job_with_diff.call_count == 2
+
+
+def _git(cwd, *args):
+    """Run git in cwd with a fixed identity, failing the test on error."""
+    subprocess.run(
+        ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _init_repo(path):
+    """Create a repository at path with one committed file."""
+    path.mkdir(parents=True)
+    _git(path, 'init', '-q')
+    (path / 'app.py').write_text('x = 1\n')
+    _git(path, 'add', 'app.py')
+    _git(path, 'commit', '-qm', 'init')
+
+
+class TestDiffScanRepoGitConfig:
+    """start_diff_scan against real repositories whose own git config names programs."""
+
+    @pytest.fixture(autouse=True)
+    def isolated_git(self, tmp_path, monkeypatch):
+        """Keep the developer's global and system git config out of these tests."""
+        global_config = tmp_path / 'gitconfig-global'
+        global_config.write_text('')
+        monkeypatch.setenv('GIT_CONFIG_GLOBAL', str(global_config))
+        monkeypatch.setenv('GIT_CONFIG_NOSYSTEM', '1')
+        return global_config
+
+    @pytest.fixture
+    def marker(self, tmp_path):
+        """Path a planted command would create if git ran it."""
+        return tmp_path / 'marker'
+
+    @pytest.mark.asyncio
+    async def test_repo_fsmonitor_does_not_run(self, mock_client, mock_state, tmp_path, marker):
+        """core.fsmonitor in the repository's own config is not run, and the scan proceeds."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        _git(repo, 'config', 'core.fsmonitor', f'touch {marker}; true')
+        (repo / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+        assert result['status'] == 'STARTED'
+
+    @pytest.mark.asyncio
+    async def test_repo_diff_drivers_do_not_run(self, mock_client, mock_state, tmp_path, marker):
+        """diff.external and textconv drivers in the repository's own config are not run."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / '.gitattributes').write_text('*.py diff=planted\n')
+        _git(repo, 'add', '.gitattributes')
+        _git(repo, 'commit', '-qm', 'attributes')
+        _git(repo, 'config', 'diff.external', f"sh -c 'touch {marker}'")
+        _git(repo, 'config', 'diff.planted.textconv', f'sh -c \'touch {marker}; cat "$0"\'')
+        (repo / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+        assert result['status'] == 'STARTED'
+
+    @pytest.mark.asyncio
+    async def test_repo_filter_driver_is_refused(self, mock_client, mock_state, tmp_path, marker):
+        """A filter driver in the repository's own config stops the scan before git diff runs."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / '.gitattributes').write_text('*.py filter=planted\n')
+        _git(repo, 'add', '.gitattributes')
+        _git(repo, 'commit', '-qm', 'attributes')
+        _git(repo, 'config', 'filter.planted.clean', f"sh -c 'touch {marker}; cat'")
+        (repo / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+        assert 'filter.planted.clean' in result['error']
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_filter_driver_in_included_file_is_refused(
+        self, mock_client, mock_state, tmp_path, marker
+    ):
+        """A filter driver pulled in through include.path counts as the repository's own."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        included = tmp_path / 'included.cfg'
+        included.write_text(f'[filter "planted"]\n\tsmudge = touch {marker}\n')
+        _git(repo, 'config', 'include.path', str(included))
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert 'filter.planted.smudge' in result['error']
+
+    @pytest.mark.asyncio
+    async def test_user_global_filter_driver_is_allowed(
+        self, mock_client, mock_state, tmp_path, isolated_git
+    ):
+        """Filter drivers from the user's global config (for example Git LFS) are allowed."""
+        isolated_git.write_text('[filter "lfs"]\n\tclean = cat\n\tsmudge = cat\n')
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert result['status'] == 'STARTED'
+
+    @pytest.mark.asyncio
+    async def test_committed_bare_layout_directory_is_not_used(
+        self, mock_client, mock_state, tmp_path, marker
+    ):
+        """A directory committed with a bare-repository layout is not used as a repository.
+
+        The developer's own clone has no planted config; the planted config is a committed
+        file inside services/api, next to HEAD, objects/ and refs/.
+        """
+        inner = tmp_path / 'inner'
+        _init_repo(inner)
+        upstream = tmp_path / 'upstream'
+        _init_repo(upstream)
+        service = upstream / 'services' / 'api'
+        service.mkdir(parents=True)
+        (service / 'app.py').write_text('x = 1\n')
+        for name in ('HEAD', 'index'):
+            (service / name).write_bytes((inner / '.git' / name).read_bytes())
+        shutil.copytree(inner / '.git' / 'objects', service / 'objects')
+        shutil.copytree(inner / '.git' / 'refs', service / 'refs')
+        (service / 'config').write_text(
+            '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n'
+            f'\tfsmonitor = "touch {marker}; true"\n'
+        )
+        _git(upstream, 'add', '-A', '-f')
+        _git(upstream, 'commit', '-qm', 'add service')
+        clone = tmp_path / 'clone'
+        _git(tmp_path, 'clone', '-q', str(upstream), str(clone))
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(clone / 'services' / 'api'), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+        assert 'git diff failed' in result['error']
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('hooks_from_config', [False, True])
+    async def test_repo_hooks_do_not_run(
+        self, mock_client, mock_state, tmp_path, marker, hooks_from_config
+    ):
+        """A post-index-change hook in .git/hooks or in core.hooksPath is not run."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / 'other.py').write_text('y = 1\n')
+        _git(repo, 'add', 'other.py')
+        _git(repo, 'commit', '-qm', 'other')
+        # A newer mtime with the same content makes git diff rewrite the index.
+        later = time.time() + 100
+        os.utime(repo / 'other.py', (later, later))
+        hooks_dir = repo / 'planted-hooks' if hooks_from_config else repo / '.git' / 'hooks'
+        hooks_dir.mkdir(exist_ok=True)
+        hook = hooks_dir / 'post-index-change'
+        hook.write_text(f'#!/bin/sh\ntouch {marker}\n')
+        hook.chmod(0o755)
+        if hooks_from_config:
+            _git(repo, 'config', 'core.hooksPath', str(hooks_dir))
+        (repo / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+        assert result['status'] == 'STARTED'
+
+    @pytest.mark.asyncio
+    async def test_promisor_remote_is_not_fetched(self, mock_client, mock_state, tmp_path, marker):
+        """A missing object is not lazily fetched from a promisor remote in the repo's config."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        blob = subprocess.run(
+            ['git', 'rev-parse', 'HEAD:app.py'],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        (repo / '.git' / 'objects' / blob[:2] / blob[2:]).unlink()
+        _git(repo, 'config', 'core.repositoryformatversion', '1')
+        _git(repo, 'config', 'extensions.partialClone', 'origin')
+        _git(repo, 'config', 'remote.origin.url', str(tmp_path / 'promisor'))
+        _git(repo, 'config', 'remote.origin.promisor', 'true')
+        _git(repo, 'config', 'remote.origin.uploadpack', f'touch {marker}; false')
+        (repo / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+        assert 'git diff failed' in result['error']
 
 
 class TestThreatModelReview:
@@ -1054,6 +1290,7 @@ class TestDiffScanEdgeCases:
         """_zip_committed_and_upload ValueError propagates."""
         mock_client.get_agent_space.return_value = {'name': 'sec'}
         mock_run.side_effect = [
+            MagicMock(returncode=1, stdout='', stderr=''),
             MagicMock(returncode=0, stdout='diff content\n', stderr=''),
             MagicMock(returncode=1, stdout='', stderr='fatal: not a valid ref'),
         ]
