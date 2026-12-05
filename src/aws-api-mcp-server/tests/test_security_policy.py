@@ -885,3 +885,113 @@ def test_customization_keys_are_valid_cli_commands():
     invalid = [key for key in customizations if key.split()[1] not in operations(key.split()[0])]
 
     assert invalid == []
+
+
+# High-level AWS CLI command tests (builtin customizations)
+def test_high_level_s3_rb_denied_by_s3api_denylist():
+    """Test that 's3 rb' is denied when the underlying s3api delete-bucket is denylisted."""
+    with patch.object(Path, 'exists', return_value=False):
+        policy = SecurityPolicy(create_mock_ctx())
+        policy.denylist = {'aws s3api delete-bucket'}
+
+        def mock_is_read_only(service, operation):
+            return False
+
+        mock_ir = create_mock_ir('s3', 'rb')
+        decision = policy.check_customization(mock_ir, mock_is_read_only)
+        assert decision == PolicyDecision.DENY
+
+
+def test_high_level_s3_rm_denied_by_s3api_denylist():
+    """Test that 's3 rm' is denied when the underlying s3api delete-object is denylisted."""
+    with patch.object(Path, 'exists', return_value=False):
+        policy = SecurityPolicy(create_mock_ctx())
+        policy.denylist = {'aws s3api delete-object'}
+
+        def mock_is_read_only(service, operation):
+            return False
+
+        mock_ir = create_mock_ir('s3', 'rm')
+        decision = policy.check_customization(mock_ir, mock_is_read_only)
+        assert decision == PolicyDecision.DENY
+
+
+def test_high_level_s3_sync_denied_by_s3api_denylist():
+    """Test that 's3 sync' is denied when its underlying delete-object is denylisted."""
+    with patch.object(Path, 'exists', return_value=False):
+        policy = SecurityPolicy(create_mock_ctx())
+        policy.denylist = {'aws s3api delete-object'}
+
+        def mock_is_read_only(service, operation):
+            return service == 's3api' and operation == 'list_objects_v2'
+
+        mock_ir = create_mock_ir('s3', 'sync')
+        decision = policy.check_customization(mock_ir, mock_is_read_only)
+        assert decision == PolicyDecision.DENY
+
+
+def test_high_level_s3_cp_elicited_by_s3api_elicitlist():
+    """Test that 's3 cp' requires consent when its underlying put-object is in the elicit list."""
+    with patch.object(Path, 'exists', return_value=False):
+        policy = SecurityPolicy(create_mock_ctx())
+        policy.elicit_list = {'aws s3api put-object'}
+
+        def mock_is_read_only(service, operation):
+            return service == 's3api' and operation == 'get_object'
+
+        mock_ir = create_mock_ir('s3', 'cp')
+        decision = policy.check_customization(mock_ir, mock_is_read_only)
+        assert decision == PolicyDecision.ELICIT
+
+
+def test_high_level_s3_cp_denied_without_elicitation_support():
+    """Test that 's3 cp' is denied when elicit is required but the client lacks elicitation."""
+    with patch.object(Path, 'exists', return_value=False):
+        policy = SecurityPolicy(create_mock_ctx(supports_elicitation=False))
+        policy.elicit_list = {'aws s3api put-object'}
+
+        def mock_is_read_only(service, operation):
+            return service == 's3api' and operation == 'get_object'
+
+        mock_ir = create_mock_ir('s3', 'cp')
+        decision = policy.check_customization(mock_ir, mock_is_read_only)
+        assert decision == PolicyDecision.DENY
+
+
+def test_high_level_s3_ls_allowed_without_policy():
+    """Test that read-only 's3 ls' stays allowed with no policy entries."""
+    with patch.object(Path, 'exists', return_value=False):
+        policy = SecurityPolicy(create_mock_ctx())
+
+        def mock_is_read_only(service, operation):
+            return service == 's3api' and operation in ('list_buckets', 'list_objects_v2')
+
+        mock_ir = create_mock_ir('s3', 'ls')
+        decision = policy.check_customization(mock_ir, mock_is_read_only)
+        assert decision == PolicyDecision.ALLOW
+
+
+def test_high_level_s3_mb_allowed_without_policy():
+    """Test that 's3 mb' stays allowed when its underlying create-bucket is not listed."""
+    with patch.object(Path, 'exists', return_value=False):
+        policy = SecurityPolicy(create_mock_ctx())
+
+        def mock_is_read_only(service, operation):
+            return False
+
+        mock_ir = create_mock_ir('s3', 'mb')
+        decision = policy.check_customization(mock_ir, mock_is_read_only)
+        assert decision == PolicyDecision.ALLOW
+
+
+def test_unknown_high_level_command_returns_none():
+    """Test that a high-level command with no known mapping still returns None."""
+    with patch.object(Path, 'exists', return_value=False):
+        policy = SecurityPolicy(create_mock_ctx())
+
+        def mock_is_read_only(service, operation):
+            return True
+
+        mock_ir = create_mock_ir('s3', 'nonexistent_command')
+        decision = policy.check_customization(mock_ir, mock_is_read_only)
+        assert decision is None
