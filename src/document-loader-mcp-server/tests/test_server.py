@@ -273,6 +273,17 @@ async def test_error_handling():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('suffix', ['.pdf', '.docx', '.xlsx', '.pptx'])
+async def test_read_image_rejects_document_files(tmp_path, suffix):
+    """read_image only loads image files, not the document types read_document handles."""
+    document_path = tmp_path / f'not_an_image{suffix}'
+    document_path.write_bytes(b'not an image')
+
+    with pytest.raises(ValueError, match='Unsupported image type'):
+        await call_mcp_tool('read_image', str(document_path))
+
+
+@pytest.mark.asyncio
 async def test_exception_handling():
     """Test exception handling in document processing."""
     print('\nTesting exception handling...')
