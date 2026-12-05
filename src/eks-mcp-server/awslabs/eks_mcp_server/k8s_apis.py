@@ -137,6 +137,13 @@ class K8sApis:
         logger.debug(f'Configuring proxy: {proxy_url}')
         config.proxy = proxy_url
 
+        # Pass NO_PROXY through so the kubernetes client bypasses the proxy for
+        # matching hosts (domain suffixes, '*', host:port and CIDR entries)
+        no_proxy = os.environ.get('NO_PROXY') or os.environ.get('no_proxy')
+        if no_proxy:
+            logger.debug(f'Configuring no_proxy: {no_proxy}')
+            config.no_proxy = no_proxy
+
     def _configure_eks_ca_ssl_context(self, api_client):
         """Configure Kubernetes TLS verification for EKS-generated cluster CAs."""
         context = create_urllib3_context(cert_reqs=ssl.CERT_REQUIRED)

@@ -355,6 +355,13 @@ Configures proxy settings for HTTP and HTTPS connections. These environment vari
 * Example: `"HTTP_PROXY": "http://proxy.example.com:8080"`, `"HTTPS_PROXY": "https://proxy.example.com:8080"`
 * Note: Both variables can be set to the same proxy server if it handles both HTTP and HTTPS traffic.
 
+#### `NO_PROXY` (optional)
+
+Comma-separated list of hosts that should be reached directly, bypassing the proxy configured by `HTTP_PROXY` / `HTTPS_PROXY`. Use it when the K8s API server endpoint is reachable without the proxy (for example over AWS Direct Connect or a VPC endpoint). Entries can be domain suffixes, host names, `host:port`, IP addresses, CIDR ranges, or `*` to bypass the proxy for every host. The lowercase `no_proxy` is also supported.
+
+* Default: None (all K8s API server traffic uses the proxy when one is set).
+* Example: `"NO_PROXY": ".eks.amazonaws.com"`
+
 ## Tools
 
 The following tools are provided by the EKS MCP server for managing Amazon EKS clusters and Kubernetes resources. Each tool performs a specific action that can be invoked to automate common tasks in your EKS clusters and Kubernetes workloads.
