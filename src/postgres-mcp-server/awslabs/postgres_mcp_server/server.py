@@ -1233,7 +1233,8 @@ async def bootstrap_low_privilege_connection(
         # 3. Make the low-priv connection resolve to the app secret (precedence
         #    over the cluster master secret), then build and cache it.
         configured_secret_arns[cluster_identifier] = secret_arn
-        low_priv_conn, _ = internal_create_connection(
+        new_conn: AbstractDBConnection
+        new_conn, _ = internal_create_connection(
             region=region,
             database_type=database_type,
             connection_method=low_priv_connection_method,
@@ -1242,15 +1243,17 @@ async def bootstrap_low_privilege_connection(
             port=port,
             database=database,
         )
+        # Record it for the cleanup path before anything else can fail.
+        low_priv_conn = new_conn
 
         # 4. Initialize the pool (PG-wire) and validate the low-priv connection
         #    (FR8): it must not be over-privileged, so run_query only ever reuses
         #    a validated connection.
-        if isinstance(low_priv_conn, PsycopgPoolConnection):
-            await low_priv_conn.initialize_pool()
-        await validate_connection(low_priv_conn, privilege_check_policy)
+        if isinstance(new_conn, PsycopgPoolConnection):
+            await new_conn.initialize_pool()
+        await validate_connection(new_conn, privilege_check_policy)
 
-        return low_priv_conn
+        return new_conn
     except Exception:
         # Fail closed (FR9): never cache the master; drop a partial low-priv
         # connection; best-effort cleanup of the role and secret.

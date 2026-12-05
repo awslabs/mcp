@@ -24,6 +24,7 @@ mock AWS and the DB to exercise the orchestration logic.
 
 import pytest
 from awslabs.postgres_mcp_server import server
+from awslabs.postgres_mcp_server.connection.abstract_db_connection import AbstractDBConnection
 from awslabs.postgres_mcp_server.connection.db_connection_map import (
     ConnectionMethod,
     DatabaseType,
@@ -34,10 +35,11 @@ from loguru import logger
 from unittest.mock import AsyncMock, MagicMock
 
 
-class _FakeMaster:
+class _FakeMaster(AbstractDBConnection):
     """Stand-in for the transient master connection (not a PsycopgPoolConnection)."""
 
     def __init__(self):
+        super().__init__(readonly=False)
         self.executed = []
         self.closed = False
 
@@ -48,15 +50,33 @@ class _FakeMaster:
     async def close(self):
         self.closed = True
 
+    async def check_connection_health(self):
+        return True
 
-class _FakeLowPriv:
+
+class _FailingMaster(_FakeMaster):
+    """Master whose every statement fails, as when its connection is unusable."""
+
+    async def execute_query(self, sql, parameters=None):
+        self.executed.append(sql)
+        raise RuntimeError('master connection unusable')
+
+
+class _FakeLowPriv(AbstractDBConnection):
     """Stand-in for the cached low-privilege connection."""
 
     def __init__(self):
+        super().__init__(readonly=True)
         self.closed = False
+
+    async def execute_query(self, sql, parameters=None):
+        return {}
 
     async def close(self):
         self.closed = True
+
+    async def check_connection_health(self):
+        return True
 
 
 @pytest.fixture
@@ -484,13 +504,7 @@ async def test_bootstrap_failure_before_role_skips_role_and_secret_cleanup(
 ):
     """If the first DDL fails, no role/secret exists: skip their teardown, keep config."""
     server.configured_secret_arns['other'] = 'arn:keep'
-    master = _FakeMaster()
-
-    async def failing_execute(sql, parameters=None):
-        master.executed.append(sql)
-        raise RuntimeError('master connection unusable')
-
-    master.execute_query = failing_execute
+    master = _FailingMaster()
     deleted = []
     monkeypatch.setattr(
         server, '_best_effort_delete_app_secret', lambda region, name: deleted.append(name)
