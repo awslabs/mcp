@@ -49,7 +49,9 @@ class NeptuneServer:
         """Initialize a connection to a Neptune instance.
 
         Args:
-            endpoint (str): Neptune endpoint URL (must start with neptune-db:// or neptune-graph://)
+            endpoint (str): Neptune endpoint URL (must start with neptune-db:// or neptune-graph://).
+                A Neptune Database endpoint may include a port, e.g. neptune-db://<host>:<port>,
+                which takes precedence over the ``port`` argument.
             use_https (bool, optional): Whether to use HTTPS connection. Defaults to True.
             port (int, optional): Port number for connection. Defaults to 8182.
             *args: Additional positional arguments
@@ -63,6 +65,16 @@ class NeptuneServer:
             if endpoint.startswith('neptune-db://'):
                 # This is a Neptune Database Cluster
                 endpoint = endpoint.replace('neptune-db://', '')
+                # An optional port (neptune-db://<host>:<port>) is split off here, otherwise
+                # it would be kept in the host and the default port appended after it.
+                host, sep, port_str = endpoint.rpartition(':')
+                if sep:
+                    if not port_str.isdigit() or not 0 < int(port_str) < 65536:
+                        raise ValueError(
+                            f'Invalid port in Neptune Database endpoint: {port_str!r}. '
+                            'Use neptune-db://<endpoint> or neptune-db://<endpoint>:<port>'
+                        )
+                    endpoint, port = host, int(port_str)
                 self.graph = NeptuneDatabase(endpoint, port, use_https=use_https)
                 logger.debug('Creating Neptune Database session for %s', endpoint)
             elif endpoint.startswith('neptune-graph://'):
