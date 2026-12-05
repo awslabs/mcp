@@ -43,6 +43,36 @@ class TestNeptuneServer:
         assert server.graph == mock_db_instance
         mock_neptune_db.assert_called_once_with('test-endpoint', 8182, use_https=True)
 
+    @patch('awslabs.amazon_neptune_mcp_server.neptune.NeptuneDatabase')
+    async def test_init_neptune_db_with_port(self, mock_neptune_db):
+        """Test that a port in a Neptune Database endpoint is split from the host.
+        This test verifies that:
+        1. The port is not left in the host
+        2. The endpoint port takes precedence over the port argument.
+        """
+        # Act
+        NeptuneServer('neptune-db://test-endpoint:18182', use_https=True, port=8182)
+
+        # Assert
+        mock_neptune_db.assert_called_once_with('test-endpoint', 18182, use_https=True)
+
+    @pytest.mark.parametrize(
+        'endpoint',
+        [
+            'neptune-db://test-endpoint:',
+            'neptune-db://test-endpoint:abc',
+            'neptune-db://test-endpoint:0',
+            'neptune-db://test-endpoint:65536',
+        ],
+    )
+    @patch('awslabs.amazon_neptune_mcp_server.neptune.NeptuneDatabase')
+    async def test_init_neptune_db_with_invalid_port(self, mock_neptune_db, endpoint):
+        """Test that an invalid port in a Neptune Database endpoint raises ValueError."""
+        # Act & Assert
+        with pytest.raises(ValueError, match='Invalid port'):
+            NeptuneServer(endpoint)
+        mock_neptune_db.assert_not_called()
+
     @patch('awslabs.amazon_neptune_mcp_server.neptune.NeptuneAnalytics')
     async def test_init_neptune_analytics(self, mock_neptune_analytics):
         """Test initialization of NeptuneServer with a Neptune Analytics endpoint.
