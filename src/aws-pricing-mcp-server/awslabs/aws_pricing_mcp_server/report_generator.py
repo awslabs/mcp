@@ -954,10 +954,13 @@ async def _generate_pricing_data_report(
         pricing_model_section,
     )
 
-    # Add assumptions section
-    assumptions_list = '\n'.join(
-        [f'- {assumption}' for assumption in pricing_structure['assumptions']]
-    )
+    # Add assumptions section, preferring caller-supplied assumptions over the service defaults
+    if params and 'assumptions' in params and params['assumptions']:
+        assumptions = params['assumptions']
+    else:
+        assumptions = pricing_structure['assumptions']
+
+    assumptions_list = '\n'.join([f'- {assumption}' for assumption in assumptions])
     report = report.replace('{assumptions_section}', assumptions_list)
 
     # Add limitations and exclusions section
