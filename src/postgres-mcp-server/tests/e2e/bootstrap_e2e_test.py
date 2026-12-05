@@ -69,10 +69,27 @@ _PASSED = []
 _FAILED = []
 
 
+def _sanitize_log_detail(detail: str) -> str:
+    """Redact secret-related detail before printing test output."""
+    if not detail:
+        return detail
+
+    lower_detail = detail.lower()
+    if (
+        'secret' in lower_detail
+        or 'arn:aws:secretsmanager' in lower_detail
+        or ('mcp/' in lower_detail and '/app' in lower_detail)
+    ):
+        return '[REDACTED]'
+
+    return detail
+
+
 def _check(name: str, ok: bool, detail: str = ''):
     """Record and print one assertion result."""
     (_PASSED if ok else _FAILED).append(name)
-    print(f'  [{"PASS" if ok else "FAIL"}] {name}{" -- " + detail if detail else ""}')
+    safe_detail = _sanitize_log_detail(detail)
+    print(f'  [{"PASS" if ok else "FAIL"}] {name}{" -- " + safe_detail if safe_detail else ""}')
 
 
 async def _rows(conn, sql):
