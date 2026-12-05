@@ -240,10 +240,12 @@ async def find_network_resources(
 
         default_view = None
         # Find the default view
-        for view in views.get("Views", []):
-            print(f"[DEBUG:NetworkSecurity] View: {view.get('ViewArn')}")
+        # list_views returns view ARNs (strings); get_view returns the filters
+        for view_arn in views.get("Views", []):
+            print(f"[DEBUG:NetworkSecurity] View: {view_arn}")
+            view = resource_explorer.get_view(ViewArn=view_arn).get("View", {})
             if view.get("Filters", {}).get("FilterString", "") == "":
-                default_view = view.get("ViewArn")
+                default_view = view_arn
                 print(f"[DEBUG:NetworkSecurity] Found default view: {default_view}")
                 break
 
