@@ -132,14 +132,7 @@ def _get_soffice_timeout() -> int:
     return DEFAULT_SOFFICE_TIMEOUT_SECONDS
 
 
-ALLOWED_EXTENSIONS = {
-    '.pdf',
-    '.docx',
-    '.doc',
-    '.xlsx',
-    '.xls',
-    '.pptx',
-    '.ppt',
+IMAGE_EXTENSIONS = {
     '.png',
     '.jpg',
     '.jpeg',
@@ -149,6 +142,15 @@ ALLOWED_EXTENSIONS = {
     '.tif',
     '.webp',
 }
+ALLOWED_EXTENSIONS = {
+    '.pdf',
+    '.docx',
+    '.doc',
+    '.xlsx',
+    '.xls',
+    '.pptx',
+    '.ppt',
+} | IMAGE_EXTENSIONS
 
 
 # Pydantic Models for Request/Response Validation
@@ -512,6 +514,13 @@ async def read_image(
     validation_error = validate_file_path(ctx, file_path)
     if validation_error:
         raise ValueError(validation_error)
+
+    # validate_file_path also accepts the document types read_document handles
+    suffix = Path(file_path).suffix.lower()
+    if suffix not in IMAGE_EXTENSIONS:
+        raise ValueError(
+            f'Unsupported image type: {suffix}. Allowed: {", ".join(sorted(IMAGE_EXTENSIONS))}'
+        )
 
     try:
         # Run image loading in thread pool with timeout
