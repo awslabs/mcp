@@ -228,3 +228,10 @@ async def test_complete_task_cannot_upload_sensitive_file(
     file_upload.assert_not_called()
     json_upload.assert_not_called()
     open_file.assert_not_called()
+
+
+def test_proc_environ_is_blocked():
+    """Reads under /proc stay blocked: environ carries process credentials."""
+    for path in ('/proc/self/environ', '/proc/1/environ'):
+        with pytest.raises(ValueError):
+            file_validation.validate_read_path(path)

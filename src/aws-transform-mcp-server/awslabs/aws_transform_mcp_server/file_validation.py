@@ -69,6 +69,9 @@ BLOCKED_READ_DIRS: tuple[str, ...] = tuple(
         '/etc/passwd',
         '/etc/master.passwd',
         '/etc/gshadow',
+        # /proc exposes this process's and other processes' environment, command
+        # lines and mounts (e.g. /proc/self/environ), a direct credential source.
+        '/proc',
     )
 )
 
