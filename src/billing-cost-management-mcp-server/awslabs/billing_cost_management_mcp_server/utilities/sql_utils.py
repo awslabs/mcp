@@ -447,6 +447,12 @@ def _get_specialized_converter(operation_name: str) -> Optional[str]:
     if operation_name.startswith('billing_preferences_'):
         return 'records'
 
+    # Payments list operations return {<list_key>: [...]} plus filters and
+    # pagination; one row per record keeps an offloaded invoice list filterable
+    # by status and currency.
+    if operation_name.startswith('payments_'):
+        return 'records'
+
     # BVS segment operations return {segments: [...]}.
     # One row per segment keeps an offloaded result filterable by domain
     # and account.
