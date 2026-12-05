@@ -17,7 +17,7 @@ import awslabs.postgres_mcp_server.server as server_module
 import json
 import pytest
 from awslabs.postgres_mcp_server.connection.db_connection_map import ConnectionMethod, DatabaseType
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 
 # The ARN setup_method pins as configured_default_secret_arn. A proxy whose Auth
@@ -1812,7 +1812,14 @@ class TestCreateClusterWorker:
                 'awslabs.postgres_mcp_server.server.internal_create_serverless_cluster'
             ) as mock_create,
             patch('awslabs.postgres_mcp_server.server.setup_aurora_iam_policy_for_current_user'),
-            patch('awslabs.postgres_mcp_server.server.internal_create_connection') as mock_connect,
+            patch(
+                'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
+            ) as mock_props,
+            patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection') as mock_master_cls,
+            patch(
+                'awslabs.postgres_mcp_server.server.bootstrap_low_privilege_connection',
+                new=AsyncMock(),
+            ) as mock_bootstrap,
             patch('awslabs.postgres_mcp_server.server.async_job_status'),
             patch('awslabs.postgres_mcp_server.server.async_job_status_lock') as mock_lock,
         ):
@@ -1820,6 +1827,10 @@ class TestCreateClusterWorker:
                 'MasterUsername': 'postgres',
                 'DbClusterResourceId': 'cluster-123',
                 'Endpoint': 'test.endpoint.com',
+            }
+            mock_props.return_value = {
+                'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test-cluster',
+                'MasterUserSecret': {'SecretArn': 'arn:aws:secretsmanager:us-east-1:1:secret:m'},
             }
             mock_lock.acquire = MagicMock()
             mock_lock.release = MagicMock()
@@ -1837,12 +1848,11 @@ class TestCreateClusterWorker:
             # Verify job status was updated
             assert mock_lock.acquire.called
             assert mock_lock.release.called
-            # The worker no longer needs a secret_arn_override; the new
-            # cluster's MasterUserSecret will be picked up by
-            # internal_create_connection's metadata-fallback path on the
-            # next describe_db_clusters call.
-            connect_kwargs = mock_connect.call_args[1]
-            assert 'secret_arn_override' not in connect_kwargs
+            # The worker provisions the low-privilege role through the bootstrap:
+            # it builds a transient master Data API connection (never cached) and
+            # delegates to bootstrap_low_privilege_connection.
+            mock_master_cls.assert_called_once()
+            mock_bootstrap.assert_called_once()
 
     def test_worker_forwards_enable_iam_auth(self):
         """create_cluster_worker forwards enable_iam_auth to cluster creation."""

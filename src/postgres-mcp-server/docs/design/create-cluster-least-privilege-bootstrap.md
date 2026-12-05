@@ -77,9 +77,20 @@ document is that follow-up.
 - **FR10 — Policy unchanged.** `--privilege_check` default stays `warn` and remains
   server-wide. With FR1–FR8 the create path has no over-privileged cached
   connection under `warn`, `enforce`, or `off`.
-- **FR11 — Express path parity.** The express path MUST adopt the same low-priv-role
-  provisioning (FR1–FR6, FR8, FR9); it connects the low-priv role via its secret
-  (credential manager), not IAM, even though the express cluster has IAM enabled.
+- **FR11 — Express is excluded (IAM/PAM-only).** The express path MUST NOT run the
+  bootstrap. Express Aurora clusters authenticate only through PAM/IAM — their
+  `pg_hba` rejects native password logins (verified: a password login for a
+  provisioned role fails with `PAM authentication failed`), so the Secrets Manager
+  credential model this feature uses cannot authenticate a provisioned role on
+  express, and an express cluster has no role other than its IAM master
+  (`postgres`, an rds_superuser member). Express therefore keeps its existing
+  behavior: cache the master IAM connection. Consequence: under
+  `--privilege_check=enforce` the express create path still connects as the
+  over-privileged master — the create_cluster gap is closed for the **serverless
+  path only**. Operators who need least privilege on express must connect with a
+  dedicated role via `connect_to_database`. (Least privilege on express would
+  require IAM — `GRANT rds_iam` plus an `rds-db:connect` policy — which this
+  feature deliberately does not use.)
 
 ### Non-functional / security
 
@@ -93,6 +104,8 @@ document is that follow-up.
 - True per-table/application-scoped least privilege (DB-level non-superuser read/write role).
 - Changing the default policy or making `--privilege_check` per-cluster.
 - IAM database authentication.
+- Least privilege on the express create path — express is IAM/PAM-only, so this
+  feature excludes it and express keeps caching the master IAM connection (FR11).
 - Cluster rollback when bootstrap fails after the cluster exists; auto-deletion of
   the secret on normal cluster deletion.
 
@@ -112,8 +125,12 @@ master connection. (Express sets `connection_method` from
 
 ## 4. Target flow
 
-Both paths converge on one bootstrap routine, `bootstrap_low_privilege_role(...)`,
-run after the cluster exists and its endpoint is connectable:
+Only the **serverless** path runs the bootstrap. Express is excluded (FR11:
+IAM/PAM-only, no password auth) and keeps its existing behavior — it still caches
+the master IAM connection via `internal_create_connection(..., PG_WIRE_IAM_PROTOCOL)`.
+
+The serverless path runs one bootstrap routine, `bootstrap_low_privilege_connection(...)`,
+after the cluster exists and its endpoint is connectable:
 
 1. **Open a transient master connection — not cached.** Resolve the master secret
    (`MasterUserSecret.SecretArn` via describe) and build a connection object
@@ -223,6 +240,27 @@ non-sensitive message. Never cache the master. The cluster itself is left as-is
 - The guardrail only checks superuser/`rds_superuser`/`BYPASSRLS`; FR4 grants are a
   DB-level read/write role, deliberately not a task-scoped minimal role — this is a
   stated non-goal, not an oversight.
+- `mcp_app` cannot escalate: it has no `CREATEROLE`/`CREATEDB`/membership, so a
+  `SECURITY DEFINER` function it creates runs as `mcp_app`, not a superior role.
+- **Plaintext password never appears in the DDL (SCRAM pre-hash).** Role passwords
+  cannot be bound parameters, so the naive form would send `CREATE ROLE mcp_app LOGIN
+  PASSWORD '<plaintext>'` as the `sql` field of `rds-data:ExecuteStatement`, where
+  request logging could capture it. Instead, `_scram_sha256_verifier` computes a
+  PostgreSQL `SCRAM-SHA-256` verifier in the server and the DDL carries only that
+  (non-reversible) verifier; Postgres stores it verbatim, and the client still
+  authenticates with the plaintext from the Secrets Manager secret, so behavior is
+  unchanged (Postgres already stores passwords as SCRAM verifiers). Validated against
+  real PostgreSQL 16.4: a role created from the verifier authenticates with the
+  plaintext over SCRAM, and a wrong password is rejected. The generated password is
+  in server memory and Secrets Manager only — never in the SQL.
+- **Residual — the fix is path-specific.** `run_query` still does not itself check
+  `effective_is_over_privileged`; the gap is closed by ensuring the *cached*
+  connection is the validated low-priv one. A future seeding path that caches an
+  over-privileged connection would still be reused. A universal fix (run_query
+  refusing an unvalidated/over-privileged connection) is out of scope here.
+- **Residual — the `mcp_app` secret is static/unmanaged.** No rotation, no resource
+  policy; any principal with `secretsmanager` access in the account can read it, and
+  the password changes only on a `create_cluster` re-run. Operators own its lifecycle.
 
 ## 8. Testing strategy
 
@@ -233,8 +271,8 @@ non-sensitive message. Never cache the master. The cluster itself is left as-is
   and assert); re-run updates rather than fails (idempotency).
 - **End-to-end (live) — every FR is covered here.** The live suite
   `tests/e2e/e2e_integration_test.py` (via `tests/e2e/run_e2e.sh`) creates, exercises,
-  and tears down real Aurora clusters for both the express and serverless paths. A new
-  bootstrap section asserts one check per functional requirement (FR1–FR8, FR10, FR11),
+  and tears down real Aurora clusters. A new
+  bootstrap section asserts one check per functional requirement (FR1–FR8, FR10),
   across both cluster kinds and under `--privilege_check` = `off` / `warn` / `enforce`,
   and the teardown additionally deletes the `mcp/<cluster_identifier>/app` secret so no
   orphan remains. The exact FR→assertion mapping is listed as task T10. The one
@@ -253,11 +291,19 @@ non-sensitive message. Never cache the master. The cluster itself is left as-is
 ## 10. Open implementation risks
 
 - **Cluster readiness timing:** bootstrap must wait until the endpoint is
-  connectable; reuse any existing waiter in `internal_create_serverless_cluster` /
-  express creation rather than connecting immediately.
-- **Express transport switch:** express currently connects via
-  `PG_WIRE_IAM_PROTOCOL`; moving the low-priv connection to `PG_WIRE_PROTOCOL` +
-  secret is a behavior change for express and needs its own test.
+  connectable; reuse any existing waiter in `internal_create_serverless_cluster`
+  rather than connecting immediately.
+- **Express remains over-privileged (resolved as excluded, FR11):** express is
+  IAM/PAM-only, so password auth for a provisioned role fails; express keeps
+  caching the master IAM connection and the gap stays open there. Documented, not
+  fixed. Closing it would require IAM, which this feature does not use.
 - **Secret resolution precedence:** registering `configured_secret_arns[<target>]`
   at runtime must key on the same target identity the connection path uses
   (AWS-resolved endpoint/port), or the low-priv secret won't be picked up.
+- **Fresh-serverless live run not exercised (accepted).** The live e2e ran the
+  bootstrap against a *pre-existing* provisioned cluster over the Data API; the
+  serverless `create_cluster_worker` path on a *freshly created* cluster is covered
+  only by unit tests. The prerequisites are verified by code reading
+  (`internal_create_serverless_cluster` sets `EnableHttpEndpoint: True` and
+  `DatabaseName`, so the Data API master connection works and the target DB exists),
+  so this gap is accepted rather than closed with a ~30-minute create/teardown.

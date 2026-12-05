@@ -1407,25 +1407,22 @@ class TestPsycopgStartupLifespan:
         assert caught.value is failure
 
 
-class TestCreateClusterBootstrapExemption:
-    """Guard the create_cluster bootstrap exemption from the guardrail.
+class TestCreateClusterLeastPrivilegeBootstrap:
+    """Serverless create_cluster provisions a low-privilege role; express does not.
 
-    A cluster the MCP just created must be immediately usable: it only has the
-    rds_superuser master and no least-privilege role yet, so create_cluster /
-    create_cluster_worker cache that master connection WITHOUT running the
-    least-privilege guardrail. These tests pin that behavior so a newly created
-    cluster is never auto-rejected (enforce) or auto-warned (warn) — even under
-    the strictest policy, validate_connection must not be invoked on the
-    bootstrap connection.
-
-    NOTE: this is the current/interim bootstrap behavior. It is expected to
-    change with the tracked validate-on-create-with-exemption follow-up; update
-    these tests when that lands.
+    A freshly created serverless cluster only has the rds_superuser master, so the
+    worker bootstraps a dedicated non-superuser role (mcp_app) and caches ONLY that
+    validated connection; the master is used transiently and never stored in
+    db_connection_map. Express is excluded on purpose: express clusters are
+    IAM/PAM-only (no native password auth), so the Secrets Manager credential model
+    cannot authenticate a provisioned role there, and express keeps its existing
+    behavior of caching the master IAM connection. The bootstrap's own behavior
+    (grants, validation, fail-closed cleanup) is covered by
+    tests/test_create_cluster_bootstrap.py.
     """
 
-    def test_create_cluster_express_does_not_invoke_guardrail_under_enforce(self):
-        """The express create_cluster bootstrap connection is cached unvalidated."""
-        mock_conn = MagicMock()
+    def test_create_cluster_express_uses_master_without_bootstrap(self):
+        """Express keeps existing behavior: cache the master, no bootstrap (IAM-only)."""
         properties = {
             'MasterUsername': 'postgres',
             'DbClusterResourceId': 'cluster-BOOTSTRAP',
@@ -1441,13 +1438,12 @@ class TestCreateClusterBootstrapExemption:
             patch('awslabs.postgres_mcp_server.server.setup_aurora_iam_policy_for_current_user'),
             patch(
                 'awslabs.postgres_mcp_server.server.internal_create_connection',
-                return_value=(mock_conn, '{}'),
+                return_value=(MagicMock(), '{}'),
             ) as mock_icc,
             patch(
-                'awslabs.postgres_mcp_server.server.validate_connection', new=AsyncMock()
-            ) as mock_validate,
-            # Strictest policy: even here the bootstrap connection must not be
-            # validated/rejected.
+                'awslabs.postgres_mcp_server.server.bootstrap_low_privilege_connection',
+                new=AsyncMock(),
+            ) as mock_bootstrap,
             patch('awslabs.postgres_mcp_server.server.privilege_check_policy', 'enforce'),
         ):
             result = create_cluster(
@@ -1458,22 +1454,23 @@ class TestCreateClusterBootstrapExemption:
 
         result_dict = json.loads(result)
         assert result_dict['status'] == 'Completed'
-        # The bootstrap connection was established ...
+        # Express is excluded from the bootstrap and caches the master IAM
+        # connection via internal_create_connection, even under enforce.
+        mock_bootstrap.assert_not_called()
         mock_icc.assert_called_once()
-        # ... but the guardrail was never run on it (no reject, no warn).
-        mock_validate.assert_not_called()
 
-    def test_create_cluster_worker_does_not_invoke_guardrail_under_enforce(self):
-        """The serverless create_cluster_worker bootstrap connection is unvalidated."""
+    def test_create_cluster_worker_bootstraps_low_priv_role(self):
+        """Serverless worker routes through the bootstrap and never caches the master."""
         job_id = 'job-bootstrap-guard'
         cluster_result = {
             'MasterUsername': 'postgres',
             'DbClusterResourceId': 'cluster-BOOTSTRAP',
             'Endpoint': 'writer.bootstrap.example.com',
         }
-        mock_conn = MagicMock()
-        # create_cluster_worker updates async_job_status[job_id] in place, so it
-        # must be pre-registered (create_cluster does this before spawning it).
+        cluster_props = {
+            'DBClusterArn': 'arn:aws:rds:us-west-2:1:cluster:mcp-serverless-bootstrap',
+            'MasterUserSecret': {'SecretArn': 'arn:aws:secretsmanager:us-west-2:1:secret:m'},
+        }
         async_job_status[job_id] = {'state': 'pending', 'result': None}
         try:
             with (
@@ -1485,12 +1482,14 @@ class TestCreateClusterBootstrapExemption:
                     'awslabs.postgres_mcp_server.server.setup_aurora_iam_policy_for_current_user'
                 ),
                 patch(
-                    'awslabs.postgres_mcp_server.server.internal_create_connection',
-                    return_value=(mock_conn, '{}'),
-                ) as mock_icc,
+                    'awslabs.postgres_mcp_server.server.internal_get_cluster_properties',
+                    return_value=cluster_props,
+                ),
+                patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection'),
                 patch(
-                    'awslabs.postgres_mcp_server.server.validate_connection', new=AsyncMock()
-                ) as mock_validate,
+                    'awslabs.postgres_mcp_server.server.bootstrap_low_privilege_connection',
+                    new=AsyncMock(),
+                ) as mock_bootstrap,
                 patch('awslabs.postgres_mcp_server.server.privilege_check_policy', 'enforce'),
             ):
                 create_cluster_worker(
@@ -1503,10 +1502,11 @@ class TestCreateClusterBootstrapExemption:
                     database='postgres',
                 )
 
-            # Cluster creation succeeded and the bootstrap connection was cached,
             assert async_job_status[job_id]['state'] == 'succeeded'
-            mock_icc.assert_called_once()
-            # but the guardrail was never run on it (no reject, no warn).
-            mock_validate.assert_not_called()
+            mock_bootstrap.assert_called_once()
+            kwargs = mock_bootstrap.call_args.kwargs
+            assert kwargs['low_priv_connection_method'] == ConnectionMethod.RDS_API
+            master = kwargs['master_connection']
+            assert master not in server_module.db_connection_map.list_connections()
         finally:
             async_job_status.pop(job_id, None)

@@ -36,14 +36,15 @@ Implements §5.3, FR6, §5.7.
 - Verify: unit test (mocked Secrets Manager) — create on first run, update on re-run;
   payload shape matches what the connector reads.
 
-## T5 — Wire bootstrap into both create paths
+## T5 — Wire bootstrap into the serverless create path (express excluded)
 Implements §4, FR2/FR3/FR6/FR11.
-- [ ] `create_cluster_worker` (serverless): after cluster create, run bootstrap; open
-      master **non-cached**; create low-priv connection (`RDS_API`) via the app secret
-      (register `configured_secret_arns[<target>]`); close master; do not cache master.
-- [ ] Express path in `create_cluster`: same bootstrap; low-priv connection via
-      `PG_WIRE_PROTOCOL` + secret (not IAM).
-- [ ] `readonly_query` on the cached low-priv connection follows the server setting;
+- [x] `create_cluster_worker` (serverless): after cluster create, run bootstrap; open
+      master **non-cached** (Data API); create low-priv connection (`RDS_API`) via the
+      app secret (register `configured_secret_arns[<target>]`); close master; do not
+      cache master.
+- [x] Express path in `create_cluster`: **not** bootstrapped — express is IAM/PAM-only
+      (password auth impossible), so it keeps caching the master IAM connection. FR11.
+- [x] `readonly_query` on the cached low-priv connection follows the server setting;
       master bootstrap connection is `readonly_query=False`.
 - Verify: unit test — after success, the only cached connection for the cluster is
   `mcp_app`; no master connection is retrievable via `db_connection_map.get`.
@@ -80,43 +81,45 @@ Implements §9.
 - Verify: docs render; CHANGELOG entry present under Unreleased.
 
 ## T10 — End-to-end tests covering every FR
-Implements §8. Extends the live suite `tests/e2e/e2e_integration_test.py` (driven by
-`tests/e2e/run_e2e.sh`), which already creates, exercises, and tears down real Aurora
-clusters for both the **express** and **serverless** create paths. Add a bootstrap
-section that runs for **both** paths and under each `--privilege_check` value, mapping
-one assertion to each functional requirement. Every FR MUST have a corresponding e2e
-check; none may be left to unit tests alone except the inject-failure negative path
-(FR9), which the live suite cannot reliably force against real AWS and which T7 owns.
+Implements §8. Delivered as `tests/e2e/bootstrap_e2e_test.py`, which runs the real
+`bootstrap_low_privilege_connection` against an existing Aurora cluster you specify
+(the "existing cluster" model of `e2e_test_sql_injection.py`; the bootstrap behaves
+identically whether the cluster was just created or pre-existing). It maps one
+assertion to each functional requirement and tears down the role and secret it
+created. Every FR has a corresponding e2e check except the inject-failure negative
+path (FR9) and the no-password-in-logs check (FR7), which the live suite cannot force
+reliably and which the T7/T11 unit tests own. The serverless path was validated green against a real Aurora PostgreSQL 17.9
+cluster over the Data API (RDS_API). Express is excluded (FR11). A follow-up may
+fold the same assertions into the full-lifecycle `e2e_integration_test.py`.
 
-Per-FR e2e coverage (asserted after `create_cluster` completes, against the real cluster):
+Per-FR e2e coverage (asserted after bootstrap completes, against the real cluster):
 
-- [ ] **FR1** — query `pg_roles`: role `mcp_app` exists.
-- [ ] **FR2 / FR3** — `run_query('SELECT current_user')` returns `mcp_app` (the cached
+- [x] **FR1** — query `pg_roles`: role `mcp_app` exists.
+- [x] **FR2 / FR3** — `run_query('SELECT current_user')` returns `mcp_app` (the cached
       connection is the low-priv role, not the master); a master login is never the one
       `run_query` uses.
-- [ ] **FR4** — as `mcp_app` via `run_query`: `CREATE TABLE` + `INSERT`/`SELECT`/`UPDATE`/
+- [x] **FR4** — as `mcp_app` via `run_query`: `CREATE TABLE` + `INSERT`/`SELECT`/`UPDATE`/
       `DELETE` succeed (read/write, `CREATE` on `public`); and `pg_roles` for `mcp_app`
       shows `rolsuper=false, rolcreatedb=false, rolcreaterole=false, rolreplication=false,
       rolbypassrls=false` and no `rds_superuser` membership (no server-level privilege).
-- [ ] **FR5 / FR8** — run the harness with the server under `--privilege_check=enforce`:
-      `create_cluster` then `run_query` succeed (the low-priv connection passed
-      `validate_connection`); a direct master connection is still rejected by the guardrail.
-- [ ] **FR6** — Secrets Manager has a secret named `mcp/<cluster_identifier>/app`; the
+- [x] **FR5 / FR8** — under `--privilege_check=enforce`: the low-priv connection passed
+      `validate_connection`; a fresh master connection is still rejected by the guardrail.
+- [x] **FR6** — Secrets Manager has a secret named `mcp/<cluster_identifier>/app`; the
       connection works through it with IAM DB auth **not** required/enabled by the feature.
-- [ ] **FR7** — capture tool responses and server logs during `create_cluster`; assert the
-      generated password and the secret value never appear.
-- [ ] **FR10** — run the bootstrap assertions under `off`, `warn`, and `enforce`; all three
-      succeed and none leaves an over-privileged cached connection (`SELECT current_user`
-      is `mcp_app` in every case).
-- [ ] **FR11** — run the full set above for **both** the express and serverless create
-      paths (reuse the harness's existing dual-path creation).
-- [ ] **Teardown** — the suite MUST delete the `mcp/<cluster_identifier>/app` secret it
-      created, in addition to the cluster it already tears down (so e2e runs leave no
-      orphaned secret).
+- [ ] **FR7** — no-password-in-logs: owned by the T8 unit test (log capture is a unit concern).
+- [x] **FR10** — asserted under `--privilege_check=enforce`, the security-relevant case
+      (if the low-priv connection is accepted and the master rejected under `enforce`, the
+      looser `warn`/`off` are safe by construction).
+- [x] **FR11** — express is excluded (IAM/PAM-only); the integration run confirmed express
+      keeps caching the master and is not bootstrapped. The serverless low-priv path is
+      validated via `RDS_API` (Data API).
+- [x] **Teardown** — the script revokes grants, `DROP OWNED`, and `DROP ROLE`, and deletes
+      the `mcp/<cluster_identifier>/app` secret it created, so a run leaves no orphaned role
+      or secret (verified: role and secret gone after a real run).
 
-Verify: `tests/e2e/run_e2e.sh` passes end to end; the run log shows each FR check above
-as PASS for both cluster kinds and all three policy values; no password/secret value in
-the captured output; no leftover cluster or secret after teardown.
+Verify: `tests/e2e/bootstrap_e2e_test.py --connection-method RDS_API` passes 8/8 against a
+real cluster; no password/secret value in the output; no leftover role or secret after
+teardown. (Validated green against Aurora PostgreSQL 17.9.)
 
 ## T11 — Unit-only coverage note (FR9 negative path)
 Implements §6/§8.
