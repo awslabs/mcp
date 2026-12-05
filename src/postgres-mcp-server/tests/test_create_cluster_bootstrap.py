@@ -419,7 +419,7 @@ def test_create_app_secret_new(monkeypatch):
     assert (kind, name) == ('create', 'mcp/cl1/app')
     assert json.loads(payload) == {
         'username': 'mcp_app',
-        'password': 'PW',
+        'password': 'PW',  # pragma: allowlist secret
         'engine': 'postgres',
         'host': 'h.example',
         'port': 5432,

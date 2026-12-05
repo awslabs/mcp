@@ -1469,7 +1469,9 @@ class TestCreateClusterLeastPrivilegeBootstrap:
         }
         cluster_props = {
             'DBClusterArn': 'arn:aws:rds:us-west-2:1:cluster:mcp-serverless-bootstrap',
-            'MasterUserSecret': {'SecretArn': 'arn:aws:secretsmanager:us-west-2:1:secret:m'},
+            'MasterUserSecret': {
+                'SecretArn': 'arn:aws:secretsmanager:us-west-2:1:secret:m',  # pragma: allowlist secret
+            },
         }
         async_job_status[job_id] = {'state': 'pending', 'result': None}
         try:

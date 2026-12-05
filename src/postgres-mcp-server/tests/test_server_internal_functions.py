@@ -1830,7 +1830,9 @@ class TestCreateClusterWorker:
             }
             mock_props.return_value = {
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test-cluster',
-                'MasterUserSecret': {'SecretArn': 'arn:aws:secretsmanager:us-east-1:1:secret:m'},
+                'MasterUserSecret': {
+                    'SecretArn': 'arn:aws:secretsmanager:us-east-1:1:secret:m',  # pragma: allowlist secret
+                },
             }
             mock_lock.acquire = MagicMock()
             mock_lock.release = MagicMock()
