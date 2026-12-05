@@ -219,3 +219,10 @@ class TestSymlinkedSystemDirs:
     def test_blocked_dirs_are_resolved(self):
         assert os.path.realpath('/etc') in BLOCKED_DIRS
         assert os.path.realpath('/root') in BLOCKED_DIRS
+
+
+def test_proc_environ_is_blocked():
+    """Reads under /proc stay blocked: environ carries process credentials."""
+    for path in ('/proc/self/environ', '/proc/1/environ'):
+        with pytest.raises(ValueError, match='sensitive directory'):
+            validate_file_path(path)
