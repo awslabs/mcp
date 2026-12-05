@@ -166,6 +166,10 @@ def test_bootstrap_statements_are_readwrite_db_scoped_only():
     # the DDL carries a SCRAM verifier, never the plaintext password
     assert 'SCRAM-SHA-256$' in joined
     assert 'PWD123' not in joined
+    # idempotency comes from catching duplicate_object, so the role name never
+    # appears inside a string literal (no pg_roles lookup by quoted name)
+    assert 'EXCEPTION WHEN duplicate_object' in joined
+    assert "'mcp_app'" not in joined
     # FR4 read/write, DB-scoped grants
     assert 'GRANT CONNECT ON DATABASE "mydb" TO "mcp_app"' in joined
     assert 'GRANT USAGE, CREATE ON SCHEMA public TO "mcp_app"' in joined
@@ -175,6 +179,13 @@ def test_bootstrap_statements_are_readwrite_db_scoped_only():
     for forbidden in ('SUPERUSER', 'CREATEDB', 'CREATEROLE', 'BYPASSRLS', 'REPLICATION'):
         assert forbidden not in joined.upper()
     assert 'rds_superuser' not in joined
+
+
+@pytest.mark.parametrize('role', ['mcp$$app', "x'y", 'Bad', 'a b', '', '1abc', 'a' * 64])
+def test_bootstrap_statements_reject_unsafe_role_names(role):
+    """A role name that could break out of the DO $$ ... $$ body is rejected."""
+    with pytest.raises(ValueError):
+        server._bootstrap_role_statements('mydb', role, 'PWD123')
 
 
 # --- Orchestration: success path -------------------------------------------

@@ -21,6 +21,7 @@ import boto3
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import string
 import sys
@@ -981,6 +982,8 @@ def get_job_status(job_id: str) -> dict:
 # used transiently to provision the role and is never stored in
 # db_connection_map. See docs/design/create-cluster-least-privilege-bootstrap.md.
 LOW_PRIV_ROLE_NAME = 'mcp_app'
+# Role names allowed in the bootstrap DDL (see _bootstrap_role_statements).
+_SAFE_ROLE_NAME = re.compile(r'[a-z_][a-z0-9_]{0,62}')
 
 
 def _run_coro_blocking(coro):
@@ -1063,12 +1066,20 @@ def _scram_sha256_verifier(
 def _bootstrap_role_statements(database: str, role: str, password: str) -> List[str]:
     """DDL provisioning the low-privilege read/write role (FR4).
 
-    Idempotent (PostgreSQL has no CREATE ROLE IF NOT EXISTS): create the role, or
-    rotate its password if it already exists. Grants are DB-scoped read/write with
-    NO server-level privilege. The password is interpolated (role passwords cannot
-    be bound parameters) from the safe charset in ``_generate_role_password`` and
-    single-quoted; the role name is a constant and the database name is quoted.
+    Idempotent (PostgreSQL has no CREATE ROLE IF NOT EXISTS): create the role, or,
+    when it already exists (SQLSTATE ``duplicate_object``), rotate its password.
+    Using the exception rather than a ``pg_roles`` lookup means the role name only
+    ever appears as a quoted identifier, never inside a string literal. Grants are
+    DB-scoped read/write with NO server-level privilege. Role passwords cannot be
+    bound parameters, so the SCRAM verifier is interpolated as a single-quoted
+    literal; it is base64 plus a fixed prefix and cannot contain a quote. Role and
+    database names go through ``_quote_ident``.
     """
+    # The role name is placed inside a DO $$ ... $$ body, where quoting it as an
+    # identifier does not protect against a "$$" in the name ending the body
+    # early. Accept only a plain lowercase identifier.
+    if not _SAFE_ROLE_NAME.fullmatch(role):
+        raise ValueError(f'unsafe role name for bootstrap DDL: {role!r}')
     qrole = _quote_ident(role)
     qdb = _quote_ident(database)
     # Carry a pre-computed SCRAM-SHA-256 verifier, not the plaintext, so the
@@ -1078,10 +1089,10 @@ def _bootstrap_role_statements(database: str, role: str, password: str) -> List[
     pw = f"'{_scram_sha256_verifier(password)}'"
     return [
         f'DO $$ BEGIN '
-        f"IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN "
         f'CREATE ROLE {qrole} LOGIN PASSWORD {pw}; '
-        f'ELSE ALTER ROLE {qrole} LOGIN PASSWORD {pw}; '
-        f'END IF; END $$;',
+        f'EXCEPTION WHEN duplicate_object THEN '
+        f'ALTER ROLE {qrole} LOGIN PASSWORD {pw}; '
+        f'END $$;',
         f'GRANT CONNECT ON DATABASE {qdb} TO {qrole};',
         f'GRANT USAGE, CREATE ON SCHEMA public TO {qrole};',
         f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {qrole};',

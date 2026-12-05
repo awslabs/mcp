@@ -169,13 +169,13 @@ Executed on the transient master connection (bypasses the `run_query` SQL guard 
 construction — this is server-authored bootstrap, not caller input):
 
 ```
--- idempotent role create (no CREATE ROLE IF NOT EXISTS in PG): check pg_roles
+-- idempotent role create (no CREATE ROLE IF NOT EXISTS in PG): catch the
+-- duplicate and rotate the password, so the role name is only ever a quoted
+-- identifier, never a string literal. '<verifier>' is the SCRAM-SHA-256 verifier.
 DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_app') THEN
-    CREATE ROLE mcp_app LOGIN PASSWORD '<generated>';
-  ELSE
-    ALTER ROLE mcp_app LOGIN PASSWORD '<generated>';
-  END IF;
+  CREATE ROLE "mcp_app" LOGIN PASSWORD '<verifier>';
+EXCEPTION WHEN duplicate_object THEN
+  ALTER ROLE "mcp_app" LOGIN PASSWORD '<verifier>';
 END $$;
 GRANT CONNECT ON DATABASE <db> TO mcp_app;
 GRANT USAGE, CREATE ON SCHEMA public TO mcp_app;
@@ -187,9 +187,11 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT USAGE ON SEQUENCES TO mcp_app;
 ```
 
-The password is interpolated (role passwords cannot be bound parameters). It is
-drawn from a controlled charset (§5.4) and MUST be escaped for a SQL string
-literal. The statement that carries the password MUST NOT be logged (§5.5).
+Role passwords cannot be bound parameters, so the SCRAM verifier is interpolated
+as a single-quoted literal; it is base64 plus a fixed prefix and cannot contain a
+quote. The role name must match `[a-z_][a-z0-9_]{0,62}`, because quoting it as an
+identifier does not stop a `$$` from ending the `DO` body; the database name goes
+through identifier quoting. The provisioning statements MUST NOT be logged (§5.5).
 
 ### 5.3 Secrets Manager secret
 Create `mcp/<cluster_identifier>/app` with the standard RDS secret shape the
