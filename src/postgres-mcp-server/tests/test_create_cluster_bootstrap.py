@@ -29,7 +29,9 @@ from awslabs.postgres_mcp_server.connection.db_connection_map import (
     DatabaseType,
     DBConnectionMap,
 )
+from awslabs.postgres_mcp_server.connection.psycopg_pool_connection import PsycopgPoolConnection
 from loguru import logger
+from unittest.mock import AsyncMock, MagicMock
 
 
 class _FakeMaster:
@@ -341,3 +343,229 @@ async def test_bootstrap_success_caches_low_priv_role_not_master(isolated_global
     assert result is low_priv
     assert master not in isolated_globals.list_connections()
     assert server.configured_secret_arns['cl1'] == 'arn:app'
+
+
+# --- Coverage of helpers and edge paths ------------------------------------
+
+
+async def _answer():
+    return 42
+
+
+def test_run_coro_blocking_without_running_loop():
+    """With no running loop (worker thread / sync caller) it uses asyncio.run."""
+    assert server._run_coro_blocking(_answer()) == 42
+
+
+async def test_run_coro_blocking_inside_running_loop():
+    """Inside a running loop asyncio.run would raise; it offloads to a thread instead."""
+    assert server._run_coro_blocking(_answer()) == 42
+
+
+def test_secretsmanager_client_targets_region(monkeypatch):
+    """The Secrets Manager client is built for the requested region."""
+    calls = {}
+
+    class _Session:
+        def client(self, service_name, region_name):
+            calls.update(service_name=service_name, region_name=region_name)
+            return 'client'
+
+    monkeypatch.setattr(server.boto3, 'Session', _Session)
+    assert server._secretsmanager_client('us-west-2') == 'client'
+    assert calls == {'service_name': 'secretsmanager', 'region_name': 'us-west-2'}
+
+
+class _ResourceExists(Exception):
+    pass
+
+
+class _FakeSecretsClient:
+    """Minimal Secrets Manager stand-in; ``exists`` simulates a re-run."""
+
+    def __init__(self, exists=False):
+        self.exists = exists
+        self.calls = []
+        self.exceptions = type('E', (), {'ResourceExistsException': _ResourceExists})
+
+    def create_secret(self, Name, SecretString):
+        self.calls.append(('create', Name, SecretString))
+        if self.exists:
+            raise _ResourceExists()
+        return {'ARN': f'arn:new:{Name}'}
+
+    def put_secret_value(self, SecretId, SecretString):
+        self.calls.append(('put', SecretId, SecretString))
+
+    def describe_secret(self, SecretId):
+        self.calls.append(('describe', SecretId))
+        return {'ARN': f'arn:existing:{SecretId}'}
+
+    def delete_secret(self, SecretId, ForceDeleteWithoutRecovery):
+        self.calls.append(('delete', SecretId, ForceDeleteWithoutRecovery))
+
+
+def test_create_app_secret_new(monkeypatch):
+    """First run creates the secret with the connector's expected shape (FR6)."""
+    import json
+
+    fake = _FakeSecretsClient()
+    monkeypatch.setattr(server, '_secretsmanager_client', lambda region: fake)
+    arn = server._create_or_update_app_secret(
+        'us-west-2', 'mcp/cl1/app', 'mcp_app', 'PW', 'h.example', 5432, 'mydb'
+    )
+    assert arn == 'arn:new:mcp/cl1/app'
+    kind, name, payload = fake.calls[0]
+    assert (kind, name) == ('create', 'mcp/cl1/app')
+    assert json.loads(payload) == {
+        'username': 'mcp_app',
+        'password': 'PW',
+        'engine': 'postgres',
+        'host': 'h.example',
+        'port': 5432,
+        'dbname': 'mydb',
+    }
+
+
+def test_create_app_secret_existing_is_updated(monkeypatch):
+    """A re-run updates the existing secret instead of failing (idempotency)."""
+    fake = _FakeSecretsClient(exists=True)
+    monkeypatch.setattr(server, '_secretsmanager_client', lambda region: fake)
+    arn = server._create_or_update_app_secret(
+        'us-west-2', 'mcp/cl1/app', 'mcp_app', 'PW', 'h', 5432, 'db'
+    )
+    assert arn == 'arn:existing:mcp/cl1/app'
+    assert [c[0] for c in fake.calls] == ['create', 'put', 'describe']
+
+
+def test_best_effort_delete_app_secret_force_deletes(monkeypatch):
+    """Cleanup deletes the secret without a recovery window."""
+    fake = _FakeSecretsClient()
+    monkeypatch.setattr(server, '_secretsmanager_client', lambda region: fake)
+    server._best_effort_delete_app_secret('us-west-2', 'mcp/cl1/app')
+    assert fake.calls == [('delete', 'mcp/cl1/app', True)]
+
+
+def _pg_wire_conn():
+    """A PsycopgPoolConnection-typed mock (so the isinstance branches are taken)."""
+    conn = MagicMock(spec=PsycopgPoolConnection)
+    conn.initialize_pool = AsyncMock()
+    conn.execute_query = AsyncMock(return_value={})
+    conn.close = AsyncMock()
+    return conn
+
+
+async def test_bootstrap_initializes_pg_wire_pools(isolated_globals, monkeypatch):
+    """PG-wire master and low-priv connections get their pools opened before use."""
+    master = _pg_wire_conn()
+    low_priv = _pg_wire_conn()
+    monkeypatch.setattr(server, 'internal_create_connection', lambda **k: (low_priv, '{}'))
+    monkeypatch.setattr(server, '_create_or_update_app_secret', lambda *a, **k: 'arn:app')
+    monkeypatch.setattr(server, 'validate_connection', AsyncMock())
+
+    result = await server.bootstrap_low_privilege_connection(
+        region='us-west-2',
+        database_type=DatabaseType.APG,
+        low_priv_connection_method=ConnectionMethod.PG_WIRE_PROTOCOL,
+        cluster_identifier='cl1',
+        db_endpoint='cl1.endpoint',
+        port=5432,
+        database='mydb',
+        master_connection=master,
+    )
+    assert result is low_priv
+    master.initialize_pool.assert_awaited_once()
+    low_priv.initialize_pool.assert_awaited_once()
+    master.close.assert_awaited_once()
+
+
+async def test_bootstrap_failure_before_role_skips_role_and_secret_cleanup(
+    isolated_globals, monkeypatch
+):
+    """If the first DDL fails, no role/secret exists: skip their teardown, keep config."""
+    server.configured_secret_arns['other'] = 'arn:keep'
+    master = _FakeMaster()
+
+    async def failing_execute(sql, parameters=None):
+        master.executed.append(sql)
+        raise RuntimeError('master connection unusable')
+
+    master.execute_query = failing_execute
+    deleted = []
+    monkeypatch.setattr(
+        server, '_best_effort_delete_app_secret', lambda region, name: deleted.append(name)
+    )
+
+    with pytest.raises(RuntimeError, match='master connection unusable'):
+        await server.bootstrap_low_privilege_connection(
+            region='us-west-2',
+            database_type=DatabaseType.APG,
+            low_priv_connection_method=ConnectionMethod.RDS_API,
+            cluster_identifier='cl1',
+            db_endpoint='cl1.endpoint',
+            port=5432,
+            database='mydb',
+            master_connection=master,
+        )
+
+    # only the one failed CREATE attempt ran: no teardown DDL, no secret delete
+    assert len(master.executed) == 1
+    assert deleted == []
+    assert master.closed is True
+    assert 'cl1' not in server.configured_secret_arns
+    assert server.configured_secret_arns['other'] == 'arn:keep'
+
+
+async def test_bootstrap_cleanup_errors_do_not_mask_the_original(isolated_globals, monkeypatch):
+    """Errors while closing/dropping during cleanup are logged; the root cause propagates."""
+
+    class _BrittleMaster(_FakeMaster):
+        async def execute_query(self, sql, parameters=None):
+            self.executed.append(sql)
+            if 'REVOKE' in sql or 'DROP' in sql:
+                raise RuntimeError('teardown step failed')
+            return {}
+
+        async def close(self):
+            raise RuntimeError('master close failed')
+
+    class _BrittleLowPriv(_FakeLowPriv):
+        async def close(self):
+            raise RuntimeError('low-priv close failed')
+
+    master = _BrittleMaster()
+    low_priv = _BrittleLowPriv()
+    monkeypatch.setattr(server, 'internal_create_connection', lambda **k: (low_priv, '{}'))
+    monkeypatch.setattr(server, '_create_or_update_app_secret', lambda *a, **k: 'arn:app')
+    monkeypatch.setattr(server, '_best_effort_delete_app_secret', lambda region, name: None)
+
+    async def failing_validate(conn, policy):
+        raise server.ConnectionValidationError('over-privileged')
+
+    monkeypatch.setattr(server, 'validate_connection', failing_validate)
+
+    captured = []
+    sink_id = logger.add(lambda m: captured.append(str(m)), level='WARNING')
+    try:
+        with pytest.raises(server.ConnectionValidationError):
+            await server.bootstrap_low_privilege_connection(
+                region='us-west-2',
+                database_type=DatabaseType.APG,
+                low_priv_connection_method=ConnectionMethod.RDS_API,
+                cluster_identifier='cl1',
+                db_endpoint='cl1.endpoint',
+                port=5432,
+                database='mydb',
+                master_connection=master,
+            )
+    finally:
+        logger.remove(sink_id)
+
+    log = ''.join(captured)
+    assert 'error closing low-priv connection during cleanup' in log
+    assert 'best-effort role teardown step failed' in log
+    assert 'error closing master bootstrap connection' in log
+    # every teardown step was still attempted despite earlier ones failing
+    teardown = server._teardown_role_statements('mydb', 'mcp_app')
+    assert all(stmt in master.executed for stmt in teardown)
+    assert low_priv not in isolated_globals.list_connections()
