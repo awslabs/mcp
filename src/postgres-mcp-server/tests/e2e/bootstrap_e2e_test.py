@@ -236,8 +236,8 @@ async def run(args):
         if low_priv is not None:
             try:
                 await low_priv.close()
-            except Exception:
-                pass
+            except Exception as e:
+                print(f'  (low-priv close skipped: {type(e).__name__}: {e})')
 
     print(f'\n{len(_PASSED)} passed, {len(_FAILED)} failed')
     if _FAILED:
