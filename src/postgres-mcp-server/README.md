@@ -447,13 +447,28 @@ The behavior is controlled by the `--privilege_check` argument:
 | `enforce` | Reject the connection if the role is over-privileged (superuser, `rds_superuser` member, or `BYPASSRLS`). If the check cannot be performed, the connection is rejected (fail-closed). |
 | `off` | Skip the privilege check entirely (connectivity is still verified). |
 
-The default is `warn` so that upgrades, and the `create_cluster` bootstrap
-(which necessarily connects as the `rds_superuser` master before any
-least-privilege role exists), do not fail — the over-privileged connection is
-allowed but a warning is logged. **For production, set `--privilege_check
-enforce`** and connect with a dedicated least-privilege role such as the
-read-only role above. Under `enforce`, a violation aborts the server at
-startup and returns a connection failure through `connect_to_database`.
+The default is `warn` so that an over-privileged connection — during an upgrade,
+or at startup / `connect_to_database` before a least-privilege role exists — is
+allowed with a logged warning rather than refused (the guardrail runs on those
+paths). **For production, set `--privilege_check enforce`** and connect with a
+dedicated least-privilege role such as the read-only role above. Under `enforce`,
+a violation aborts the server at startup and returns a connection failure through
+`connect_to_database`.
+
+`create_cluster` on the **serverless** path provisions a dedicated non-superuser
+read/write role (`mcp_app`), stores its credentials in a Secrets Manager secret
+(`mcp/<cluster_identifier>/app`), and caches **that** connection — not the
+master — for later `run_query` calls. Two consequences: the serverless create
+path is not over-privileged even under `enforce`; and master/`rds_superuser`
+statements (e.g. `CREATE EXTENSION`, `CREATE ROLE`, `ALTER SYSTEM`) will not work
+through `run_query` after a serverless `create_cluster`, even under `warn` — use
+`connect_to_database` with the master for administrative work. The `mcp_app`
+secret is not auto-deleted when the cluster is deleted out of band; remove it
+yourself. The **express** path is unchanged: it caches the master connection and
+does **not** run the guardrail at create time, so under `enforce` an express
+`create_cluster` is not refused and its cached connection stays over-privileged
+(the known express residual — connect with a least-privilege role via
+`connect_to_database` for least privilege there).
 
 The check reads only the connected role's own entry in the `pg_roles` catalog
 and tolerates clusters where `rds_superuser` does not exist (e.g. self-hosted

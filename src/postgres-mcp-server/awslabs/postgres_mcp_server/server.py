@@ -16,7 +16,14 @@
 
 import argparse
 import asyncio
+import base64
+import boto3
+import hashlib
+import hmac
 import json
+import re
+import secrets
+import string
 import sys
 import threading
 from awslabs.postgres_mcp_server.connection.abstract_db_connection import AbstractDBConnection
@@ -823,6 +830,14 @@ def create_cluster(
             permits IAM auth in addition to passwords; still requires GRANT rds_iam and
             an rds-db:connect IAM policy to be usable.
 
+    Note (serverless path): the connection cached for subsequent run_query calls is a
+    dedicated **non-superuser** role (mcp_app), not the cluster master. So statements
+    that need master/rds_superuser privileges (e.g. CREATE EXTENSION, CREATE ROLE,
+    ALTER SYSTEM) will NOT work through run_query right after create_cluster, even
+    under the default --privilege_check=warn. Use connect_to_database with the master
+    (or a suitably privileged role) for administrative work. The express path is
+    unchanged and still connects as the master.
+
     Returns:
         result
     """
@@ -864,13 +879,24 @@ def create_cluster(
             cluster_region=region,
         )
 
+        # Least-privilege bootstrap is NOT applied on the express path. Express
+        # clusters are IAM/PAM-only (no native password auth), so the Secrets
+        # Manager credential model the bootstrap uses cannot authenticate a
+        # provisioned role there ("PAM authentication failed"); the only role an
+        # express cluster has is its IAM master (`postgres`, an rds_superuser
+        # member). Express therefore keeps its existing behavior: cache the
+        # master IAM connection. Consequence: under --privilege_check=enforce the
+        # express create path still connects as the over-privileged master (the
+        # create_cluster gap is closed for the serverless path only). Operators
+        # who need least privilege on express should connect with a dedicated
+        # role via connect_to_database.
         internal_create_connection(
             region=region,
             database_type=database_type,
             connection_method=connection_method,
             cluster_identifier=cluster_identifier,
             db_endpoint=properties['Endpoint'],
-            port=properties.get('Port', 5432),
+            port=properties.get('Port', DEFAULT_POSTGRES_PORT),
             database=database,
         )
 
@@ -946,6 +972,333 @@ def get_job_status(job_id: str) -> dict:
         async_job_status_lock.release()
 
 
+# --- create_cluster least-privilege bootstrap ------------------------------
+# A freshly created cluster has only the rds_superuser master role, so caching
+# the master connection for run_query is an over-privileged bootstrap gap (it is
+# never seen by the privilege guardrail). Instead, create_cluster provisions a
+# dedicated non-superuser read/write role, authenticates it via a Secrets
+# Manager secret, validates it, and caches ONLY that connection; the master is
+# used transiently to provision the role and is never stored in
+# db_connection_map.
+LOW_PRIV_ROLE_NAME = 'mcp_app'
+# Role names allowed in the bootstrap DDL (see _bootstrap_role_statements).
+_SAFE_ROLE_NAME = re.compile(r'[a-z_][a-z0-9_]{0,62}')
+
+
+def _run_coro_blocking(coro):
+    """Run a coroutine to completion from sync code, even if a loop is running.
+
+    ``create_cluster`` is a synchronous MCP tool and ``create_cluster_worker`` runs
+    in a plain thread; both need to drive the async bootstrap. When no event loop
+    is running in this thread, use ``asyncio.run``. When one is (e.g. the tool was
+    invoked directly on the server's event-loop thread, or from an async test),
+    ``asyncio.run`` would raise, so run the coroutine on a dedicated worker thread
+    and block for its result.
+    """
+    import concurrent.futures
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(asyncio.run, coro).result()
+
+
+def _app_secret_name(cluster_identifier: str) -> str:
+    """Fixed Secrets Manager name for a cluster's low-privilege role secret."""
+    return f'mcp/{cluster_identifier}/app'
+
+
+def _generate_role_password(length: int = 32) -> str:
+    """Generate a strong role password from a SQL/JSON-safe charset.
+
+    Letters and digits only: high entropy, and no single quote, double quote, or
+    backslash, so the value is safe both in a single-quoted SQL literal and in
+    JSON. It lives only in memory and in Secrets Manager and is never logged.
+    """
+    alphabet = string.ascii_letters + string.digits
+    return ''.join(secrets.choice(alphabet) for _ in range(length))
+
+
+def _quote_ident(identifier: str) -> str:
+    """Double-quote a SQL identifier, escaping embedded double quotes."""
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _scram_sha256_verifier(
+    password: str, iterations: int = 4096, salt: bytes | None = None
+) -> str:
+    """Build a PostgreSQL SCRAM-SHA-256 password verifier for ``password``.
+
+    Lets ``CREATE ROLE ... PASSWORD`` carry the (non-reversible) verifier instead
+    of the plaintext, so the plaintext never appears in the DDL -- which on the
+    Data API path is an ``rds-data:ExecuteStatement`` request parameter that could
+    be captured by request logging. Postgres stores a pre-hashed verifier verbatim
+    and the client still authenticates with the plaintext from the Secrets Manager
+    secret, so role behavior is unchanged (Postgres already stores passwords as
+    SCRAM verifiers; this just pre-computes the same thing client-side).
+
+    Format (RFC 5802 / PostgreSQL):
+    ``SCRAM-SHA-256$<iterations>:<b64 salt>$<b64 StoredKey>:<b64 ServerKey>``.
+
+    The generated password is ASCII letters+digits, for which SASLprep is the
+    identity, so no normalization is applied. ``salt`` is injectable for tests.
+    """
+    if not password.isascii():
+        # SASLprep (RFC 4013) would normalize a non-ASCII password before hashing;
+        # we skip it because the generated password is ASCII alnum. Fail loud rather
+        # than silently emit a verifier that Postgres' SASLprep'd hash won't match.
+        raise ValueError('SCRAM verifier helper expects an ASCII password')
+    if salt is None:
+        salt = secrets.token_bytes(16)
+    salted = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, iterations, dklen=32)
+    client_key = hmac.new(salted, b'Client Key', hashlib.sha256).digest()
+    stored_key = hashlib.sha256(client_key).digest()
+    server_key = hmac.new(salted, b'Server Key', hashlib.sha256).digest()
+    salt_b64 = base64.b64encode(salt).decode('ascii')
+    stored_b64 = base64.b64encode(stored_key).decode('ascii')
+    server_b64 = base64.b64encode(server_key).decode('ascii')
+    return f'SCRAM-SHA-256${iterations}:{salt_b64}${stored_b64}:{server_b64}'
+
+
+def _bootstrap_role_statements(database: str, role: str, password: str) -> List[str]:
+    """DDL provisioning the low-privilege read/write role.
+
+    Idempotent (PostgreSQL has no CREATE ROLE IF NOT EXISTS): create the role, or,
+    when it already exists (SQLSTATE ``duplicate_object``), rotate its password.
+    Using the exception rather than a ``pg_roles`` lookup means the role name only
+    ever appears as a quoted identifier, never inside a string literal. Grants are
+    DB-scoped read/write with NO server-level privilege. Role passwords cannot be
+    bound parameters, so the SCRAM verifier is interpolated as a single-quoted
+    literal; it is base64 plus a fixed prefix and cannot contain a quote. Role and
+    database names go through ``_quote_ident``.
+    """
+    # The role name is placed inside a DO $$ ... $$ body, where quoting it as an
+    # identifier does not protect against a "$$" in the name ending the body
+    # early. Accept only a plain lowercase identifier.
+    if not _SAFE_ROLE_NAME.fullmatch(role):
+        raise ValueError(f'unsafe role name for bootstrap DDL: {role!r}')
+    qrole = _quote_ident(role)
+    qdb = _quote_ident(database)
+    # Carry a pre-computed SCRAM-SHA-256 verifier, not the plaintext, so the
+    # password never appears in the DDL. The base64 verifier contains no single
+    # quote or backslash, so it is safe in a single-quoted literal (and its single
+    # '$' characters do not terminate the surrounding DO $$ ... $$ block).
+    pw = f"'{_scram_sha256_verifier(password)}'"
+    return [
+        f'DO $$ BEGIN '
+        f'CREATE ROLE {qrole} LOGIN PASSWORD {pw}; '
+        f'EXCEPTION WHEN duplicate_object THEN '
+        f'ALTER ROLE {qrole} LOGIN PASSWORD {pw}; '
+        f'END $$;',
+        f'GRANT CONNECT ON DATABASE {qdb} TO {qrole};',
+        f'GRANT USAGE, CREATE ON SCHEMA public TO {qrole};',
+        f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {qrole};',
+        f'GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO {qrole};',
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public '
+        f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {qrole};',
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO {qrole};',
+    ]
+
+
+def _teardown_role_statements(database: str, role: str) -> List[str]:
+    """Best-effort statements to remove the low-priv role and its grants.
+
+    Reverses ``_bootstrap_role_statements`` so DROP ROLE is not blocked by
+    dependent privileges (default ACL entries, schema/database grants) -- a bare
+    DROP ROLE raises ``2BP01`` once any grant exists. Each statement is run
+    independently and best-effort; DROP ROLE comes last.
+    """
+    qrole = _quote_ident(role)
+    qdb = _quote_ident(database)
+    return [
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE USAGE ON SEQUENCES FROM {qrole};',
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public '
+        f'REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLES FROM {qrole};',
+        f'REVOKE USAGE ON ALL SEQUENCES IN SCHEMA public FROM {qrole};',
+        f'REVOKE SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public FROM {qrole};',
+        f'REVOKE USAGE, CREATE ON SCHEMA public FROM {qrole};',
+        f'REVOKE CONNECT ON DATABASE {qdb} FROM {qrole};',
+        f'DROP OWNED BY {qrole};',
+        f'DROP ROLE IF EXISTS {qrole};',
+    ]
+
+
+def _secretsmanager_client(region: str):
+    """Build a Secrets Manager client (mirrors get_credentials_from_secret)."""
+    return boto3.Session().client(service_name='secretsmanager', region_name=region)
+
+
+def _create_or_update_app_secret(
+    region: str,
+    secret_name: str,
+    username: str,
+    password: str,
+    host: str,
+    port: int,
+    database: str,
+) -> str:
+    """Create, or update if it already exists, the low-priv role's secret.
+
+    Returns the secret ARN. The shape matches what ``get_credentials_from_secret``
+    reads. The password is written only to Secrets Manager and is never logged.
+    """
+    client = _secretsmanager_client(region)
+    payload = json.dumps(
+        {
+            'username': username,
+            'password': password,
+            'engine': 'postgres',
+            'host': host,
+            'port': port,
+            'dbname': database,
+        }
+    )
+    try:
+        return client.create_secret(Name=secret_name, SecretString=payload)['ARN']
+    except client.exceptions.ResourceExistsException:
+        client.put_secret_value(SecretId=secret_name, SecretString=payload)
+        return client.describe_secret(SecretId=secret_name)['ARN']
+
+
+def _best_effort_delete_app_secret(region: str, secret_name: str) -> None:
+    """Best-effort secret deletion for the bootstrap-failure cleanup path."""
+    try:
+        _secretsmanager_client(region).delete_secret(
+            SecretId=secret_name, ForceDeleteWithoutRecovery=True
+        )
+    except Exception as e:  # pragma: no cover - cleanup is best-effort
+        logger.warning(f'best-effort delete of secret {secret_name} failed: {type(e).__name__}')
+
+
+async def bootstrap_low_privilege_connection(
+    region: str,
+    database_type: DatabaseType,
+    low_priv_connection_method: ConnectionMethod,
+    cluster_identifier: str,
+    db_endpoint: str,
+    port: int,
+    database: str,
+    master_connection: AbstractDBConnection,
+) -> AbstractDBConnection:
+    """Provision ``mcp_app`` and cache only its validated connection.
+
+    ``master_connection`` is a transient, write-capable connection that is NOT in
+    ``db_connection_map``; it is used solely to run the provisioning DDL and is
+    always closed before this returns. On success the low-privilege
+    connection is cached and returned. On any failure nothing is cached, a
+    best-effort cleanup of the role and secret runs, and the error is re-raised.
+
+
+    Args:
+        region: AWS region.
+        database_type: APG / RPG.
+        low_priv_connection_method: transport for the cached low-priv connection
+            (RDS_API on the serverless path; PG_WIRE_PROTOCOL on the express path).
+        cluster_identifier: the created cluster.
+        db_endpoint: AWS-resolved endpoint of the cluster.
+        port: cluster port.
+        database: default database.
+        master_connection: transient write-capable master connection (not cached).
+
+    Returns:
+        The cached, validated low-privilege connection.
+
+    Raises:
+        Exception: any bootstrap failure, after fail-closed cleanup.
+    """
+    global configured_secret_arns
+    role = LOW_PRIV_ROLE_NAME
+    secret_name = _app_secret_name(cluster_identifier)
+    password = _generate_role_password()
+    low_priv_conn: Optional[AbstractDBConnection] = None
+    secret_created = False
+    role_created = False
+    # Preserve any operator-configured --secret_arn entry for this target so a
+    # bootstrap failure restores it rather than dropping it (we only take the
+    # entry over on success, where the low-priv secret is the intended one).
+    prior_secret_arn = configured_secret_arns.get(cluster_identifier)
+    try:
+        # A PG-wire master (express path) needs its pool before execute_query;
+        # a Data API master (serverless) does not.
+        if isinstance(master_connection, PsycopgPoolConnection):
+            await master_connection.initialize_pool()
+
+        # 1. Provision the role as master (write-capable). These statements carry
+        #    the generated password; they are executed, never logged.
+        for stmt in _bootstrap_role_statements(database, role, password):
+            await master_connection.execute_query(stmt)
+            # The first statement creates the role; once any statement has run,
+            # a role may exist and the teardown path must try to remove it.
+            role_created = True
+        logger.info(f"Provisioned low-privilege role '{role}' on cluster '{cluster_identifier}'")
+
+        # 2. Store the role credentials in Secrets Manager.
+        secret_arn = _create_or_update_app_secret(
+            region, secret_name, role, password, db_endpoint, port, database
+        )
+        secret_created = True
+
+        # 3. Make the low-priv connection resolve to the app secret (precedence
+        #    over the cluster master secret), then build and cache it.
+        configured_secret_arns[cluster_identifier] = secret_arn
+        new_conn: AbstractDBConnection
+        new_conn, _ = internal_create_connection(
+            region=region,
+            database_type=database_type,
+            connection_method=low_priv_connection_method,
+            cluster_identifier=cluster_identifier,
+            db_endpoint=db_endpoint,
+            port=port,
+            database=database,
+        )
+        # Record it for the cleanup path before anything else can fail.
+        low_priv_conn = new_conn
+
+        # 4. Initialize the pool (PG-wire) and validate the low-priv connection:
+        #    it must not be over-privileged, so run_query only ever reuses a
+        #    validated connection.
+        if isinstance(new_conn, PsycopgPoolConnection):
+            await new_conn.initialize_pool()
+        await validate_connection(new_conn, privilege_check_policy)
+
+        return new_conn
+    except Exception:
+        # Fail closed: never cache the master; drop a partial low-priv
+        # connection; best-effort cleanup of the role and secret.
+        if low_priv_conn is not None:
+            db_connection_map.remove_connection(low_priv_conn)
+            try:
+                await low_priv_conn.close()
+            except Exception as close_err:
+                logger.warning(f'error closing low-priv connection during cleanup: {close_err}')
+        if prior_secret_arn is None:
+            configured_secret_arns.pop(cluster_identifier, None)
+        else:
+            configured_secret_arns[cluster_identifier] = prior_secret_arn
+        # Only attempt role teardown if a role may actually exist. If the master
+        # connection never became usable (e.g. the pool failed to open), running
+        # the teardown statements would just burn one connect timeout each.
+        if role_created:
+            for stmt in _teardown_role_statements(database, role):
+                try:
+                    await master_connection.execute_query(stmt)
+                except Exception as drop_err:
+                    logger.warning(
+                        f'best-effort role teardown step failed: {type(drop_err).__name__}'
+                    )
+        if secret_created:
+            _best_effort_delete_app_secret(region, secret_name)
+        raise
+    finally:
+        # The master is bootstrap-only and must never be cached or reused.
+        try:
+            await master_connection.close()
+        except Exception as m_close_err:
+            logger.warning(f'error closing master bootstrap connection: {m_close_err}')
+
+
 def create_cluster_worker(
     job_id: str,
     region: str,
@@ -988,19 +1341,32 @@ def create_cluster_worker(
             cluster_region=region,
         )
 
-        # Connect to the freshly-created cluster. internal_create_connection
-        # falls back to the cluster's MasterUserSecret.SecretArn (sourced
-        # from describe_db_clusters) when no per-target or default
-        # --secret_arn override is configured, so this works regardless of
-        # whether the operator started the MCP server with --secret_arn.
-        internal_create_connection(
-            region=region,
-            database_type=database_type,
-            connection_method=connection_method,
-            cluster_identifier=cluster_identifier,
-            db_endpoint=cluster_result['Endpoint'],
-            port=5432,
+        # Least-privilege bootstrap: a transient, write-capable master Data API
+        # connection (NOT cached) provisions the mcp_app role; only that
+        # validated low-privilege connection is cached for run_query. The master
+        # connection is never stored in db_connection_map. The master secret is
+        # the cluster's MasterUserSecret.SecretArn (ManageMasterUserPassword=True).
+        cluster_props = internal_get_cluster_properties(
+            cluster_identifier=cluster_identifier, region=region
+        )
+        master_connection = RDSDataAPIConnection(
+            cluster_arn=cluster_props.get('DBClusterArn', ''),
+            secret_arn=cluster_props.get('MasterUserSecret', {}).get('SecretArn', ''),
             database=database,
+            region=region,
+            readonly=False,
+        )
+        _run_coro_blocking(
+            bootstrap_low_privilege_connection(
+                region=region,
+                database_type=database_type,
+                low_priv_connection_method=connection_method,
+                cluster_identifier=cluster_identifier,
+                db_endpoint=cluster_result['Endpoint'],
+                port=5432,
+                database=database,
+                master_connection=master_connection,
+            )
         )
 
         try:

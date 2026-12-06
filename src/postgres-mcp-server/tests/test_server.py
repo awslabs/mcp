@@ -1597,7 +1597,9 @@ async def test_create_cluster_express():
                     assert result_dict['cluster_identifier'] == 'test-express-cluster'
                     assert 'db_endpoint' in result_dict
 
-                    # Verify the mocks were called
+                    # Express keeps its existing behavior: it caches the master
+                    # IAM connection directly (no least-privilege bootstrap, which
+                    # is serverless-only because express is IAM/PAM-only).
                     mock_create.assert_called_once()
                     mock_get_props.assert_called_once()
                     mock_setup_iam.assert_called_once()
@@ -1743,8 +1745,7 @@ async def test_create_cluster_minimal_parameters():
                         'DbClusterResourceId': 'cluster-MINIMAL123',
                         'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:minimal-cluster',
                     }
-                    mock_conn = Mock_DBConnection(readonly=False)
-                    mock_connect.return_value = (mock_conn, 'Connected successfully')
+                    mock_connect.return_value = (Mock_DBConnection(readonly=False), 'ok')
 
                     result = create_cluster(
                         region='us-east-1',

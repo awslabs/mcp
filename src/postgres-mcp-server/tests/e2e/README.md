@@ -12,6 +12,7 @@ There are two scripts in this directory:
 | `e2e_integration_test.py` | Full lifecycle: creates clusters, runs the MCP tools (`connect_to_database`, `run_query`, `get_table_schema`, …), validates security/enforcement behavior, then deletes everything it created. |
 | `e2e_test_sql_injection.py` | Focused check that `get_table_schema` is parameterized and resists a SQL-injection-shaped table name. Connects to an **already-existing** cluster you specify. |
 | `ro_policy_differential.py` | Compares the read-only SQL policy guard against PostgreSQL's own `SET TRANSACTION READ ONLY` verdict for ~160 statements, and fails on any divergence that isn't justified in the script. Needs **only a plain PostgreSQL 13+ server** — no AWS, no Aurora. |
+| `bootstrap_e2e_test.py` | Runs the real `create_cluster` least-privilege bootstrap against an **already-existing** Aurora cluster you specify: provisions the `mcp_app` role, asserts FR1–FR8 (role exists, cached connection is `mcp_app` not the master, read/write with no server-level privilege, master rejected under `enforce`, secret created), then drops the role and deletes the secret. `pgwire` needs DB network reachability; `RDS_API` needs the cluster's Data API enabled. |
 
 ### Known RDS Data API limitation: array slices with named parameters
 
