@@ -232,7 +232,7 @@ async def run(args):
             secret_ok = True
         except Exception:
             secret_ok = False
-        _check('FR6 Secrets Manager secret mcp/<cluster>/app exists', secret_ok, secret_name)
+        _check('FR6 Secrets Manager secret mcp/<cluster>/app exists', secret_ok)
 
     finally:
         # Teardown: drop the role and delete the secret this test created.
