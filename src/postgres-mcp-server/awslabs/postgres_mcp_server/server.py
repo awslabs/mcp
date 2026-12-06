@@ -889,8 +889,7 @@ def create_cluster(
         # express create path still connects as the over-privileged master (the
         # create_cluster gap is closed for the serverless path only). Operators
         # who need least privilege on express should connect with a dedicated
-        # role via connect_to_database. See
-        # docs/design/create-cluster-least-privilege-bootstrap.md (FR11).
+        # role via connect_to_database.
         internal_create_connection(
             region=region,
             database_type=database_type,
@@ -980,7 +979,7 @@ def get_job_status(job_id: str) -> dict:
 # dedicated non-superuser read/write role, authenticates it via a Secrets
 # Manager secret, validates it, and caches ONLY that connection; the master is
 # used transiently to provision the role and is never stored in
-# db_connection_map. See docs/design/create-cluster-least-privilege-bootstrap.md.
+# db_connection_map.
 LOW_PRIV_ROLE_NAME = 'mcp_app'
 # Role names allowed in the bootstrap DDL (see _bootstrap_role_statements).
 _SAFE_ROLE_NAME = re.compile(r'[a-z_][a-z0-9_]{0,62}')
@@ -1064,7 +1063,7 @@ def _scram_sha256_verifier(
 
 
 def _bootstrap_role_statements(database: str, role: str, password: str) -> List[str]:
-    """DDL provisioning the low-privilege read/write role (FR4).
+    """DDL provisioning the low-privilege read/write role.
 
     Idempotent (PostgreSQL has no CREATE ROLE IF NOT EXISTS): create the role, or,
     when it already exists (SQLSTATE ``duplicate_object``), rotate its password.
@@ -1104,7 +1103,7 @@ def _bootstrap_role_statements(database: str, role: str, password: str) -> List[
 
 
 def _teardown_role_statements(database: str, role: str) -> List[str]:
-    """Best-effort statements to remove the low-priv role and its grants (FR9).
+    """Best-effort statements to remove the low-priv role and its grants.
 
     Reverses ``_bootstrap_role_statements`` so DROP ROLE is not blocked by
     dependent privileges (default ACL entries, schema/database grants) -- a bare
@@ -1140,7 +1139,7 @@ def _create_or_update_app_secret(
     port: int,
     database: str,
 ) -> str:
-    """Create, or update if it already exists, the low-priv role's secret (FR6).
+    """Create, or update if it already exists, the low-priv role's secret.
 
     Returns the secret ARN. The shape matches what ``get_credentials_from_secret``
     reads. The password is written only to Secrets Manager and is never logged.
@@ -1164,7 +1163,7 @@ def _create_or_update_app_secret(
 
 
 def _best_effort_delete_app_secret(region: str, secret_name: str) -> None:
-    """Best-effort secret deletion for the bootstrap-failure cleanup path (FR9)."""
+    """Best-effort secret deletion for the bootstrap-failure cleanup path."""
     try:
         _secretsmanager_client(region).delete_secret(
             SecretId=secret_name, ForceDeleteWithoutRecovery=True
@@ -1187,10 +1186,10 @@ async def bootstrap_low_privilege_connection(
 
     ``master_connection`` is a transient, write-capable connection that is NOT in
     ``db_connection_map``; it is used solely to run the provisioning DDL and is
-    always closed before this returns (FR2). On success the low-privilege
-    connection is cached and returned (FR3). On any failure nothing is cached, a
-    best-effort cleanup of the role and secret runs, and the error is re-raised
-    (FR9).
+    always closed before this returns. On success the low-privilege
+    connection is cached and returned. On any failure nothing is cached, a
+    best-effort cleanup of the role and secret runs, and the error is re-raised.
+
 
     Args:
         region: AWS region.
@@ -1257,16 +1256,16 @@ async def bootstrap_low_privilege_connection(
         # Record it for the cleanup path before anything else can fail.
         low_priv_conn = new_conn
 
-        # 4. Initialize the pool (PG-wire) and validate the low-priv connection
-        #    (FR8): it must not be over-privileged, so run_query only ever reuses
-        #    a validated connection.
+        # 4. Initialize the pool (PG-wire) and validate the low-priv connection:
+        #    it must not be over-privileged, so run_query only ever reuses a
+        #    validated connection.
         if isinstance(new_conn, PsycopgPoolConnection):
             await new_conn.initialize_pool()
         await validate_connection(new_conn, privilege_check_policy)
 
         return new_conn
     except Exception:
-        # Fail closed (FR9): never cache the master; drop a partial low-priv
+        # Fail closed: never cache the master; drop a partial low-priv
         # connection; best-effort cleanup of the role and secret.
         if low_priv_conn is not None:
             db_connection_map.remove_connection(low_priv_conn)
@@ -1293,7 +1292,7 @@ async def bootstrap_low_privilege_connection(
             _best_effort_delete_app_secret(region, secret_name)
         raise
     finally:
-        # The master is bootstrap-only and must never be cached or reused (FR2).
+        # The master is bootstrap-only and must never be cached or reused.
         try:
             await master_connection.close()
         except Exception as m_close_err:

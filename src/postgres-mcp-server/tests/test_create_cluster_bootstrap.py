@@ -14,11 +14,11 @@
 
 """Unit tests for the create_cluster least-privilege bootstrap.
 
-Covers docs/design/create-cluster-least-privilege-bootstrap.md: the mcp_app role
+Covers the serverless create_cluster bootstrap: the mcp_app role
 is provisioned (FR1/FR4), only its validated connection is cached and the master
 is never cached (FR2/FR3/FR8), credentials go through Secrets Manager (FR6), the
 password never reaches the logs (FR7), and a bootstrap failure caches nothing and
-cleans up (FR9). The live end-to-end coverage (T10) runs in tests/e2e; these tests
+cleans up (FR9). The live end-to-end coverage runs in tests/e2e; these tests
 mock AWS and the DB to exercise the orchestration logic.
 """
 

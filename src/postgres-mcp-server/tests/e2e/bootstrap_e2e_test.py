@@ -23,7 +23,7 @@ secret handling against a live database, then tears down the role and secret it
 created.
 
 Not run in CI (it reads/writes real AWS resources). It asserts the functional
-requirements of docs/design/create-cluster-least-privilege-bootstrap.md:
+requirements of the serverless create_cluster bootstrap:
 
   FR1  mcp_app exists after bootstrap.
   FR2/FR3  the cached connection is mcp_app (SELECT current_user), not the master;
