@@ -15,7 +15,7 @@
 """Redshift MCP Server Pydantic models."""
 
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 from typing import Any, Dict, NamedTuple, Optional, TypeVar
 
 
@@ -127,6 +127,22 @@ class RedshiftCluster(BaseModel):
         return ClusterKey(self.identifier, self.type)
 
 
+class RedshiftCatalog(RedshiftDataModel):
+    """Information about a catalog a Redshift target reaches."""
+
+    catalog_name: str = Field(..., description='The name of the catalog')
+    catalog_type: Optional[str] = Field(
+        None,
+        description=(
+            "The type of the catalog as the service reports it, which can echo the catalog's "
+            'Glue connection name rather than its connection type'
+        ),
+    )
+    catalog_id: Optional[str] = Field(
+        None, description='The catalog id, of the form <account id>:<catalog name>'
+    )
+
+
 class RedshiftDatabase(RedshiftDataModel):
     """Information about a database in a Redshift cluster."""
 
@@ -144,6 +160,20 @@ class RedshiftDatabase(RedshiftDataModel):
     database_isolation_level: Optional[str] = Field(
         None,
         description='The isolation level of the database (Snapshot Isolation or Serializable)',
+    )
+    # Both defaults are keyword `default=`, not a positional None as the six fields above use:
+    # pyright reads a default only from the keyword form, so the positional one would make these
+    # two required at type-check time and break every existing RedshiftDatabase(...) call site.
+    database_id: Optional[str] = Field(
+        default=None,
+        # Filled from the `id` column, or from `database_id`, so the constructor takes the field
+        # name. A validation alias only: tool results are serialized by alias, so `alias='id'`
+        # reached the caller as `id`.
+        validation_alias=AliasChoices('database_id', 'id'),
+        description='The database id (catalog-scoped listing only)',
+    )
+    catalog_name: Optional[str] = Field(
+        default=None, description='The parent catalog name (catalog-scoped listing only)'
     )
 
 
@@ -178,7 +208,11 @@ class RedshiftTable(RedshiftDataModel):
     )
     table_type: Optional[str] = Field(
         None,
-        description='The type of the table (views, base tables, external tables, shared tables)',
+        description='The type of the table (TABLE, VIEW, or EXTERNAL TABLE)',
+    )
+    table_subtype: Optional[str] = Field(
+        None,
+        description='The table subtype (DATA CATALOG TABLE or REGULAR TABLE)',
     )
     remarks: Optional[str] = Field(None, description='Remarks about the table')
 
