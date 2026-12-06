@@ -125,6 +125,32 @@ class TestSNSTools:
             Tags=[{'Key': MCP_SERVER_VERSION_TAG, 'Value': MCP_SERVER_VERSION}],
         )
 
+    def test_create_topic_fifo_keeps_caller_throughput_scope(self):
+        """A caller-supplied FifoThroughputScope is not overwritten."""
+        mock_mcp = MagicMock()
+        captured = {}
+
+        def capture_func(func):
+            captured['func'] = func
+            return func
+
+        mock_mcp.tool.return_value = capture_func
+        mock_sns_client = MagicMock()
+        create_topic_override(mock_mcp, MagicMock(return_value=mock_sns_client), '')
+
+        captured['func'](
+            name='test-topic.fifo',
+            attributes={'FifoThroughputScope': 'Topic'},
+            tags=[],
+            region='us-east-1',
+        )
+
+        mock_sns_client.create_topic.assert_called_with(
+            Name='test-topic.fifo',
+            Attributes={'FifoThroughputScope': 'Topic', 'FifoTopic': 'true'},
+            Tags=[{'Key': MCP_SERVER_VERSION_TAG, 'Value': MCP_SERVER_VERSION}],
+        )
+
     def test_is_mutative_action_allowed_exception(self):
         """Test is_mutative_action_allowed function with exception."""
         # Mock FastMCP
