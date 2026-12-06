@@ -16,7 +16,7 @@
 
 import datetime
 import json
-import time
+from asyncio import sleep, to_thread
 from awslabs.eks_mcp_server.aws_helper import AwsHelper
 from awslabs.eks_mcp_server.logging_helper import LogLevel, log_with_request_id
 from awslabs.eks_mcp_server.models import CloudWatchLogsData, CloudWatchMetricsData
@@ -243,7 +243,7 @@ class CloudWatchHandler:
             query_id = start_query_response['queryId']
 
             # Poll for results
-            query_response = self._poll_query_results(
+            query_response = await self._poll_query_results(
                 ctx, logs, query_id, resource_type, resource_name
             )
 
@@ -517,7 +517,7 @@ class CloudWatchHandler:
                 content=[TextContent(type='text', text=error_message)],
             )
 
-    def _poll_query_results(
+    async def _poll_query_results(
         self,
         ctx,
         logs_client,
@@ -542,9 +542,9 @@ class CloudWatchHandler:
             Query response when complete
 
         Raises:
-            TimeoutError: If the query does not complete within the maximum number of attempts
+            TimeoutError: If CloudWatch reports a timeout or the polling attempts are exhausted
+            RuntimeError: If the query fails, is cancelled, or returns an unexpected status
         """
-        attempts = 0
         delay = initial_delay
 
         log_with_request_id(
@@ -555,47 +555,50 @@ class CloudWatchHandler:
 
         resource_name_str = f' {resource_name}' if resource_name is not None else ''
 
-        while attempts < max_attempts:
-            query_response = logs_client.get_query_results(queryId=query_id)
+        for attempt in range(1, max_attempts + 1):
+            query_response = await to_thread(logs_client.get_query_results, queryId=query_id)
             status = query_response.get('status')
 
             if status == 'Complete':
                 log_with_request_id(
                     ctx,
                     LogLevel.INFO,
-                    f'CloudWatch Logs query completed successfully after {attempts + 1} attempts',
+                    f'CloudWatch Logs query completed successfully after {attempt} attempts',
                 )
                 return query_response
-            elif status == 'Failed':
-                error_message = (
+            if status == 'Failed':
+                raise RuntimeError(
                     f'CloudWatch Logs query failed for {resource_type}{resource_name_str}'
                 )
-                log_with_request_id(ctx, LogLevel.ERROR, error_message)
-                raise Exception(error_message)
-            elif status == 'Cancelled':
-                error_message = (
+            if status == 'Cancelled':
+                raise RuntimeError(
                     f'CloudWatch Logs query was cancelled for {resource_type}{resource_name_str}'
                 )
-                log_with_request_id(ctx, LogLevel.ERROR, error_message)
-                raise Exception(error_message)
+            if status == 'Timeout':
+                raise TimeoutError(
+                    f'CloudWatch Logs query timed out in CloudWatch for {resource_type}{resource_name_str}'
+                )
+            if status not in ('Scheduled', 'Running'):
+                raise RuntimeError(
+                    f'CloudWatch Logs query returned an unexpected status: {status}'
+                )
+            if attempt == max_attempts:
+                break
 
-            # Log progress periodically
-            if attempts % 5 == 0:
+            if (attempt - 1) % 5 == 0:
                 log_with_request_id(
                     ctx,
                     LogLevel.INFO,
-                    f'Waiting for CloudWatch Logs query to complete (attempt {attempts + 1}/{max_attempts})',
+                    f'Waiting for CloudWatch Logs query to complete (attempt {attempt}/{max_attempts})',
                 )
 
             # Sleep with exponential backoff (capped at 5 seconds)
-            time.sleep(min(delay, 5))
-            delay = min(delay * 1.5, 5)  # Exponential backoff with a cap
-            attempts += 1
+            await sleep(min(delay, 5))
+            delay = min(delay * 1.5, 5)
 
-        # If we've exhausted all attempts, raise a timeout error
-        error_message = f'CloudWatch Logs query timed out after {max_attempts} attempts for {resource_type}{resource_name_str}'
-        log_with_request_id(ctx, LogLevel.ERROR, error_message)
-        raise TimeoutError(error_message)
+        raise TimeoutError(
+            f'CloudWatch Logs query timed out after {max_attempts} attempts for {resource_type}{resource_name_str}'
+        )
 
     def _build_log_entry(self, result):
         """Build a log entry from CloudWatch Logs query result.
