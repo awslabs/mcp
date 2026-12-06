@@ -2,7 +2,7 @@
 
 Model Context Protocol (MCP) server for Amazon Redshift.
 
-This MCP server provides tools to discover, explore, and query Amazon Redshift clusters and serverless workgroups. It enables AI assistants to interact with Redshift resources safely and efficiently through a comprehensive set of discovery and query execution tools.
+This MCP server provides tools to discover, explore, and query Amazon Redshift provisioned clusters, serverless workgroups, and Amazon Redshift Serverless with Express Configuration (Express). It enables AI assistants to interact with Redshift resources safely and efficiently through a comprehensive set of discovery and query execution tools.
 
 > [!WARNING]
 > **Read-write mode (`ACCESS_MODE=read-write`) lets an AI model modify and delete your data. The server is read-only by default. Leave it that way unless you accept that risk.**
@@ -18,7 +18,8 @@ This MCP server provides tools to discover, explore, and query Amazon Redshift c
 ## Features
 
 - **Cluster Discovery**: Automatically discover both provisioned Redshift clusters and serverless workgroups
-- **Metadata Exploration**: Browse databases, schemas, tables, and columns
+- **Express Support**: Query lake and datashared warehouse data. `list_clusters` omits Express because no AWS API enumerates it; address it with `cluster_identifier` `Express` and `cluster_type` `express`
+- **Metadata Exploration**: Browse catalogs, databases, schemas, tables, and columns
 - **Safe Query Execution**: Run SQL queries in a read-only mode by default (single statement; writes rejected), with read-write available as an explicit opt-in
 - **Multi-Cluster Support**: Work with multiple clusters and workgroups simultaneously
 - **Concurrent Queries**: Run multiple queries at the same time, including against the same cluster and database
@@ -126,9 +127,9 @@ or docker after a successful `docker build -t awslabs/redshift-mcp-server:latest
 - `LOG_FILE`: Path to log file (optional, logs to stderr if not specified)
 - `ACCESS_MODE`: Access mode for `execute_query` (optional, defaults to `read-only`). Supported modes are `read-only` and `read-write`; any other value falls back to `read-only`. Read [Read-Write Mode](#read-write-mode) before selecting `read-write`.
 - `UNSAFE_SKIP_WRITE_CONFIRMATION`: Skips the per-write confirmation prompt (optional, defaults to `false`). Ignored in `read-only` mode. See [Confirming each write](#confirming-each-write).
-- `SESSION_KEEPALIVE`: How long an open transaction may sit idle before Redshift ends it, in seconds (optional, defaults to `600`, maximum `86400`). Only transactions are affected; a statement outside one holds nothing open. See [Transactions](#transactions).
+- `SESSION_KEEPALIVE`: How long an open transaction may sit idle before Redshift ends it, in seconds (optional, defaults to `600`, maximum `86400`). Only transactions are affected. See [Transactions](#transactions).
 - `MAX_OPEN_TRANSACTIONS_PER_TARGET`: How many transactions may be open at once against one cluster and database (optional, defaults to `10`).
-- `MAX_RESULT_ROWS`: The most rows one statement may return (optional, defaults to `1000`). A larger result is refused rather than cut short, by every tool but `list_clusters`. Only a whole number above zero is accepted; anything else falls back to the default. It counts rows, not bytes: a `VARCHAR` value can be 64 KB, so a result of wide rows within the default can be tens of megabytes.
+- `MAX_RESULT_ROWS`: The most rows one statement may return (optional, defaults to `1000`). A larger result is refused rather than cut short, by every tool that runs SQL. Only a whole number above zero is accepted; anything else falls back to the default. It counts rows, not bytes: a `VARCHAR` value can be 64 KB, so a result of wide rows within the default can be tens of megabytes.
 
 The log carries statement content: `DEBUG` writes every statement's full SQL, so a `CREATE USER ... PASSWORD` lands verbatim, and `ERROR` — included by the default `WARNING` — carries the engine's message, which quotes the offending value or relation. Treat `LOG_FILE` as holding the statements themselves.
 
@@ -137,14 +138,26 @@ The log carries statement content: `DEBUG` writes every statement's full SQL, so
 ### Discovery Workflow
 
 1. **Discover Clusters and Workgroups**: Call `list_clusters` to find all provisioned clusters and serverless workgroups, noting their identifiers, types, and status
-2. **Select Target Environment**: Choose a specific cluster or workgroup based on your query needs
-3. **List Databases**: Use `list_databases` to explore databases in the selected cluster/workgroup, returning database names, owners, types (local/shared), and access control info
-4. **Explore Schemas**: For a given database, call `list_schemas` to find available schemas and their owners
-5. **Inspect Tables**: Use `list_tables` to browse tables, views, and external tables within a schema, including table types and owners
-6. **Examine Columns**: Call `list_columns` to get column metadata — names, data types, nullability, default values, precision and scale
-7. **Query Data**: Execute SQL queries safely with `execute_query` using a natural language prompt or direct SQL
+2. **Select Target Environment**: Choose a cluster or workgroup, or Express with `cluster_identifier` `Express` and `cluster_type` `express` — `list_clusters` omits Express because no AWS API enumerates it
+3. **List Catalogs**: On Express, call `list_catalogs` to find the catalogs it reaches, then pass a returned catalog name to `list_databases` as `database_catalog_name` to list that catalog's child databases. A provisioned cluster or Serverless workgroup lists the catalogs it mounts through `list_databases`
+4. **List Databases**: Use `list_databases` to explore databases in the selected cluster/workgroup, returning database names, owners, types (local/shared), and access control info
+5. **Explore Schemas**: For a given database, call `list_schemas` to find available schemas and their owners
+6. **Inspect Tables**: Use `list_tables` to browse tables, views, and external tables within a schema, including table types and owners
+7. **Examine Columns**: Call `list_columns` to get column metadata — names, data types, nullability, default values, precision and scale
+8. **Query Data**: Execute SQL queries safely with `execute_query` using a natural language prompt or direct SQL
 
 ### Simple Examples
+
+**Catalog Discovery**
+
+```
+What catalogs does Express reach?
+```
+
+The assistant will:
+1. Call `list_catalogs` with `cluster_identifier` `Express` and `cluster_type` `express`
+2. Call `list_databases` with `database_catalog_name` set to a returned catalog to list its child databases
+3. Present the catalogs and their child databases
 
 **Database Discovery**
 
@@ -361,9 +374,13 @@ Done. Seller 48950 is gone from both tables, 19 sales and 11 listings, in one tr
 
 ## Tools
 
+Every tool below that takes `cluster_identifier` takes `cluster_type` too: a provisioned cluster identifier with `provisioned`, a serverless workgroup name with `serverless`, or `Express` with `express`, which selects Express. `Express` is matched exactly, capitalization included; any other spelling with `cluster_type` `express` is refused.
+
 ### list_clusters
 
 Discovers all available Amazon Redshift clusters and serverless workgroups.
+
+This result omits Express because no AWS API enumerates it; address it with `cluster_identifier` `Express` and `cluster_type` `express` instead.
 
 ```python
 list_clusters() -> list[RedshiftCluster]
@@ -376,7 +393,29 @@ list_clusters() -> list[RedshiftCluster]
 - Configuration information (node type, encryption, etc.)
 - Tags and metadata. A serverless workgroup's tags need the optional `redshift-serverless:ListTagsForResource`; without it a workgroup is reported untagged.
 
-Provisioned clusters and serverless workgroups are separate AWS namespaces, so one name can be both. Every other tool therefore takes the type with the identifier: `cluster_type`, `provisioned` or `serverless`, as `list_clusters` reports it. Every tool that takes a `cluster_identifier`, except `review_cluster`, reuses a lookup for up to 5 minutes; `list_clusters` and `review_cluster` look again every time they run. Until the lookup is replaced, a cluster created since reads as not found, with the refusal saying how old the lookup is. A lookup that runs while one of the two listings is denied refuses a cluster of that type, names the denial, and is not reused.
+Provisioned clusters and serverless workgroups are separate AWS namespaces, so one name can be both. Every tool that runs SQL therefore takes the type with the identifier: `cluster_type`, `provisioned` or `serverless`, as `list_clusters` reports it, or `express` for Express. Every tool that takes a `cluster_identifier`, except `review_cluster`, reuses a lookup for up to 5 minutes; `list_clusters` and `review_cluster` look again every time they run. Until the lookup is replaced, a cluster created since reads as not found, with the refusal saying how old the lookup is. A lookup that runs while one of the two listings is denied refuses a cluster of that type, names the denial, and is not reused. Express needs no lookup, so the 5-minute reuse and listing denials do not apply to it.
+
+### list_catalogs
+
+Lists the catalogs Express reaches. A provisioned cluster or Serverless workgroup is refused; `list_databases` lists the catalogs it mounts as databases.
+
+```python
+list_catalogs(
+    cluster_identifier: str, cluster_type: str, database_name: str = "dev"
+) -> list[RedshiftCatalog]
+```
+
+**Parameters**:
+
+- `cluster_identifier`: `Express`
+- `cluster_type`: `express`
+- `database_name`: Ignored: Express connects to `dev`
+
+**Returns**: List of catalog information including:
+
+- Catalog name
+- Catalog type as the service reports it
+- Catalog id, of the form `<account id>:<catalog name>`
 
 ### list_databases
 
@@ -384,15 +423,19 @@ Lists all databases in a specified Redshift cluster.
 
 ```python
 list_databases(
-    cluster_identifier: str, cluster_type: str, database_name: str = "dev"
+    cluster_identifier: str,
+    cluster_type: str,
+    database_name: str = "dev",
+    database_catalog_name: str | None = None,
 ) -> list[RedshiftDatabase]
 ```
 
 **Parameters**:
 
-- `cluster_identifier`: The cluster identifier from `list_clusters`
-- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it
-- `database_name`: Database to connect to for querying (default: "dev")
+- `cluster_identifier`: Target to list databases for
+- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it, or `express` for Express
+- `database_name`: Database to connect to for querying (default: "dev"). An Express target ignores it and connects to `dev`
+- `database_catalog_name`: Express only: a catalog name from `list_catalogs` whose child databases the result covers; omitted, the target's own databases are listed
 
 **Returns**: List of database information including:
 
@@ -413,9 +456,9 @@ list_schemas(
 
 **Parameters**:
 
-- `cluster_identifier`: The cluster identifier from `list_clusters`
-- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it
-- `schema_database_name`: Database name to list schemas for
+- `cluster_identifier`: Target to list schemas for
+- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it, or `express` for Express
+- `schema_database_name`: Database name to list schemas for. For an Express target, a database as `list_databases` names it: `awsdatacatalog`, `<producer database>@<RMS catalog>` or `<bucket>@s3tablescatalog`
 
 **Returns**: List of schema information including:
 
@@ -439,9 +482,9 @@ list_tables(
 
 **Parameters**:
 
-- `cluster_identifier`: The cluster identifier from `list_clusters`
-- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it
-- `table_database_name`: Database name containing the schema
+- `cluster_identifier`: Target to list tables for
+- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it, or `express` for Express
+- `table_database_name`: Database name containing the schema. For an Express target, a database as `list_databases` names it: `awsdatacatalog`, `<producer database>@<RMS catalog>` or `<bucket>@s3tablescatalog`
 - `table_schema_name`: Schema name to list tables for
 
 **Returns**: List of table information including:
@@ -466,9 +509,9 @@ list_columns(
 
 **Parameters**:
 
-- `cluster_identifier`: The cluster identifier from `list_clusters`
-- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it
-- `column_database_name`: Database name containing the table
+- `cluster_identifier`: Target to list columns for
+- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it, or `express` for Express
+- `column_database_name`: Database name containing the table. For an Express target, a database as `list_databases` names it: `awsdatacatalog`, `<producer database>@<RMS catalog>` or `<bucket>@s3tablescatalog`
 - `column_schema_name`: Schema name containing the table
 - `column_table_name`: Table name to list columns for
 
@@ -482,7 +525,7 @@ list_columns(
 
 ### execute_query
 
-Executes a SQL query against a Redshift cluster with safety protections. Read-only unless read-write mode is enabled, see [Read-Write Mode](#read-write-mode).
+Executes a SQL query against a Redshift cluster, serverless workgroup, or Express with safety protections. Read-only unless read-write mode is enabled, see [Read-Write Mode](#read-write-mode).
 
 ```python
 execute_query(
@@ -499,9 +542,9 @@ execute_query(
 
 **Parameters**:
 
-- `cluster_identifier`: The cluster identifier from `list_clusters`
-- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it
-- `database_name`: Database to execute the query against
+- `cluster_identifier`: Target to execute the query on
+- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it, or `express` for Express
+- `database_name`: Database to execute the query against. On Express, a name containing `@`, exactly as `list_databases` names it, is the database the statement runs in, so two-part names resolve inside it; any other name runs it in `dev`, where tables take three-part names. A read-write transaction that inserts into, updates or deletes from a temporary table must pass `dev` and use three-part names, because Express fails those statements in an external database
 - `sql`: SQL statement to execute (a single statement). Required on its own and with `in_transaction`; optional with the other three
 - `begin_transaction` / `in_transaction` / `commit_transaction` / `rollback_transaction` (all optional): Name of a transaction to start, run the query in, commit, or roll back. At most one per call, see [Transactions](#transactions)
 
@@ -516,7 +559,7 @@ A result set is read to its end however many pages the service splits it into, s
 
 ### review_cluster
 
-Runs a diagnostic review of a Redshift cluster or serverless workgroup. Returns identified potential issues and their recommendations. Recommendations come in the order their signals first triggered; nothing sorts them by effort or impact.
+Runs a diagnostic review of a Redshift cluster, serverless workgroup, or Express. Returns identified potential issues and their recommendations. Recommendations come in the order their signals first triggered; nothing sorts them by effort or impact.
 
 ```python
 review_cluster(
@@ -526,9 +569,9 @@ review_cluster(
 
 **Parameters**:
 
-- `cluster_identifier`: The cluster identifier from `list_clusters`
-- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it
-- `database_name`: Database to connect to for querying system views (defaults to `dev`)
+- `cluster_identifier`: Target to review
+- `cluster_type`: `provisioned` or `serverless`, the type `list_clusters` reports for it, or `express` for Express
+- `database_name`: Database to connect to for querying system views (defaults to `dev`). An Express target ignores it
 
 **Returns**: Review result including:
 
@@ -537,7 +580,22 @@ review_cluster(
 - Deduplicated recommendations with documentation links
 - List of diagnostic queries executed
 
-**Note**: Requires the connecting database user to hold the `sys:monitor` role (or be a superuser), see [Database Permissions](#database-permissions). Provisioned-only diagnostics are automatically skipped for serverless workgroups.
+**Note**: Except on Express, requires the connecting database user to hold the `sys:monitor` role (or be a superuser), see [Database Permissions](#database-permissions). Provisioned-only diagnostics are automatically skipped for serverless workgroups.
+
+### retrieve_skill_file
+
+Returns the Redshift guide, or one of the reference files it cites. The guide is a copy of the [`redshift-guide`](https://github.com/aws/agent-toolkit-for-aws/tree/main/plugins/aws-data-analytics/skills/redshift-guide) skill from `aws/agent-toolkit-for-aws`, covering Redshift SQL and how it differs from PostgreSQL, metadata, connectivity and authorization, storage, and query performance.
+
+```python
+retrieve_skill_file(file: str | None = None, chunk: int = 1) -> str
+```
+
+**Parameters**:
+
+- `file`: A reference file's path as the guide cites it, such as `references/<file>.md`. Omit for the guide itself
+- `chunk`: Which 25,000-character chunk of the file to return, from 1 (default: 1)
+
+**Returns**: That chunk of the guide or the reference file, as markdown text.
 
 ## Permissions
 
@@ -550,6 +608,7 @@ Your AWS credentials need the following IAM permissions:
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "RedshiftDiscoveryAndDataApi",
       "Effect": "Allow",
       "Action": [
         "redshift:DescribeClusters",
@@ -560,6 +619,18 @@ Your AWS credentials need the following IAM permissions:
         "redshift-data:GetStatementResult",
         "redshift-serverless:GetCredentials",
         "redshift:GetClusterCredentialsWithIAM"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ExpressGlueAndLakeFormation",
+      "Effect": "Allow",
+      "Action": [
+        "glue:GetCatalogs",
+        "glue:GetDatabases",
+        "glue:GetTables",
+        "glue:GetTable",
+        "lakeformation:GetDataAccess"
       ],
       "Resource": "*"
     }
@@ -573,6 +644,26 @@ Your AWS credentials need the following IAM permissions:
 
 `redshift:GetClusterCredentials` is not needed either, and is best left out: the server names no database user, so the Data API authenticates it as its own IAM identity through `GetClusterCredentialsWithIAM`, while `GetClusterCredentials` can mint credentials for any database user, the admin included.
 
+What each statement is for:
+
+- `RedshiftDiscoveryAndDataApi` — `list_clusters` enumeration, the three Data API calls every statement makes, and the credential vend for the target. An Express statement needs `redshift-serverless:GetCredentials` from this statement and none of the enumeration actions; the enumeration actions stay because `list_clusters` still needs them for discovered clusters and workgroups.
+- `ExpressGlueAndLakeFormation` — Express only: Glue catalog metadata for browsing and reading, and the Lake Formation credential vend an S3 Tables read needs. The plural Glue actions are for browsing and the singular one is for reading a table; neither substitutes for the other, so a policy serving both carries both, and `glue:GetDatabase` singular serves neither.
+
+**A Lake Formation grant is not an IAM action.** Reading an S3 Tables table needs `lakeformation:GetDataAccess` in this policy *and*, where the table is Lake-Formation-managed, a separate Lake Formation grant on the table itself, made through Lake Formation; where the catalog's `CreateTableDefaultPermissions` is `IAM_ALLOWED_PRINCIPALS` rather than empty, the IAM action alone is enough. Each has its own failure: without the IAM action the read is not authorized for `lakeformation:GetDataAccess`; with the action but without the grant it fails with `Insufficient Lake Formation permission(s)`, naming the table and no action. Glue Data Catalog databases under IAM access control need no grant, so the two paths differ in the kind of prerequisite, not only in the action list.
+
+**A datashared Redshift catalog is a third kind again.** Redshift enforces it, so neither an IAM action nor a Lake Formation grant reaches it. What it needs is an ordinary Redshift grant on the producer, to the database user the caller authenticates as — `IAMR:<role>` or `IAM:<user>`, the names [Database Permissions](#database-permissions) explains:
+
+```sql
+GRANT USAGE ON SCHEMA <schema> TO "IAMR:<role>";
+GRANT SELECT ON <schema>.<table> TO "IAMR:<role>";
+```
+
+That database user is created automatically on first touch and holds no privileges, so the failure looks like a missing table rather than a missing grant: `list_tables` returns zero rows and no error until the grant exists.
+
+**Resource scoping.** Both statements use `Resource: "*"`, which is a starting point rather than a least-privilege policy. Scope the second statement to the catalog, database, and table ARNs you actually reach; which those are depends on your account's contents.
+
+Not in this policy: the S3 actions a plain-Glue read needs (see [Express Permissions](#express-permissions)), because they depend on which buckets you read and on the table's format. Add them scoped to those buckets.
+
 ### Upgrading from an earlier version
 
 > [!IMPORTANT]
@@ -581,6 +672,27 @@ Your AWS credentials need the following IAM permissions:
 Until you add it, the server keeps the read-only behaviour of the earlier version: discovery, `review_cluster` and reads work, while writes and [named transactions](#transactions) are refused with a message naming the action.
 
 The server logs a warning each time it sees the denial, then tries the batch path again on the first request made more than 5 minutes later, or sooner if a batch call on that cluster is accepted, so granting the action takes effect without a restart. Nothing retries in the background. The denial is recorded per cluster, since the action takes resource-level permissions. This compatibility path will be removed in a later release.
+
+### Express Permissions
+
+What the server calls and what the caller must be allowed to do are two different lists.
+
+**What the server sends.** For Express the server calls `redshift-data` only — `BatchExecuteStatement` (or `ExecuteStatement` on the compatibility path while the batch action is denied), `DescribeStatement`, `GetStatementResult` — and none of `redshift:DescribeClusters`, `redshift-serverless:ListWorkgroups`, or `redshift-serverless:ListTagsForResource`, because Express needs no lookup. It addresses Express as workgroup `express-default` with database `dev`, except that `execute_query` sends its `database_name` as the database when the name contains `@`. That is the server's call profile, not a sufficient caller policy.
+
+**What the caller needs.** The base for any session-less statement is those three `redshift-data` actions plus `redshift-serverless:GetCredentials`, which is the first hard gate: without it the statement is rejected before any SQL runs. That base alone serves `list_databases` without `database_catalog_name`, which needs no Glue action, and reusing an established session needs the three `redshift-data` actions alone. Everything else is additive:
+
+| What you are doing | Add to the base |
+|---|---|
+| `list_catalogs` | `glue:GetCatalogs` |
+| `list_databases` with `database_catalog_name` | `glue:GetDatabases` (plural) |
+| `list_schemas` | `glue:GetDatabases` (plural) |
+| `list_tables`, `list_columns` | `glue:GetTables` (plural) — and no Glue database-level action at all |
+| `execute_query` reading an Iceberg table in a Glue catalog | `glue:GetTable` (singular) and `s3:GetObject` |
+| `execute_query` reading a Hive-style plain-text external table | the row above, plus `s3:ListBucket` to resolve files by listing the prefix |
+| `execute_query` reading an S3 Tables table | `glue:GetTable` (singular), `lakeformation:GetDataAccess`, and, where the table is Lake-Formation-managed, a Lake Formation grant on the table; no `s3:*`, since Lake Formation reads the storage there rather than you |
+| `execute_query` reading a datashared Redshift table through a federated catalog | `glue:GetTable` (singular), and a Redshift `GRANT` on the producer — no `s3:*` and no `lakeformation:GetDataAccess` |
+
+A plain-Glue read of an SSE-KMS object additionally needs `kms:Decrypt`, you being the S3 requester on that path; on the S3 Tables path you are not, so no caller-side `kms:*` is needed.
 
 ### Database Permissions
 
@@ -595,7 +707,7 @@ In addition to AWS IAM permissions, you need appropriate database-level permissi
   GRANT ROLE sys:monitor TO "<database_user>";
   ```
 
-  `<database_user>` is the output of `SELECT current_user`. When the server authenticates with IAM credentials it is `IAM:<user>` or `IAMR:<role>`, and the double quotes are required for those names. The grant must be issued by a superuser, such as the cluster's admin user.
+  `<database_user>` is the output of `SELECT current_user`. When the server authenticates with IAM credentials it is `IAM:<user>` or `IAMR:<role>`, and the double quotes are required for those names. The grant must be issued by a superuser, such as the cluster's admin user. On Express the review needs neither superuser nor the `sys:monitor` role.
 
 For the strongest protection, grant these to a **least-privilege, read-only role** rather than a broad or write-capable one.
 
@@ -620,7 +732,7 @@ The mode is read once at startup, so it is fixed for the life of the server proc
 |---|---|---|
 | Transaction wrapper | `BEGIN READ ONLY` … `ROLLBACK`, so nothing is persisted | None; each statement runs with autocommit |
 | Named [transactions](#transactions) | Opened `READ ONLY`, giving several statements one snapshot | Writable, so several statements commit or roll back together |
-| Writes and DDL | Rejected, either by the statement guard or by the read-only transaction | Executed and committed immediately |
+| Writes and DDL | Rejected, either by the statement guard or by the read-only transaction. On Express, whose read-only transaction lets a write run, anything that may write is rejected before it is sent | Executed and committed immediately |
 | Statement-type deny list | Denies `UNLOAD`, `GRANT`, `REVOKE`, `TRUNCATE`, `VACUUM`, `ANALYZE`, `CALL`, `COMMENT`, `CANCEL`, `SET`, `RESET`, the `set_config` function that reaches the same settings, the `pg_cancel_backend` and `pg_terminate_backend` functions that cancel or end a session, the `change_query_priority`, `change_session_priority` and `change_user_priority` functions that change WLM priority, plus `PREPARE`, `EXECUTE`, `DECLARE` and `FETCH`, whose bodies the guard cannot read | Not applied |
 | Transaction control in `sql` | Rejected | Rejected |
 | `TRUNCATE` or `CALL` inside a named transaction | Rejected | Rejected: `TRUNCATE` commits and cannot be rolled back, and a `NONATOMIC` procedure can commit from inside the call. Both are available on their own |
@@ -629,7 +741,7 @@ The mode is read once at startup, so it is fixed for the life of the server proc
 | How the tool describes itself to your client | Read-only and non-destructive | Destructive, so clients can warn you or ask before running it |
 | Undo | Nothing to undo | Only inside a named transaction the caller opened and then rolls back; an autocommit statement is final, and no snapshot is taken |
 
-Only `execute_query` is affected. The discovery tools (`list_clusters`, `list_databases`, `list_schemas`, `list_tables`, `list_columns`) and `review_cluster` read metadata and system views in both modes.
+Only `execute_query` is affected. The discovery tools (`list_clusters`, `list_catalogs`, `list_databases`, `list_schemas`, `list_tables`, `list_columns`) and `review_cluster` read metadata and system views in both modes.
 
 ### Confirming each write
 
@@ -695,23 +807,21 @@ execute_query(commit_transaction='load')
 
 At most one of `begin_transaction`, `in_transaction`, `commit_transaction` and `rollback_transaction` per call. The name is the caller's to choose. `sql` is required on its own and with `in_transaction`; it is optional with the other three, so a transaction can be opened or closed on its own as well as with a statement.
 
-Both access modes support this. In `read-only` a transaction is opened `READ ONLY`, which gives several statements one consistent snapshot; in `read-write` it makes several statements succeed or fail together. Each write inside one is still confirmed individually, and a declined write leaves the transaction open for you to commit or roll back.
+Both access modes support this. In `read-only` a transaction is opened `READ ONLY`, which gives several statements one consistent snapshot, and always ends in `ROLLBACK`, whichever of `commit_transaction` and `rollback_transaction` closes it; in `read-write` it makes several statements succeed or fail together. Each write inside one is still confirmed individually, and a declined write leaves the transaction open for you to commit or roll back.
 
 What ends a transaction:
 
 | Cause | Result |
 | --- | --- |
-| `commit_transaction` | Its statements are persisted |
+| `commit_transaction` | Its statements are persisted. In `read-only` mode it rolls the transaction back instead |
 | `rollback_transaction` | Its statements are discarded, as far as a rollback reaches: changes in the database go, and anything done outside it, such as an `UNLOAD` to S3, stands |
-| A statement inside it fails | Rolled back, and the name is dropped. Redshift refuses everything after a failed statement, so a later commit would report success while persisting nothing. A statement sent with `in_transaction` that ran but whose result could not be read does not end it: the transaction stays open, and the error says so. Nor does a statement refused before it is sent, by the SQL guard or the confirmation step. A `commit_transaction` that fails once sent always ends it, and says whether the `COMMIT` stands, may have applied, or was discarded |
-| The call is cancelled | Discarded, and the name is dropped: nothing can reach the transaction again, so it is never committed, though its session can hold its locks until `SESSION_KEEPALIVE` ends it. A cancelled `commit_transaction` is the exception, since its `COMMIT` can still reach the cluster and stand. A call cancelled while it waits, for the cluster to resolve or for another call on the same transaction, ends nothing |
+| A statement inside it fails | Rolled back, and the name is dropped. Redshift refuses everything after a failed statement, so a later commit would report success while persisting nothing. A statement sent with `in_transaction` that ran but whose result could not be read does not end it: the transaction stays open, and the error says so. Nor does a statement refused before it is sent, by the SQL guard or the confirmation step. A `commit_transaction` that fails once sent always ends it. In `read-write` mode the error says whether the `COMMIT` stands, may have applied, or was discarded; in `read-only` mode the transaction is discarded, however the call failed |
+| The call is cancelled | Discarded, and the name is dropped: nothing can reach the transaction again, so it is never committed, though its session can hold its locks until `SESSION_KEEPALIVE` ends it. In `read-write` mode a cancelled `commit_transaction` is the exception, since its `COMMIT` can still reach the cluster and stand; in `read-only` mode its transaction is discarded too. A call cancelled while it waits, for the cluster to resolve or for another call on the same transaction, ends nothing |
 | Idle longer than `SESSION_KEEPALIVE` | Redshift ends it and discards its statements |
 
 A statement the guard rejects never reaches the cluster, so it does not abort the transaction. One the engine rejects does.
 
-Some statements cannot run inside a transaction at all, whichever mode you are in. A write to an Iceberg table is one: Redshift answers `insert into an "iceberg" table is not allowed within multistatement transaction`, so submit it on its own rather than inside a named transaction. The same restriction is what keeps such a write out of read-only mode, where every statement runs inside `BEGIN READ ONLY`.
-
-Two more are refused by this server rather than by Redshift, because each can end the transaction from inside it and leave a rollback reporting success over work that stands: `TRUNCATE`, which commits what it does, and `CALL`, since a `NONATOMIC` procedure may issue its own `COMMIT`. In read-write mode, run either on its own instead; read-only mode refuses both everywhere.
+This server refuses two statements inside a transaction, in either mode, because each can end the transaction from inside it and leave a rollback reporting success over work that stands: `TRUNCATE`, which commits what it does, and `CALL`, since a `NONATOMIC` procedure may issue its own `COMMIT`. In read-write mode, run either on its own instead; read-only mode refuses both everywhere.
 
 Keep them short. An open transaction holds a Redshift connection and can block other writers on the tables it touched, so the model is instructed to open one only once the statements it groups are decided, and to put nothing else between them — no waiting on you, no waiting on another system, no exploring. Asking for a transaction to be held open anyway is a legitimate thing to want, and the model is told to warn you what it costs before doing it.
 
