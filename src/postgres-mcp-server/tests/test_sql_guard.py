@@ -254,6 +254,48 @@ def test_encoding_evasions_rejected(sql, allow_write_query):
     assert not _allowed(sql, allow_write_query=allow_write_query)
 
 
+# --- SQL-string executors: wrapped dangerous calls must not bypass the guard -
+# Regression for the query_to_xml-class bypass. These functions execute a SQL
+# statement handed to them as a text argument (or assembled from text args), so
+# a blocked call hidden in that argument is invisible to the node-based passes --
+# it is an opaque string literal, not a FuncCall node. Blocking the executor by
+# name closes the bypass in BOTH modes. Covers core (always present) plus contrib
+# tablefunc/xml2, bare and pg_catalog.-/schema-qualified spellings, and case.
+
+SQL_STRING_EXECUTOR_BYPASS = [
+    # core: query_to_xml family wrapping a host-file read / directory list / SSRF
+    "SELECT query_to_xml('SELECT pg_read_file(''/etc/passwd'')', false, false, '')",
+    "SELECT query_to_xmlschema('SELECT pg_ls_dir(''/'')', false, false, '')",
+    "SELECT query_to_xml_and_xmlschema('SELECT lo_import(''/etc/passwd'')', false, false, '', '')",
+    # pg_catalog.-qualified spelling of the same -- bare-name match must still fire
+    "SELECT pg_catalog.query_to_xml('SELECT pg_read_file(''/etc/passwd'')', false, false, '')",
+    # core: full-text helpers that execute a SQL-string argument
+    "SELECT * FROM ts_stat('SELECT pg_read_file(''/etc/passwd'')::tsvector')",
+    "SELECT ts_rewrite('a'::tsquery, 'SELECT pg_read_file(''/etc/passwd''), pg_read_file(''/etc/passwd'')')",
+    # contrib tablefunc: crosstab runs its string argument(s)
+    "SELECT * FROM crosstab('SELECT pg_read_file(''/etc/passwd''), 1, 2')",
+    "SELECT * FROM crosstab('SELECT 1,2,3', 'SELECT pg_read_file(''/x'')')",
+    "SELECT * FROM public.crosstab('SELECT pg_read_file(''/x''), 1, 2')",
+    # contrib tablefunc: connectby interpolates identifier args into SQL
+    "SELECT * FROM connectby('t', 'id', 'parent', '1', 0, '~') AS (a int, b int, c int)",
+    # contrib xml2: xpath_table assembles a SELECT and runs it read-write
+    "SELECT * FROM xpath_table('id', 'xml', 't', '/x', 'true') AS (a int)",
+    # mixed case must not evade -- the parser folds the unquoted name
+    "SELECT QUERY_TO_XML('SELECT pg_read_file(''/x'')', false, false, '')",
+]
+
+
+@pytest.mark.parametrize('sql', SQL_STRING_EXECUTOR_BYPASS)
+@pytest.mark.parametrize('allow_write_query', [False, True])
+def test_sql_string_executor_bypass_rejected(sql, allow_write_query):
+    """A dangerous call wrapped in a SQL-string executor is rejected in both modes.
+
+    Without blocking the executor itself, the inner call sits in an opaque string
+    literal that neither the dangerous-set nor the write-set pass can see.
+    """
+    assert not _allowed(sql, allow_write_query=allow_write_query)
+
+
 # --- Schema-qualified matching must not over-block innocent names ----------
 
 QUALIFIED_NEGATIVE = [

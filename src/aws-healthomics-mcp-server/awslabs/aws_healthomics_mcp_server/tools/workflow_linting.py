@@ -15,18 +15,51 @@
 """Workflow linting tools for WDL and CWL workflow definitions."""
 
 import os
+import subprocess  # nosec B404 - subprocess needed for workflow linting
+import sys
 import tempfile
 from abc import ABC, abstractmethod
+from awslabs.aws_healthomics_mcp_server.consts import ERROR_LINT_UNAVAILABLE_OVER_NETWORK
 from awslabs.aws_healthomics_mcp_server.utils.content_resolver import (
     resolve_bundle_content,
     resolve_single_content,
 )
 from awslabs.aws_healthomics_mcp_server.utils.error_utils import handle_tool_error
+from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
+    is_local_file_access_allowed,
+)
 from loguru import logger
 from mcp.server.mcpserver import Context
 from pathlib import Path
 from pydantic import Field
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
+
+
+LINTER_TIMEOUT_SECONDS = 30
+
+
+def _run_linter_module(module: str, args: List[str]) -> subprocess.CompletedProcess:
+    """Run linter in an empty directory to prevent module shadowing.
+
+    Linters run in a new temporary directory (and with -P on Python 3.11+) so
+    workflow files cannot shadow Python modules via sys.path.
+
+    Args:
+        module: The linter module to run ('WDL' or 'cwltool')
+        args: Arguments for the linter
+
+    Returns:
+        The completed process, with captured text output
+    """
+    safe_path_flag = ['-P'] if sys.version_info >= (3, 11) else []
+    with tempfile.TemporaryDirectory() as run_dir:
+        return subprocess.run(  # nosec B603 - safe: hardcoded cmd, no shell, timeout
+            [sys.executable, *safe_path_flag, '-m', module, *args],
+            capture_output=True,
+            text=True,
+            timeout=LINTER_TIMEOUT_SECONDS,
+            cwd=run_dir,
+        )
 
 
 class WorkflowLinter(ABC):
@@ -128,9 +161,6 @@ class WDLWorkflowLinter(WorkflowLinter):
         self, workflow_content: str, filename: Optional[str] = None
     ) -> Dict[str, Any]:
         """Lint WDL workflow using miniwdl."""
-        import subprocess  # nosec B404 - subprocess needed for workflow linting
-        import sys
-
         tmp_path = None
         try:
             # Create temporary file for the WDL content
@@ -141,12 +171,7 @@ class WDLWorkflowLinter(WorkflowLinter):
                 tmp_path = Path(tmp_file.name)
 
             # Capture raw linter output using miniwdl check command
-            result = subprocess.run(  # nosec B603 - safe: hardcoded cmd, no shell, timeout
-                [sys.executable, '-m', 'WDL', 'check', str(tmp_path)],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
+            result = _run_linter_module('WDL', ['check', '--no-outside-imports', str(tmp_path)])
             raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
             return self._create_success_response(
@@ -174,9 +199,6 @@ class WDLWorkflowLinter(WorkflowLinter):
         self, workflow_files: Dict[str, str], main_workflow_file: str
     ) -> Dict[str, Any]:
         """Lint WDL workflow bundle using miniwdl."""
-        import subprocess  # nosec B404 - subprocess needed for workflow linting
-        import sys
-
         try:
             # Create temporary directory structure
             with tempfile.TemporaryDirectory() as tmp_dir:
@@ -215,12 +237,8 @@ class WDLWorkflowLinter(WorkflowLinter):
                     )
 
                 # Capture raw linter output using miniwdl check command
-                result = subprocess.run(  # nosec B603 - safe: hardcoded cmd, no shell, timeout
-                    [sys.executable, '-m', 'WDL', 'check', str(main_file_path)],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    cwd=str(tmp_path),
+                result = _run_linter_module(
+                    'WDL', ['check', '--no-outside-imports', str(main_file_path)]
                 )
                 raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
@@ -249,9 +267,6 @@ class CWLWorkflowLinter(WorkflowLinter):
         self, workflow_content: str, filename: Optional[str] = None
     ) -> Dict[str, Any]:
         """Lint CWL workflow using cwltool."""
-        import subprocess  # nosec B404 - subprocess needed for workflow linting
-        import sys
-
         tmp_path = None
         try:
             # Create temporary file for the CWL content
@@ -262,12 +277,7 @@ class CWLWorkflowLinter(WorkflowLinter):
                 tmp_path = Path(tmp_file.name)
 
             # Capture raw linter output using cwltool --validate
-            result = subprocess.run(  # nosec B603 - safe: hardcoded cmd, no shell, timeout
-                [sys.executable, '-m', 'cwltool', '--validate', str(tmp_path)],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
+            result = _run_linter_module('cwltool', ['--validate', str(tmp_path)])
             raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
             return self._create_success_response(
@@ -295,9 +305,6 @@ class CWLWorkflowLinter(WorkflowLinter):
         self, workflow_files: Dict[str, str], main_workflow_file: str
     ) -> Dict[str, Any]:
         """Lint CWL workflow bundle using cwltool."""
-        import subprocess  # nosec B404 - subprocess needed for workflow linting
-        import sys
-
         try:
             # Create temporary directory structure
             with tempfile.TemporaryDirectory() as tmp_dir:
@@ -336,13 +343,7 @@ class CWLWorkflowLinter(WorkflowLinter):
                     )
 
                 # Capture raw linter output using cwltool --validate
-                result = subprocess.run(  # nosec B603 - safe: hardcoded cmd, no shell, timeout
-                    [sys.executable, '-m', 'cwltool', '--validate', str(main_file_path)],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    cwd=str(tmp_path),
-                )
+                result = _run_linter_module('cwltool', ['--validate', str(main_file_path)])
                 raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
                 return self._create_success_response(
@@ -370,6 +371,17 @@ _linters = {
 }
 
 
+async def _lint_unavailable(ctx: Context, workflow_format: str) -> Dict[str, Any]:
+    """Return the network-transport lint error in the linter error response schema."""
+    logger.warning('Workflow linting rejected: local file access is disabled')
+    await ctx.error(ERROR_LINT_UNAVAILABLE_OVER_NETWORK)
+    return {
+        'status': 'error',
+        'format': str(workflow_format).lower(),
+        'message': ERROR_LINT_UNAVAILABLE_OVER_NETWORK,
+    }
+
+
 def get_linter(workflow_format: str) -> WorkflowLinter:
     """Get the appropriate linter for the given workflow format.
 
@@ -394,7 +406,7 @@ def get_linter(workflow_format: str) -> WorkflowLinter:
 async def lint_workflow_definition(
     ctx: Context,
     workflow_content: str = Field(
-        description='The workflow definition content to lint. Accepts inline content, a local file path, or an S3 URI (s3://bucket/key).'
+        description='The workflow definition content to lint. Accepts inline content, a local file path, or an S3 URI (s3://bucket/key). Linting is available only when the server runs over stdio.'
     ),
     workflow_format: str = Field(description="The workflow format: 'wdl' or 'cwl'"),
     filename: Optional[str] = Field(default=None, description='Optional filename for context'),
@@ -427,6 +439,10 @@ async def lint_workflow_definition(
         - raw_output: Raw output from the linter command execution
     """
     try:
+        # Fail closed before content resolution, temp files, or a subprocess:
+        # miniwdl and cwltool resolve imports (local paths, HTTP URLs) themselves.
+        if not is_local_file_access_allowed():
+            return await _lint_unavailable(ctx, workflow_format)
         try:
             resolved = await resolve_single_content(workflow_content, mode='text')
         except (ValueError, FileNotFoundError, PermissionError) as e:
@@ -448,7 +464,7 @@ async def lint_workflow_definition(
 async def lint_workflow_bundle(
     ctx: Context,
     workflow_files: Union[str, Dict[str, str]] = Field(
-        description='Dictionary mapping file paths to their content, a local directory path, a ZIP file path, or an S3 URI (s3://bucket/prefix/ or s3://bucket/file.zip).'
+        description='Dictionary mapping file paths to their content, a local directory path, a ZIP file path, or an S3 URI (s3://bucket/prefix/ or s3://bucket/file.zip). Linting is available only when the server runs over stdio.'
     ),
     workflow_format: str = Field(description="The workflow format: 'wdl' or 'cwl'"),
     main_workflow_file: str = Field(
@@ -489,6 +505,9 @@ async def lint_workflow_bundle(
         - raw_output: Raw output from the linter command execution
     """
     try:
+        # Fail closed before any resolution or subprocess (see lint_workflow_definition).
+        if not is_local_file_access_allowed():
+            return await _lint_unavailable(ctx, workflow_format)
         try:
             resolved = await resolve_bundle_content(workflow_files)
         except (ValueError, FileNotFoundError, PermissionError) as e:

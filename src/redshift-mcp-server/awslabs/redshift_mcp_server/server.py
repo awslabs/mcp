@@ -15,8 +15,10 @@
 """Redshift MCP Server implementation."""
 
 import os
+import re
 import sys
 from awslabs.redshift_mcp_server.catalog import (
+    discover_catalogs,
     discover_columns,
     discover_databases,
     discover_schemas,
@@ -25,11 +27,14 @@ from awslabs.redshift_mcp_server.catalog import (
 from awslabs.redshift_mcp_server.clusters import discover_clusters, resolve_cluster
 from awslabs.redshift_mcp_server.consts import (
     ACCESS_MODE_READ_WRITE,
+    CLUSTER_TYPE_EXPRESS,
+    EXPRESS_IDENTIFIER,
     LOG_LEVEL_DEFAULT,
 )
 from awslabs.redshift_mcp_server.models import (
     ClusterKey,
     QueryResult,
+    RedshiftCatalog,
     RedshiftCluster,
     RedshiftColumn,
     RedshiftDatabase,
@@ -39,6 +44,7 @@ from awslabs.redshift_mcp_server.models import (
 )
 from awslabs.redshift_mcp_server.redshift import (
     execute_query,
+    express_statement_database,
 )
 from awslabs.redshift_mcp_server.review.executor import review_cluster
 from awslabs.redshift_mcp_server.review.models import ReviewResult
@@ -55,8 +61,9 @@ from loguru import logger
 from mcp.server.mcpserver import Context, Elicit, MCPServer, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ClientCapabilities, ElicitationCapability, ToolAnnotations
+from pathlib import Path
 from pydantic import BaseModel, Field
-from typing import Annotated, Literal, NoReturn, TextIO
+from typing import Annotated, Any, Callable, Literal, NoReturn, TextIO, TypeVar
 
 
 # Remove default handler and add custom configuration
@@ -117,9 +124,9 @@ SKIP_WRITE_CONFIRMATION = resolve_skip_write_confirmation(ACCESS_MODE)
 def _current_settings() -> str:
     """Report the settings this server resolved at startup.
 
-    Appended to the prose that names these settings, since the caller cannot read the
-    server's environment and would otherwise have to guess which branch of that prose
-    applies.
+    Listed in the instructions right after GUIDE_POINTER, since the caller cannot read the
+    server's environment and would otherwise have to guess which branch of the prose naming
+    these settings applies.
 
     Returns:
         A markdown section listing each setting and its resolved value.
@@ -142,56 +149,45 @@ def _current_settings() -> str:
     return f'\n## Current Settings\n\nFixed for the life of this server process:\n\n{settings}'
 
 
+# First in the instructions and in every tool description but retrieve_skill_file's own, since a
+# client may show the model only one of them: some never show the instructions, and some show a
+# tool's description only once the model loads that tool.
+GUIDE_POINTER = (
+    'Once per conversation, before answering or acting on any Redshift request, call '
+    'retrieve_skill_file with no argument and follow the guide it returns.'
+)
+
+
 mcp = MCPServer(
     'awslabs.redshift-mcp-server',
-    instructions="""
-# Amazon Redshift MCP Server
-
-Discovers, explores and queries Amazon Redshift clusters and serverless workgroups over the
-Redshift, Redshift Serverless and Redshift Data APIs.
-
-## Tools
-
-- `list_clusters` — provisioned clusters and serverless workgroups.
-- `list_databases`, `list_schemas`, `list_tables`, `list_columns` — metadata discovery.
-- `execute_query` — run one SQL statement. Read-only by default; read-write is opt-in via
-  `ACCESS_MODE`. Supports named transactions across calls.
-- `review_cluster` — diagnostic review of a cluster or workgroup. Needs the `sys:monitor`
-  role, or a superuser.
-
-## Discovery order
-
-Work down the hierarchy: `list_clusters` for an identifier and its type, then `list_databases`
-for that cluster, then `list_schemas`, `list_tables` and `list_columns`. Every tool but
-`list_clusters` takes both, as `cluster_identifier` and `cluster_type`, and only a cluster whose
-status is `available` can be queried.
+    # Some clients keep only the first 2,048 characters, so the pointer and the settings lead,
+    # and the sections after them run from the costliest to lose to the cheapest.
+    instructions=GUIDE_POINTER
+    + '\n'
+    + _current_settings()
+    + """
+## Cluster identifiers
 
 A provisioned cluster and a serverless workgroup can share an identifier, and are separate
 warehouses holding their own data. When the user names one that `list_clusters` shows under both
 types, ask which they mean.
 
-A database is connected to, while a schema and a table are filtered for. So an unknown schema
-or table comes back as an empty list, but a database that does not exist or cannot be connected
-to is an error, and it is the same error on every tool that names one — including the three
-below `list_databases`, not only `list_schemas`.
+Amazon Redshift Serverless with Express Configuration (Express) is the third compute type. No AWS
+API enumerates it, so `list_clusters` never shows it: address it with cluster_identifier
+`Express`, that exact capitalization, and cluster_type `express`.
 
 ## Result size
 
-Every tool but `list_clusters` refuses a result of more than `MAX_RESULT_ROWS` rows, listed
-below, rather than returning part of it. With `execute_query`, a `LIMIT`, a narrower predicate or
-an aggregate keeps a result within it. The limit counts rows, not bytes: wide rows within it can
-still make a result of tens of megabytes, so name only the columns you need.
+Every tool that runs SQL refuses a result of more than `MAX_RESULT_ROWS` rows rather than
+returning part of it. The limit counts rows, not bytes: wide rows within it can still make a
+result of tens of megabytes, so name only the columns you need.
 
 ## Concurrency
 
 Without a transaction parameter, each statement runs on its own connection: statements
-against the same `cluster:database` run concurrently, including behind a long-running one,
-and no session state carries between calls: in read-write mode a temporary table or a `SET` is
-gone by the next, though the statement that made it reports success.
-
-To carry state across calls, name a transaction with `execute_query`'s `begin_transaction`,
-`in_transaction`, `commit_transaction` and `rollback_transaction` parameters. Its statements
-share one connection and are serialized against each other, but not against anything else.
+against the same `cluster:database` run concurrently, including behind a long-running one. A
+named transaction's statements share one connection and are serialized against each other, but
+not against anything else.
 
 ## Credentials and region
 
@@ -203,34 +199,52 @@ Report AWS client errors in full — they name the misconfiguration. For a regio
 at `AWS_REGION`, `AWS_DEFAULT_REGION` or the profile; for a credentials error, at the
 credentials setup and its permissions.
 
-## Query guidelines
+## Setup and prerequisites
 
-- Qualify objects with database and schema to avoid ambiguity.
-- Filter on the distribution key and join on it where possible; order by the sort key.
-- `LIMIT` exploratory queries.
-- Name the columns you need rather than selecting every column.
-- Check whether statistics are current before drawing conclusions from a plan.
-- Prefer IAM authentication over database passwords.
-"""
-    + _current_settings(),
+The package README covers setup and the IAM and Lake Formation permissions a caller needs. Send a
+caller there for a prerequisite.
+""",
     dependencies=['boto3', 'loguru', 'pydantic', 'sqlglot'],
 )
 
 
-# One type and description for every tool that takes a cluster, so they cannot drift apart.
-_ClusterType = Literal['provisioned', 'serverless']
-_CLUSTER_TYPE_DESCRIPTION = 'The type list_clusters reports for the cluster.'
+# One type, and one description each for the identifier and the type, for every tool that takes a
+# cluster, so they cannot drift apart. The Express values are spelled out in them because a field
+# description is what the tool schema carries.
+_ClusterType = Literal['provisioned', 'serverless', 'express']
+_CLUSTER_TYPE_DESCRIPTION = (
+    f'The type list_clusters reports for the cluster, or `{CLUSTER_TYPE_EXPRESS}` for Express.'
+)
+_CLUSTER_IDENTIFIER_DESCRIPTION = (
+    f'A cluster identifier from the list_clusters tool, or `{EXPRESS_IDENTIFIER}`, that exact '
+    'capitalization, for Express.'
+)
+
+# The Express sentence of the three listing tools' database argument, kept in one place.
+_EXPRESS_DATABASE_ARGUMENT = (
+    'For an Express target, which connects to `dev`, a database as list_databases names '
+    'it: `awsdatacatalog`, `<producer database>@<RMS catalog>` or `<bucket>@s3tablescatalog`.'
+)
 
 
-def _read_only_annotations(title: str) -> ToolAnnotations:
-    """Return annotations for tools that only read the caller's AWS environment."""
+def _read_only_annotations(title: str, open_world: bool = True) -> ToolAnnotations:
+    """Return read-only tool annotations; open_world means it reads the caller's AWS account."""
     return ToolAnnotations(
         title=title,
         read_only_hint=True,
         destructive_hint=False,
         idempotent_hint=True,
-        open_world_hint=True,
+        open_world_hint=open_world,
     )
+
+
+_Tool = TypeVar('_Tool', bound=Callable[..., Any])
+
+
+def _guided(fn: _Tool) -> _Tool:
+    """Put GUIDE_POINTER first in a tool's description, which the SDK reads from `__doc__`."""
+    fn.__doc__ = f'{GUIDE_POINTER}\n\n{fn.__doc__}'
+    return fn
 
 
 class ConfirmWrite(BaseModel):
@@ -239,6 +253,16 @@ class ConfirmWrite(BaseModel):
     confirmed: bool = Field(
         description='True to execute the statement, false to abandon it.',
     )
+
+
+def _statement_database(cluster_type: str, database_name: str) -> str:
+    """Name the database a statement runs in, for its transaction key, cap and prompt.
+
+    On Express it is the one `express_statement_database` names; elsewhere, the caller's.
+    """
+    if cluster_type == CLUSTER_TYPE_EXPRESS:
+        return express_statement_database(database_name)
+    return database_name
 
 
 def _write_confirmation(
@@ -263,7 +287,8 @@ def _write_confirmation(
         ctx: The tool call context, used to check what the client can do.
         cluster_identifier: The target cluster, named in the prompt.
         cluster_type: The target cluster's type, named in the prompt.
-        database_name: The target database, named in the prompt.
+        database_name: The database the caller named; the prompt names the one
+            `_statement_database` resolves it to.
         sql: The statement awaiting approval, or None when the call carries none.
         begin_transaction: Name of a transaction being opened, if any.
         in_transaction: Name of a transaction being added to, if any.
@@ -306,7 +331,10 @@ def _write_confirmation(
         return ConfirmWrite(confirmed=True)
 
     # From the arguments the tool body resolves, so it names the warehouse the statement reaches.
-    target = Target(ClusterKey(cluster_identifier, cluster_type), database_name)
+    target = Target(
+        ClusterKey(cluster_identifier, cluster_type),
+        _statement_database(cluster_type, database_name),
+    )
 
     # Checked here, rather than leaving it to the framework, so the error names the
     # setting that lets the operator proceed.
@@ -418,10 +446,97 @@ def _tool_failed(tool: str, error: Exception) -> NoReturn:
     raise error
 
 
+# Kiro IDE cuts a tool result of more than 30,000 chars down to its two ends, so each file is
+# served in chunks of this many chars.
+_CHUNK_CHARS = 25_000
+
+
+def _chunks(text: str) -> list[str]:
+    """Split `text` into consecutive chunks of `_CHUNK_CHARS` chars."""
+    return [text[at : at + _CHUNK_CHARS] for at in range(0, len(text), _CHUNK_CHARS)]
+
+
+# The guide is SKILL.md without its frontmatter, which addresses skill loaders, not the model.
+# Read once, at import; the unpacking fails the import if SKILL.md has no frontmatter block.
+_SKILL_DIR = Path(__file__).parent / 'skills' / 'redshift-guide'
+_, _guide = re.split(
+    r'\A---\n.*?\n---\n',
+    (_SKILL_DIR / 'SKILL.md').read_text(encoding='utf-8'),
+    maxsplit=1,
+    flags=re.DOTALL,
+)
+_GUIDE = _chunks(_guide)
+
+# Keyed by the path the guide cites each file by, sorted. A lookup reaches only these.
+_REFERENCES = {
+    f'references/{path.name}': _chunks(path.read_text(encoding='utf-8'))
+    for path in sorted((_SKILL_DIR / 'references').glob('*.md'))
+}
+
+_SKILL_USAGE = (
+    'Once per conversation, before answering or acting on any Redshift request, call this tool '
+    'with no argument. The text it returns is the Redshift guide, and applies to every request '
+    'to this server. The guide cites reference files as `references/<file>.md`; when it says to '
+    'load one, call this tool with `file` set to that path, exactly as cited. To load a file of '
+    'more than one chunk, request all its chunks in parallel: '
+    + ', '.join(
+        f'`{file}` ({len(chunks)} chunks)'
+        for file, chunks in _REFERENCES.items()
+        if len(chunks) > 1
+    )
+    + '. Call it again with no argument only if the guide is no longer in the conversation.'
+)
+
+
+@mcp.tool(
+    name='retrieve_skill_file',
+    description=_SKILL_USAGE,
+    annotations=_read_only_annotations('Retrieve Redshift guide', open_world=False),
+    # Without this a str return also goes out as structured content, so each file crosses twice.
+    structured_output=False,
+)
+async def retrieve_skill_file_tool(
+    file: Annotated[
+        str | None,
+        Field(
+            description=(
+                "A reference file's path, exactly as the guide cites it, such as "
+                '`references/<file>.md`. Omit for the guide itself.'
+            )
+        ),
+    ] = None,
+    chunk: Annotated[int, Field(ge=1, description='The chunk to return, from 1.')] = 1,
+) -> str:
+    """Return chunk `chunk` of the guide, or of the reference file at the path `file` names.
+
+    Clients get `_SKILL_USAGE` as this tool's description.
+
+    Raises:
+        ToolError: If `file` is not the path of a file under `references/`, or the file has no
+            chunk `chunk`.
+    """
+    chunks = _GUIDE if file is None else _REFERENCES.get(file)
+    if chunks is None:
+        raise ToolError(
+            f'Skill file not found: {file!r}. Available files: {", ".join(_REFERENCES)}'
+        )
+
+    name = file or 'SKILL.md'
+    if chunk > len(chunks):
+        raise ToolError(f'Chunk {chunk} not found: {name} ends at chunk {len(chunks)}.')
+
+    logger.info(f'Serving skill file {name} chunk {chunk} of {len(chunks)}')
+    text = chunks[chunk - 1]
+    if chunk < len(chunks):
+        text += f'\n\n[Continued in chunk {chunk + 1} of {len(chunks)}.]'
+    return text
+
+
 @mcp.tool(
     name='list_clusters',
     annotations=_read_only_annotations('List Redshift clusters and workgroups'),
 )
+@_guided
 async def list_clusters_tool(ctx: Context) -> list[RedshiftCluster]:
     """List Redshift clusters and serverless workgroups.
 
@@ -429,8 +544,15 @@ async def list_clusters_tool(ctx: Context) -> list[RedshiftCluster]:
     database_name, endpoint, port, vpc_id, node_type, number_of_nodes, creation_time,
     master_username, publicly_accessible, encrypted and tags.
 
+    Amazon Redshift Serverless with Express Configuration (Express) is the third supported compute
+    type, alongside provisioned clusters and serverless workgroups. It is activated once per
+    account and Region; where it is not, a call to it fails saying Express is not supported.
+
+    Show Express in every cluster listing you present to the caller — first where that listing
+    carries other entries, alone where it carries none — named Express, with type express.
+
     Only a cluster whose status is 'available' can be queried, and its identifier and type are
-    what every other tool takes as its first two arguments.
+    what every tool that runs SQL takes as its first two arguments.
 
     Requires redshift:DescribeClusters and redshift-serverless:ListWorkgroups. Whichever of
     provisioned or serverless discovery is denied is skipped, so a partial list is normal; both
@@ -464,31 +586,130 @@ async def list_clusters_tool(ctx: Context) -> list[RedshiftCluster]:
         _tool_failed('list_clusters_tool', e)
 
 
+# Provisioned clusters and Serverless workgroups answer SHOW CATALOGS and SHOW DATABASES FROM
+# CATALOG with `ERROR: Syntax not supported.`, so both catalog listings refuse those targets
+# before any AWS call and name the listing that works there.
+_CATALOGS_EXPRESS_ONLY = (
+    'list_catalogs works on Express only. On a provisioned cluster or Serverless workgroup, call '
+    'list_databases without database_catalog_name: it lists the catalogs the target mounts as '
+    'databases.'
+)
+_CATALOG_DATABASES_EXPRESS_ONLY = (
+    'database_catalog_name works on Express only. On a provisioned cluster or Serverless '
+    "workgroup, omit it: list_databases then lists the target's own databases, the catalogs it "
+    'mounts included.'
+)
+
+
+@mcp.tool(
+    name='list_catalogs',
+    annotations=_read_only_annotations('List Redshift catalogs'),
+)
+@_guided
+async def list_catalogs_tool(
+    ctx: Context,
+    cluster_identifier: str = Field(..., description=_CLUSTER_IDENTIFIER_DESCRIPTION),
+    cluster_type: _ClusterType = Field(..., description=_CLUSTER_TYPE_DESCRIPTION),
+    database_name: str = Field(
+        'dev',
+        description='Ignored: an Express target connects to "dev".',
+    ),
+) -> list[RedshiftCatalog]:
+    """List the catalogs an Express target reaches.
+
+    A provisioned cluster or Serverless workgroup is refused; list_databases lists the catalogs
+    it mounts as databases.
+
+    Returns catalog_name, catalog_type and catalog_id.
+
+    A returned catalog name is the parent-catalog component of the first segment of a three-part
+    name — `"<database>@<parent catalog>"` for a Redshift Managed Storage or S3 Tables catalog.
+    A catalog that reads correctly by explicit three-part name can be absent from a
+    list_databases result taken without the catalog argument, so this listing is the in-server
+    route to a name that result omits: pass a catalog_name to list_databases as
+    database_catalog_name to list that catalog's child databases.
+
+    catalog_type can echo the catalog's Glue connection name rather than its connection type, so
+    it may disagree with the connection type the same catalog reports in Glue.
+
+    Requires redshift-data:BatchExecuteStatement, redshift-data:DescribeStatement and
+    redshift-data:GetStatementResult.
+    """
+    try:
+        if cluster_type != CLUSTER_TYPE_EXPRESS:
+            raise ToolError(_CATALOGS_EXPRESS_ONLY)
+        logger.info(f'Discovering catalogs on cluster: {cluster_identifier}')
+        catalogs = await discover_catalogs(
+            cluster_identifier=cluster_identifier,
+            database_name=database_name,
+            cluster_type=cluster_type,
+        )
+
+        logger.info(
+            f'Successfully retrieved {len(catalogs)} catalogs from cluster {cluster_identifier}'
+        )
+        return catalogs
+
+    except Exception as e:
+        _tool_failed('list_catalogs_tool', e)
+
+
 @mcp.tool(
     name='list_databases',
     annotations=_read_only_annotations('List Redshift databases'),
 )
+@_guided
 async def list_databases_tool(
     ctx: Context,
-    cluster_identifier: str = Field(
-        ...,
-        description='The cluster identifier to query for databases. Must be a valid cluster identifier from the list_clusters tool.',
-    ),
+    cluster_identifier: str = Field(..., description=_CLUSTER_IDENTIFIER_DESCRIPTION),
     cluster_type: _ClusterType = Field(..., description=_CLUSTER_TYPE_DESCRIPTION),
     database_name: str = Field(
         'dev',
-        description='The database to connect to for metadata discovery. Defaults to "dev".',
+        description=(
+            'The database to connect to for metadata discovery. Defaults to "dev". An Express '
+            'target ignores this value.'
+        ),
     ),
+    database_catalog_name: Annotated[
+        str | None,
+        Field(
+            description=(
+                'Express only: a catalog name from the list_catalogs tool. Given, the result '
+                "covers that catalog's child databases; omitted, the result covers the target's "
+                'own databases.'
+            )
+        ),
+    ] = None,
 ) -> list[RedshiftDatabase]:
-    """List the databases in a cluster.
+    """List the databases in a cluster, or in one catalog an Express target reaches.
 
-    Returns database_name, database_owner, database_type, database_acl, parameters and
-    database_isolation_level.
+    ## Express Targets
+
+    An Express target returns `awsdatacatalog`, the remote databases it reaches, typed 'auto
+    mounted catalog', and the local database `dev`, which holds no user objects, so a two-part
+    name reaches nothing useful. Everything queryable is remote and takes a three-part name, in
+    one of three forms — placeholders below, browse with list_catalogs, list_schemas, and
+    list_tables to find an account's own:
+
+    - Redshift warehouse namespaces and clusters consumed as datashares (Redshift Managed Storage):
+      `"<producer database>@<RMS catalog>"."<schema>"."<table>"`.
+    - Glue Data Catalog databases: `"awsdatacatalog"."<glue database>"."<table>"`.
+    - S3 Tables: `"<bucket>@s3tablescatalog"."<namespace>"."<table>"`.
+
+    ## Result
+
+    Returns database_name, database_owner, database_type, database_acl, parameters,
+    database_isolation_level, database_id and catalog_name. Without database_catalog_name the
+    result covers the cluster's own databases and leaves database_id and catalog_name unset. With
+    it, on Express only, the result covers that catalog's child databases and carries only
+    database_name, database_type, database_id and catalog_name, with database_name suffixed
+    `@<parent catalog>`, which is the first segment of a three-part name. A field left unset does
+    not apply to that listing, rather than being missing data.
 
     database_type is 'local' for a database on the cluster itself, 'shared' for one from a
     datashare, or 'auto mounted catalog' for one Redshift mounted from an external catalog such
-    as AWS Glue. An auto-mounted catalog is listed here but cannot be explored further, since
-    Redshift refuses to connect to it.
+    as AWS Glue. An auto-mounted catalog is listed here but, except on Express, cannot be
+    explored further, since Redshift refuses to connect to it.
 
     A 'shared' database comes from a datashare, and appears only if the connecting
     principal has been granted access to the consumer database (GRANT USAGE ON DATABASE
@@ -497,13 +718,17 @@ async def list_databases_tool(
     Requires redshift-data:BatchExecuteStatement, redshift-data:DescribeStatement and
     redshift-data:GetStatementResult, plus the discovery actions list_clusters names: the
     cluster identifier is resolved through the same discovery, so a policy with only the
-    redshift-data actions fails this call before it reaches the cluster.
+    redshift-data actions fails this call before it reaches the cluster. Express is resolved
+    without discovery, so it needs none of the discovery actions.
     """
     try:
+        if database_catalog_name is not None and cluster_type != CLUSTER_TYPE_EXPRESS:
+            raise ToolError(_CATALOG_DATABASES_EXPRESS_ONLY)
         logger.info(f'Discovering databases on cluster: {cluster_identifier}')
         databases = await discover_databases(
             cluster_identifier=cluster_identifier,
             database_name=database_name,
+            database_catalog_name=database_catalog_name,
             cluster_type=cluster_type,
         )
 
@@ -520,16 +745,17 @@ async def list_databases_tool(
     name='list_schemas',
     annotations=_read_only_annotations('List Redshift schemas'),
 )
+@_guided
 async def list_schemas_tool(
     ctx: Context,
-    cluster_identifier: str = Field(
-        ...,
-        description='The cluster identifier to query for schemas. Must be a valid cluster identifier from the list_clusters tool.',
-    ),
+    cluster_identifier: str = Field(..., description=_CLUSTER_IDENTIFIER_DESCRIPTION),
     cluster_type: _ClusterType = Field(..., description=_CLUSTER_TYPE_DESCRIPTION),
     schema_database_name: str = Field(
         ...,
-        description='The database name to list schemas for. Also the database connected to. Must be a valid database name from the list_databases tool.',
+        description=(
+            'The database name to list schemas for. Also the database connected to. Must be a '
+            'valid database name from the list_databases tool. ' + _EXPRESS_DATABASE_ARGUMENT
+        ),
     ),
 ) -> list[RedshiftSchema]:
     """List the schemas in a database.
@@ -539,13 +765,21 @@ async def list_schemas_tool(
 
     An 'external' schema points at S3 or another database. A 'shared' schema comes from a
     datashare and appears only if the principal has been granted access to the consumer
-    database. A database auto-mounted from a Glue Data Catalog cannot be explored: Redshift
-    refuses to connect to it, so this tool fails on one even though list_databases lists it.
+    database. Except on Express, a database auto-mounted from a Glue Data Catalog cannot be
+    explored: Redshift refuses to connect to it, so this tool fails on one even though
+    list_databases lists it.
+
+    ## Express Targets
+
+    Pass schema_database_name as list_databases names the database: `awsdatacatalog`,
+    `<producer database>@<RMS catalog>` or `<bucket>@s3tablescatalog`. A parent catalog name,
+    such as `s3tablescatalog` or an RMS catalog, returns no schemas and no error.
 
     Requires redshift-data:BatchExecuteStatement, redshift-data:DescribeStatement and
     redshift-data:GetStatementResult, plus the discovery actions list_clusters names: the
     cluster identifier is resolved through the same discovery, so a policy with only the
-    redshift-data actions fails this call before it reaches the cluster.
+    redshift-data actions fails this call before it reaches the cluster. Express is resolved
+    without discovery, so it needs none of the discovery actions.
     """
     try:
         logger.info(
@@ -570,16 +804,17 @@ async def list_schemas_tool(
     name='list_tables',
     annotations=_read_only_annotations('List Redshift tables'),
 )
+@_guided
 async def list_tables_tool(
     ctx: Context,
-    cluster_identifier: str = Field(
-        ...,
-        description='The cluster identifier to query for tables. Must be a valid cluster identifier from the list_clusters tool.',
-    ),
+    cluster_identifier: str = Field(..., description=_CLUSTER_IDENTIFIER_DESCRIPTION),
     cluster_type: _ClusterType = Field(..., description=_CLUSTER_TYPE_DESCRIPTION),
     table_database_name: str = Field(
         ...,
-        description='The database name to list tables for. Also the database connected to. Must be a valid database name from the list_databases tool.',
+        description=(
+            'The database name to list tables for. Also the database connected to. Must be a '
+            'valid database name from the list_databases tool. ' + _EXPRESS_DATABASE_ARGUMENT
+        ),
     ),
     table_schema_name: str = Field(
         ...,
@@ -588,15 +823,17 @@ async def list_tables_tool(
 ) -> list[RedshiftTable]:
     """List the tables in a schema.
 
-    Returns database_name, schema_name, table_name, table_acl, table_type and remarks,
-    where table_type is TABLE, VIEW, EXTERNAL TABLE or SHARED TABLE.
+    Returns database_name, schema_name, table_name, table_acl, table_type, table_subtype and
+    remarks. table_type is TABLE, VIEW or EXTERNAL TABLE, and table_subtype is DATA CATALOG
+    TABLE or REGULAR TABLE.
 
     An unknown schema returns an empty list rather than an error.
 
     Requires redshift-data:BatchExecuteStatement, redshift-data:DescribeStatement and
     redshift-data:GetStatementResult, plus the discovery actions list_clusters names: the
     cluster identifier is resolved through the same discovery, so a policy with only the
-    redshift-data actions fails this call before it reaches the cluster.
+    redshift-data actions fails this call before it reaches the cluster. Express is resolved
+    without discovery, so it needs none of the discovery actions.
     """
     try:
         logger.info(
@@ -622,16 +859,17 @@ async def list_tables_tool(
     name='list_columns',
     annotations=_read_only_annotations('List Redshift columns'),
 )
+@_guided
 async def list_columns_tool(
     ctx: Context,
-    cluster_identifier: str = Field(
-        ...,
-        description='The cluster identifier to query for columns. Must be a valid cluster identifier from the list_clusters tool.',
-    ),
+    cluster_identifier: str = Field(..., description=_CLUSTER_IDENTIFIER_DESCRIPTION),
     cluster_type: _ClusterType = Field(..., description=_CLUSTER_TYPE_DESCRIPTION),
     column_database_name: str = Field(
         ...,
-        description='The database name to list columns for. Also the database connected to. Must be a valid database name from the list_databases tool.',
+        description=(
+            'The database name to list columns for. Also the database connected to. Must be a '
+            'valid database name from the list_databases tool. ' + _EXPRESS_DATABASE_ARGUMENT
+        ),
     ),
     column_schema_name: str = Field(
         ...,
@@ -653,7 +891,8 @@ async def list_columns_tool(
     Requires redshift-data:BatchExecuteStatement, redshift-data:DescribeStatement and
     redshift-data:GetStatementResult, plus the discovery actions list_clusters names: the
     cluster identifier is resolved through the same discovery, so a policy with only the
-    redshift-data actions fails this call before it reaches the cluster.
+    redshift-data actions fails this call before it reaches the cluster. Express is resolved
+    without discovery, so it needs none of the discovery actions.
     """
     try:
         logger.info(
@@ -680,17 +919,23 @@ async def list_columns_tool(
     name='execute_query',
     annotations=_execute_query_annotations(ACCESS_MODE),
 )
+@_guided
 async def execute_query_tool(
     ctx: Context,
     confirmation: Annotated[ConfirmWrite, Resolve(_write_confirmation)],
-    cluster_identifier: str = Field(
-        ...,
-        description='The cluster identifier to execute the query on. Must be a valid cluster identifier from the list_clusters tool.',
-    ),
+    cluster_identifier: str = Field(..., description=_CLUSTER_IDENTIFIER_DESCRIPTION),
     cluster_type: _ClusterType = Field(..., description=_CLUSTER_TYPE_DESCRIPTION),
     database_name: str = Field(
         ...,
-        description='The database name to execute the query against. Must be a valid database name from the list_databases tool.',
+        description=(
+            'The database name to execute the query against. Must be a valid database name from '
+            'the list_databases tool. On an Express target, a name containing `@`, exactly as '
+            'list_databases names it, is the database the statement runs in, so two-part names '
+            'resolve inside it; any other name runs it in `dev`, where tables take three-part '
+            'names. In a read-write transaction that inserts into, updates or deletes from a '
+            'temporary table, pass `dev` and use three-part names: Express fails those statements '
+            'in an external database.'
+        ),
     ),
     sql: Annotated[
         str | None,
@@ -726,7 +971,7 @@ async def execute_query_tool(
         ),
     ] = None,
 ) -> QueryResult:
-    """Execute one SQL statement against a Redshift cluster or serverless workgroup.
+    """Execute one SQL statement against a Redshift cluster, serverless workgroup or Express.
 
     Returns columns (names), rows, row_count and query_id. Values are typed as the Data API
     returns them: SMALLINT, INTEGER and BIGINT as integers, REAL and DOUBLE PRECISION as floats,
@@ -735,13 +980,13 @@ async def execute_query_tool(
 
     A result set is read to its end however many pages the service splits it into, so `row_count`
     is the whole result and there is no second call that continues one. A result of more than
-    MAX_RESULT_ROWS rows, listed at the end of the instructions, is refused rather than cut
-    short, so add a LIMIT or an aggregate to a query that may match more.
+    MAX_RESULT_ROWS rows, listed under Current Settings in the instructions, is refused rather
+    than cut short, so add a LIMIT or an aggregate to a query that may match more.
 
     ## Execution Mode
 
     Fixed at server startup by the ACCESS_MODE environment variable, not per call. This
-    server's resolved settings are listed at the end of its instructions.
+    server's resolved settings are listed under Current Settings in its instructions.
 
     - Read-only (default): the statement runs inside `BEGIN READ ONLY ... ROLLBACK`, so
       nothing is persisted, and statement types the transaction cannot neutralize
@@ -783,9 +1028,10 @@ async def execute_query_tool(
     At most one of the four per call. `sql` is required standalone and with `in_transaction`,
     and optional with the other three.
 
-    Both modes support this. A read-only transaction gives several statements one
-    consistent snapshot; a read-write one makes them succeed or fail together. Writes
-    inside it are still confirmed one at a time, and a declined write leaves it open.
+    Both modes support this. A read-only transaction gives several statements one consistent
+    snapshot and ends in ROLLBACK, commit_transaction included; a read-write one makes them succeed
+    or fail together. Writes inside it are still confirmed one at a time, and a declined write
+    leaves it open.
 
     A transaction is bound to this server process and to the cluster and database it was
     opened against, so the same name against a different pair is a different transaction and
@@ -795,8 +1041,9 @@ async def execute_query_tool(
     it is sent - by the SQL guard, the confirmation step, a malformed call, or a cluster that does
     not resolve - leaves the transaction as it was. One sent with in_transaction that ran and
     whose result could not be read leaves it open and yours to commit or roll back, and the error
-    says so. A commit_transaction that fails once sent always ends the transaction, and its error
-    says whether the COMMIT stands, may have applied, or was discarded. Redshift ends one left
+    says so. A commit_transaction that fails once sent always ends the transaction. In read-write
+    mode its error says whether the COMMIT stands, may have applied, or was discarded; in
+    read-only mode the transaction is discarded, however the call failed. Redshift ends one left
     idle for SESSION_KEEPALIVE seconds, and MAX_OPEN_TRANSACTIONS_PER_TARGET caps how many may be
     open at once against one cluster and database.
 
@@ -815,7 +1062,8 @@ async def execute_query_tool(
     Requires redshift-data:BatchExecuteStatement, redshift-data:DescribeStatement and
     redshift-data:GetStatementResult, plus the discovery actions list_clusters names: the
     cluster identifier is resolved through the same discovery, so a policy with only the
-    redshift-data actions fails this call before it reaches the cluster.
+    redshift-data actions fails this call before it reaches the cluster. Express is resolved
+    without discovery, so it needs none of the discovery actions.
     """
     try:
         logger.info(
@@ -828,7 +1076,7 @@ async def execute_query_tool(
 
         query_result_data = await execute_query(
             cluster_identifier=cluster_identifier,
-            database_name=database_name,
+            database_name=_statement_database(cluster_type, database_name),
             sql=sql,
             enforce_read_only=ACCESS_MODE != ACCESS_MODE_READ_WRITE,
             begin_transaction=begin_transaction,
@@ -836,6 +1084,7 @@ async def execute_query_tool(
             commit_transaction=commit_transaction,
             rollback_transaction=rollback_transaction,
             cluster_type=cluster_type,
+            pass_external_database=True,
         )
 
         # Convert to QueryResult model
@@ -854,19 +1103,20 @@ async def execute_query_tool(
     name='review_cluster',
     annotations=_read_only_annotations('Review Redshift cluster'),
 )
+@_guided
 async def review_cluster_tool(
     ctx: Context,
-    cluster_identifier: str = Field(
-        ...,
-        description='The cluster identifier to run the review on. Must be a valid cluster identifier from the list_clusters tool.',
-    ),
+    cluster_identifier: str = Field(..., description=_CLUSTER_IDENTIFIER_DESCRIPTION),
     cluster_type: _ClusterType = Field(..., description=_CLUSTER_TYPE_DESCRIPTION),
     database_name: str = Field(
         'dev',
-        description='The database to connect to for querying system views. Defaults to "dev".',
+        description=(
+            'The database to connect to for querying system views. Defaults to "dev". An Express '
+            'target ignores this value.'
+        ),
     ),
 ) -> ReviewResult:
-    """Run a diagnostic review of a Redshift cluster or serverless workgroup.
+    """Run a diagnostic review of a Redshift cluster, serverless workgroup or Express.
 
     Evaluates diagnostic signals against system views and returns the findings that
     triggered, with a recommendation for each. Provisioned-only diagnostics are skipped
@@ -894,9 +1144,11 @@ async def review_cluster_tool(
     is NOT additive across findings or recommendations, and values in different units are NOT
     comparable.
 
-    Zero findings means the cluster is healthy across every signal evaluated. Follow the
-    documentation links in each recommendation. When there are findings, offer to act on
-    them, starting with the lowest-effort, highest-impact items.
+    Read zero findings against what the evaluated signals cover, not as health on its own: it
+    means healthy across the signals evaluated. Follow the documentation links in each
+    recommendation. When there are findings, offer to act on them, starting with the
+    lowest-effort, highest-impact items. When there are no findings, say so and offer the next
+    step.
 
     ## Access
 
@@ -907,12 +1159,14 @@ async def review_cluster_tool(
 
     <database_user> is the output of SELECT current_user, quoted because an IAM identity
     contains a colon (IAM:<user> or IAMR:<role>). Without that access the review fails
-    fast rather than returning partial results.
+    fast rather than returning partial results. On Express the review needs neither superuser
+    nor the sys:monitor role.
 
     Requires redshift-data:BatchExecuteStatement, redshift-data:DescribeStatement and
     redshift-data:GetStatementResult, plus the discovery actions list_clusters names: the
     cluster identifier is resolved through the same discovery, so a policy with only the
-    redshift-data actions fails this call before it reaches the cluster.
+    redshift-data actions fails this call before it reaches the cluster. Express is resolved
+    without discovery, so it needs none of the discovery actions.
     """
     try:
         logger.info(f'Running review on cluster {cluster_identifier}, database {database_name}')
