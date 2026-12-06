@@ -67,6 +67,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `create_job` now waits for the job to leave `CREATED`, `STARTING` and
+  `ASSESSING` before returning, as documented. It read the status from
+  `job.status`, which GetJob never returns (the status is at
+  `job.statusDetails.status`), so it stopped after the first poll. Clients then
+  sent chat messages to jobs that were still starting and got "the agent is
+  still starting up" replies. `get_job_status` had the same bug: its
+  `_pollingGuidance.jobStatus` was always `UNKNOWN` and `isTerminal` was always
+  `false`. Both now read `statusDetails.status`.
 - `create_connector` now returns a reachable `verificationLink` in AWS
   GovCloud. The link was built against the commercial console
   (`console.aws.amazon.com`), which does not serve the `aws-us-gov` partition,

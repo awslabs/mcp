@@ -118,6 +118,18 @@ not always obvious from the entries below.
 
 ### Security
 
+- Block dynamic SQL-string executors in the parser-based SQL guard, closing a
+  denylist bypass. Functions that take a SQL statement as a text argument and
+  run it through SPI — `query_to_xml`, `query_to_xmlschema`,
+  `query_to_xml_and_xmlschema`, `ts_stat`, and `ts_rewrite` in core, plus
+  `crosstab`, `connectby` (contrib `tablefunc`) and `xpath_table` (contrib
+  `xml2`) when installed — previously let a denylisted call hidden in that
+  argument (for example `query_to_xml('SELECT pg_read_file(''/etc/passwd'')', …)`)
+  pass the guard in both read-only and write mode, because the inner statement
+  is an opaque string literal the node-based checks never inspect. They are now
+  in `DANGEROUS_FUNCTIONS` and rejected in both modes. As defense-in-depth this
+  remains a denylist: an unlisted or user-defined executor is still gated only
+  by the least-privilege database role, which stays the authoritative control.
 - Enforce strict TLS on direct (psycopg / PG Wire) connections: the server now
   connects with `sslmode=verify-full`, closing an opportunistic-TLS downgrade
   and missing-certificate-verification gap (libpq previously defaulted to

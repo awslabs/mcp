@@ -16,8 +16,9 @@
 
 import pytest
 import sqlglot
+from awslabs.redshift_mcp_server.clusters import resolve_cluster
 from awslabs.redshift_mcp_server.models import RedshiftCluster
-from awslabs.redshift_mcp_server.review.definitions import SIGNAL_EVALUATION_SQL
+from awslabs.redshift_mcp_server.review.definitions import SIGNAL_EVALUATION_SQL, SIGNAL_UNITS
 from awslabs.redshift_mcp_server.review.executor import review_cluster
 from helpers import _fake_cluster
 from mcp.server.mcpserver.exceptions import ToolError
@@ -25,10 +26,24 @@ from sqlglot import exp
 from unittest.mock import AsyncMock
 
 
+# The Express entry as shipped. Its SQL is what the Express review asserts reached the engine,
+# rather than the executor's own record of which query it ran; the entry as a whole is what
+# TestExpressSignalDefinition observes.
+_EXPRESS_SIGNAL_NAME = 'ExpressAvailability'
+_EXPRESS_SIGNAL_ENTRY = next(
+    entry for entry in SIGNAL_EVALUATION_SQL if entry[0] == _EXPRESS_SIGNAL_NAME
+)
+_EXPRESS_SIGNAL_SCOPE = _EXPRESS_SIGNAL_ENTRY[1]
+_EXPRESS_SIGNAL_SQL = _EXPRESS_SIGNAL_ENTRY[2]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('cluster_type', ['provisioned', 'serverless'])
 async def test_a_review_runs_every_query_scoped_to_all(cluster_type):
-    """Seven of the twelve queries apply to every cluster; skipped, the review looked complete."""
+    """Seven of the thirteen queries apply to every provisioned cluster and serverless workgroup.
+
+    Skipped, the review looked complete.
+    """
     scoped_to_all = {name for name, scope, _ in SIGNAL_EVALUATION_SQL if scope == 'all'}
     assert scoped_to_all
 
@@ -140,6 +155,40 @@ def _make_sql_recorder():
 
 
 # ---------------------------------------------------------------------------
+# Shared resolution seam
+# ---------------------------------------------------------------------------
+
+
+class TestSharedResolutionSeam:
+    """The review resolves through the same seam as every other tool that takes a cluster."""
+
+    @pytest.mark.asyncio
+    async def test_unmatched_identifier_names_the_token_verbatim(self, mocker):
+        """A recapitalized token learns the canonical value through review_cluster too.
+
+        The real resolver is injected, so the refusal comes from the shared seam rather than
+        from a fake that would only echo what the test wrote.
+        """
+        mocker.patch(
+            'awslabs.redshift_mcp_server.clusters.discover_clusters',
+            side_effect=AssertionError('Express was looked up'),
+        )
+        execute_query_func = AsyncMock()
+
+        with pytest.raises(ToolError) as raised:
+            await review_cluster(
+                cluster_identifier='express',
+                cluster_type='express',
+                execute_query_func=execute_query_func,
+                resolve_cluster_func=resolve_cluster,
+            )
+
+        # Literal rather than EXPRESS_IDENTIFIER: the claim is about the characters a caller types.
+        assert "the identifier 'Express' exactly" in str(raised.value)
+        execute_query_func.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
 # Serverless exclusion
 # ---------------------------------------------------------------------------
 
@@ -197,6 +246,104 @@ class TestServerlessExclusion:
 
 
 # ---------------------------------------------------------------------------
+# Express review
+# ---------------------------------------------------------------------------
+
+
+class TestExpressReview:
+    """An Express review evaluates its one signal and reports work done, not nothing."""
+
+    @pytest.mark.asyncio
+    async def test_express_review_evaluates_one_signal_and_finds_nothing(self):
+        """The Express scope selects one signal, which runs and asserts nothing.
+
+        The fake supplies the row the Express signal returns - count 1, a NULL recommendation
+        id, and the branch label - so the empty findings list is that signal's declared outcome
+        rather than a consequence of a loop that never ran. A fake returning no rows would
+        produce the same empty lists for the wrong reason.
+        """
+        execute_query_func = AsyncMock(
+            return_value=_make_response([(1, None, 'Express availability')])
+        )
+        progress_calls: list[tuple[int, int]] = []
+
+        async def _progress(current, total):
+            progress_calls.append((current, total))
+
+        result = await review_cluster(
+            cluster_identifier='Express',
+            cluster_type='express',
+            execute_query_func=execute_query_func,
+            resolve_cluster_func=AsyncMock(
+                return_value=_cluster(identifier='Express', cluster_type='express', node_type=None)
+            ),
+            progress_reporter_func=_progress,
+        )
+
+        assert result.signals_evaluated == 1
+        assert result.queries_executed == ['ExpressAvailability']
+        # The SQL that reached the engine, not merely the recorded name: queries_executed is the
+        # executor's own bookkeeping. Byte-identical to the shipped entry also pins the render
+        # pass: Express has no node type, so sql.format() renders 'unknown', which can only
+        # reach the text through a brace this entry has none of.
+        assert execute_query_func.await_count == 1
+        query = execute_query_func.await_args_list[0].kwargs
+        assert query['sql'] == _EXPRESS_SIGNAL_SQL
+        # Sent to Express, as this server's own SQL.
+        assert (query['cluster_identifier'], query['cluster_type']) == ('Express', 'express')
+        assert query['enforce_read_only'] is False
+        assert progress_calls == [(1, 1)]
+        # Empty because row[1] is NULL, making the executor's `count > 0 and rec_id` test
+        # false. The assertions above are what separate that outcome from an empty selection.
+        assert result.findings == []
+        assert result.recommendations == []
+
+
+# ---------------------------------------------------------------------------
+# Express signal definition
+# ---------------------------------------------------------------------------
+
+
+class TestExpressSignalDefinition:
+    """The shipped Express entry declares a row that raises no finding.
+
+    Its own class rather than a case in TestExpressReview because the subject differs: the tests
+    above drive the executor with rows the test itself writes, so the entry's declared
+    recommendation id is observed by nothing there, and a real id in its place would leave those
+    tests green. These read the entry and run no executor.
+    """
+
+    def test_scope_tag_is_express(self):
+        """Tagged so an Express target selects it and no other type does."""
+        assert _EXPRESS_SIGNAL_SCOPE == 'express'
+
+    def test_select_list_declares_null_in_the_recommendation_position(self):
+        """Three columns, the second SQL NULL, so the executor records no finding.
+
+        Parsed rather than text-matched: the claim is about what the second projection is, which
+        survives rewrapping the select list, recasing `NULL` and editing the comments, while a
+        real identifier in that position parses as a literal and fails here.
+        """
+        select = sqlglot.parse_one(_EXPRESS_SIGNAL_SQL, read='redshift')
+
+        assert isinstance(select, exp.Select)
+        # Three, so the executor binds row[2] directly rather than through its `len(row) > 2`
+        # fallback to the query name.
+        assert len(select.expressions) == 3
+        assert isinstance(select.expressions[1].unalias(), exp.Null)
+
+    def test_render_pass_leaves_the_sql_byte_identical(self):
+        """No brace to substitute, so the node type Express lacks cannot reach it."""
+        assert '{' not in _EXPRESS_SIGNAL_SQL
+        assert '}' not in _EXPRESS_SIGNAL_SQL
+        assert _EXPRESS_SIGNAL_SQL.format(node_type='ra3.xlplus') == _EXPRESS_SIGNAL_SQL
+
+    def test_entry_declares_no_unit(self):
+        """The signal builds no finding, so a unit would name a count nothing carries."""
+        assert _EXPRESS_SIGNAL_NAME not in SIGNAL_UNITS
+
+
+# ---------------------------------------------------------------------------
 # Identifier handling
 # ---------------------------------------------------------------------------
 
@@ -226,7 +373,7 @@ class TestClusterType:
         assert recorded
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('cluster_type', ['provisioned', 'serverless'])
+    @pytest.mark.parametrize('cluster_type', ['provisioned', 'serverless', 'express'])
     async def test_every_query_carries_the_given_type(self, cluster_type):
         """Each carries the review's identifier and type, so none reaches another warehouse."""
         targets: list[tuple[str, str]] = []

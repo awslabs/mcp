@@ -20,6 +20,10 @@ import re
 import time
 from awslabs.redshift_mcp_server import redshift as redshift_module
 from awslabs.redshift_mcp_server.consts import (
+    CLUSTER_TYPE_EXPRESS,
+    CLUSTER_TYPE_PROVISIONED,
+    CLUSTER_TYPE_SERVERLESS,
+    EXPRESS_IDENTIFIER,
     MAX_SQL_LEN,
     QUERY_LONG_POLL,
 )
@@ -38,6 +42,7 @@ from awslabs.redshift_mcp_server.redshift import (
     _read_result,
     _resolve_transaction_action,
     _settle_statement,
+    _target_params,
     execute_query,
     execute_standalone_statement,
 )
@@ -59,6 +64,26 @@ from typing import Any
 
 # What `_fake_cluster()` is keyed as: its identifier and type.
 _CLUSTER = ClusterKey('test-cluster', 'provisioned')
+
+# A service failure with the detail a caller acts on: the action, the resource and the engine's
+# trailing fields, punctuated enough that a reworded or trimmed copy would show.
+_SERVICE_ERROR = (
+    'ERROR: User IAMR:Admin is not authorized to perform: glue:GetDatabases on '
+    'resource: arn:aws:glue:us-east-1:123456789012:catalog because no '
+    'identity-based policy allows the glue:GetDatabases action; code: 1009; '
+    'process: padbmaster'
+)
+
+# One cluster of each type, and how a failure on it names it.
+_NAMED_CLUSTERS = pytest.mark.parametrize(
+    ('cluster', 'named'),
+    [
+        (_fake_cluster(), 'test-cluster (provisioned)'),
+        (_fake_cluster(identifier='test-wg', type='serverless'), 'test-wg (serverless)'),
+        (_fake_cluster(identifier='Express', type='express'), 'Express (express)'),
+    ],
+    ids=['provisioned', 'serverless', 'express'],
+)
 
 
 class TestExecuteProtectedStatement:
@@ -346,7 +371,9 @@ class TestExecuteProtectedStatement:
                 'test-cluster', 'provisioned', 'test-db', 'SELECT * FROM nope'
             )
 
-        assert str(raised.value) == 'Statement failed: ERROR: relation "nope" does not exist'
+        assert str(raised.value) == (
+            'Statement failed on test-cluster (provisioned): ERROR: relation "nope" does not exist'
+        )
 
     @pytest.mark.asyncio
     async def test_a_batch_that_aborted_is_a_failure(self, mocker):
@@ -368,7 +395,10 @@ class TestExecuteProtectedStatement:
             ),
         )
 
-        with pytest.raises(ToolError, match='Statement failed: Query was cancelled'):
+        with pytest.raises(
+            ToolError,
+            match=re.escape('Statement failed on test-cluster (provisioned): Query was cancelled'),
+        ):
             await execute_standalone_statement(
                 'test-cluster', 'provisioned', 'test-db', 'SELECT 1'
             )
@@ -415,7 +445,10 @@ class TestExecuteProtectedStatement:
             return_value=_fake_batch(['FINISHED', 'FINISHED', {'status': 'ABORTED'}, 'FINISHED']),
         )
 
-        with pytest.raises(ToolError, match='Statement failed: Unknown error'):
+        with pytest.raises(
+            ToolError,
+            match=re.escape('Statement failed on test-cluster (provisioned): Unknown error'),
+        ):
             await execute_standalone_statement(
                 'test-cluster', 'provisioned', 'test-db', 'SELECT 1'
             )
@@ -535,13 +568,39 @@ class TestExecuteBatch:
             ],
         )
 
-        with pytest.raises(ToolError, match='Statement failed: ERROR: syntax error'):
+        with pytest.raises(
+            ToolError,
+            match=re.escape('Statement failed on test-cluster (provisioned): ERROR: syntax error'),
+        ):
             await _execute_batch_for_statement(
                 _fake_cluster(),
                 'test-db',
                 ['BEGIN READ ONLYY', 'CREATE TABLE t (i int)'],
                 caller_index=1,
             )
+
+    @pytest.mark.asyncio
+    @_NAMED_CLUSTERS
+    async def test_a_failure_names_the_cluster_and_quotes_the_service(
+        self, mocker, cluster, named
+    ):
+        """A caller who addressed several clusters can tell which failed, whatever its type.
+
+        Asserted on the whole message: one that named the cluster but reworded or trimmed the
+        service's text would pass a containment check and lose the detail a caller acts on. The
+        raised message quotes that text whole.
+        """
+        self._data_client(
+            mocker,
+            describes=[_fake_batch([{'status': 'FAILED', 'error': _SERVICE_ERROR}, 'FINISHED'])],
+        )
+
+        with pytest.raises(ToolError) as raised:
+            await _execute_batch_for_statement(
+                cluster, 'test-db', ['SELECT 1', 'ROLLBACK'], caller_index=0
+            )
+
+        assert str(raised.value) == f'Statement failed on {named}: {_SERVICE_ERROR}'
 
     @pytest.mark.asyncio
     async def test_an_accepted_batch_clears_its_clusters_latch(self, mocker):
@@ -3874,7 +3933,11 @@ class TestExecuteSingleStatement:
         )
 
         with pytest.raises(
-            ToolError, match='Statement failed: FATAL: database "test-db" does not exist'
+            ToolError,
+            match=re.escape(
+                'Statement failed on test-cluster (provisioned): '
+                'FATAL: database "test-db" does not exist'
+            ),
         ):
             await _execute_statement_fallback_no_batch(_fake_cluster(), 'test-db', 'SELECT 1')
 
@@ -3909,7 +3972,10 @@ class TestExecuteSingleStatement:
             describe={'Id': 'stmt-id', 'Status': 'ABORTED', 'Error': 'Query was cancelled'},
         )
 
-        with pytest.raises(ToolError, match='Statement failed: Query was cancelled'):
+        with pytest.raises(
+            ToolError,
+            match=re.escape('Statement failed on test-cluster (provisioned): Query was cancelled'),
+        ):
             await _execute_statement_fallback_no_batch(_fake_cluster(), 'test-db', 'SELECT 1')
 
     @pytest.mark.asyncio
@@ -3955,6 +4021,21 @@ class TestExecuteSingleStatement:
             await _execute_statement_fallback_no_batch(
                 _fake_cluster(), 'test-db', 'SELECT * FROM nope'
             )
+
+    @pytest.mark.asyncio
+    @_NAMED_CLUSTERS
+    async def test_a_failure_names_the_cluster_and_quotes_the_service(
+        self, mocker, cluster, named
+    ):
+        """Worded as the batch path words it, so this path names its cluster too."""
+        self._data_client(
+            mocker, describe={'Id': 'stmt-id', 'Status': 'FAILED', 'Error': _SERVICE_ERROR}
+        )
+
+        with pytest.raises(ToolError) as raised:
+            await _execute_statement_fallback_no_batch(cluster, 'test-db', 'SELECT 1')
+
+        assert str(raised.value) == f'Statement failed on {named}: {_SERVICE_ERROR}'
 
     @pytest.mark.asyncio
     async def test_an_unknown_cluster_type_is_our_bug(self, mocker):
@@ -4389,3 +4470,576 @@ class TestGuaranteesNothingElsePins:
 
         assert settled['Status'] == 'ABORTED'
         assert client.describe_statement.call_count == 1
+
+
+# What the service receives for Express, as literals so a changed constant fails here.
+_EXPRESS_ADDRESSING = {'WorkgroupName': 'express-default', 'Database': 'dev'}
+
+
+# Both arms ride in one table, as discovery and review_cluster address a target: Express takes
+# its workgroup and `dev` whatever database is passed, an external one included, the other two
+# the database passed. 'test-cluster:dev' carries the ':' a joined target key separates on, so
+# parameters parsed from such a key rather than read from the fields fail on it.
+@pytest.mark.parametrize(
+    ('identifier', 'cluster_type', 'database', 'expected'),
+    [
+        pytest.param(
+            EXPRESS_IDENTIFIER, CLUSTER_TYPE_EXPRESS, 'dev', _EXPRESS_ADDRESSING, id='express-dev'
+        ),
+        pytest.param(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            'awsdatacatalog',
+            _EXPRESS_ADDRESSING,
+            id='express-catalog',
+        ),
+        pytest.param(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            'mybucket@s3tablescatalog',
+            _EXPRESS_ADDRESSING,
+            id='express-external',
+        ),
+        pytest.param(
+            EXPRESS_IDENTIFIER, CLUSTER_TYPE_EXPRESS, '', _EXPRESS_ADDRESSING, id='express-empty'
+        ),
+        pytest.param(
+            'test-cluster:dev',
+            CLUSTER_TYPE_EXPRESS,
+            'dev',
+            _EXPRESS_ADDRESSING,
+            id='express-odd-identifier',
+        ),
+        pytest.param(
+            'test-cluster',
+            CLUSTER_TYPE_PROVISIONED,
+            'dev',
+            {'Database': 'dev', 'ClusterIdentifier': 'test-cluster'},
+            id='provisioned-dev',
+        ),
+        pytest.param(
+            'test-cluster',
+            CLUSTER_TYPE_PROVISIONED,
+            'awsdatacatalog',
+            {'Database': 'awsdatacatalog', 'ClusterIdentifier': 'test-cluster'},
+            id='provisioned-catalog',
+        ),
+        pytest.param(
+            'test-cluster',
+            CLUSTER_TYPE_PROVISIONED,
+            '',
+            {'Database': '', 'ClusterIdentifier': 'test-cluster'},
+            id='provisioned-empty',
+        ),
+        pytest.param(
+            'test-cluster:dev',
+            CLUSTER_TYPE_PROVISIONED,
+            'dev',
+            {'Database': 'dev', 'ClusterIdentifier': 'test-cluster:dev'},
+            id='provisioned-odd-identifier',
+        ),
+        pytest.param(
+            'test-workgroup',
+            CLUSTER_TYPE_SERVERLESS,
+            'dev',
+            {'Database': 'dev', 'WorkgroupName': 'test-workgroup'},
+            id='serverless-dev',
+        ),
+        pytest.param(
+            'test-workgroup',
+            CLUSTER_TYPE_SERVERLESS,
+            'awsdatacatalog',
+            {'Database': 'awsdatacatalog', 'WorkgroupName': 'test-workgroup'},
+            id='serverless-catalog',
+        ),
+        pytest.param(
+            'test-workgroup',
+            CLUSTER_TYPE_SERVERLESS,
+            '',
+            {'Database': '', 'WorkgroupName': 'test-workgroup'},
+            id='serverless-empty',
+        ),
+        pytest.param(
+            'test-workgroup:dev',
+            CLUSTER_TYPE_SERVERLESS,
+            'dev',
+            {'Database': 'dev', 'WorkgroupName': 'test-workgroup:dev'},
+            id='serverless-odd-identifier',
+        ),
+    ],
+)
+def test_property_target_params_addressing(
+    identifier: str, cluster_type: str, database: str, expected: dict[str, str]
+):
+    """Express takes its workgroup and `dev`, the other two their identifier and Database."""
+    cluster = _fake_cluster(identifier=identifier, type=cluster_type)
+
+    assert _target_params(cluster, database) == expected
+
+
+# As execute_query addresses a target. The malformed names pass through as well: the service
+# answers them with `FATAL: database "<name>" does not exist`, which quotes the name.
+@pytest.mark.parametrize(
+    ('identifier', 'cluster_type', 'database', 'expected'),
+    [
+        pytest.param(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            'express-s3t2@s3tablescatalog',
+            {'WorkgroupName': 'express-default', 'Database': 'express-s3t2@s3tablescatalog'},
+            id='express-s3-tables',
+        ),
+        pytest.param(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            'dev@express-producer3',
+            {'WorkgroupName': 'express-default', 'Database': 'dev@express-producer3'},
+            id='express-rms',
+        ),
+        pytest.param(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            'dev@',
+            {'WorkgroupName': 'express-default', 'Database': 'dev@'},
+            id='express-malformed',
+        ),
+        pytest.param(
+            EXPRESS_IDENTIFIER, CLUSTER_TYPE_EXPRESS, 'dev', _EXPRESS_ADDRESSING, id='express-dev'
+        ),
+        pytest.param(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            'awsdatacatalog',
+            _EXPRESS_ADDRESSING,
+            id='express-catalog',
+        ),
+        pytest.param(
+            EXPRESS_IDENTIFIER, CLUSTER_TYPE_EXPRESS, '', _EXPRESS_ADDRESSING, id='express-empty'
+        ),
+        pytest.param(
+            'test-cluster',
+            CLUSTER_TYPE_PROVISIONED,
+            'awsdatacatalog',
+            {'Database': 'awsdatacatalog', 'ClusterIdentifier': 'test-cluster'},
+            id='provisioned-catalog',
+        ),
+        pytest.param(
+            'test-workgroup',
+            CLUSTER_TYPE_SERVERLESS,
+            'awsdatacatalog',
+            {'Database': 'awsdatacatalog', 'WorkgroupName': 'test-workgroup'},
+            id='serverless-catalog',
+        ),
+    ],
+)
+def test_property_target_params_passes_an_external_database_through(
+    identifier: str, cluster_type: str, database: str, expected: dict[str, str]
+):
+    """Express takes a name containing `@` and `dev` for any other; the other two are unchanged."""
+    cluster = _fake_cluster(identifier=identifier, type=cluster_type)
+
+    assert _target_params(cluster, database, pass_external_database=True) == expected
+
+
+class TestExpressTarget:
+    """Express runs through the layers any cluster does, addressed by its workgroup and database.
+
+    The database is `dev`, or for execute_query an external database the caller names.
+    """
+
+    def _data_client(self, mocker, submits, describes):
+        """Wire a Data API client whose batch submits and describes are scripted, in order."""
+        client = mocker.Mock()
+        # Each ends in a failure, because running out inside asyncio.to_thread hangs.
+        client.batch_execute_statement.side_effect = [
+            *submits,
+            AssertionError('submitted more often than scripted'),
+        ]
+        client.describe_statement.side_effect = [
+            *describes,
+            AssertionError('described more often than scripted'),
+        ]
+        mocker.patch(
+            'awslabs.redshift_mcp_server.redshift.client_manager.redshift_data_client',
+            return_value=client,
+        )
+        return client
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'database', ['awsdatacatalog', 'mybucket@s3tablescatalog'], ids=['glue', 'external']
+    )
+    async def test_a_standalone_statement_on_express_is_wrapped_and_addressed_to_dev(
+        self, mocker, database
+    ):
+        """One batch under the read-only wrapper, as on any cluster, carrying Express's workgroup.
+
+        Its database is `dev` whatever database is named, as review_cluster sends it: only the
+        execute_query tool passes an external database through. Resolved without discovery, so a
+        listing nobody granted cannot refuse it.
+        """
+        discover = mocker.patch(
+            'awslabs.redshift_mcp_server.clusters.discover_clusters',
+            side_effect=AssertionError('Express was looked up'),
+        )
+        client = self._data_client(
+            mocker,
+            submits=[{'Id': 'batch-id', 'Status': 'FINISHED'}],
+            describes=[_fake_batch(['FINISHED'] * 4)],
+        )
+
+        result = await execute_query(
+            EXPRESS_IDENTIFIER, CLUSTER_TYPE_EXPRESS, database, 'SELECT 1'
+        )
+
+        discover.assert_not_called()
+        (request,) = [call.kwargs for call in client.batch_execute_statement.call_args_list]
+        assert set(request) == {
+            'Sqls',
+            'ExecutionMode',
+            'ClientToken',
+            'WaitTimeSeconds',
+            'WorkgroupName',
+            'Database',
+        }
+        assert {key: request[key] for key in _EXPRESS_ADDRESSING} == _EXPRESS_ADDRESSING
+        assert request['Sqls'] == [_APP_NAME_SQL, 'BEGIN READ ONLY', 'SELECT 1', 'ROLLBACK']
+        assert result['query_id'] == 'batch-id:3'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('database', 'runs_in'),
+        [
+            pytest.param('mybucket@s3tablescatalog', 'mybucket@s3tablescatalog', id='external'),
+            pytest.param('awsdatacatalog', 'dev', id='glue'),
+        ],
+    )
+    async def test_an_execute_query_statement_runs_in_the_external_database_it_names(
+        self, mocker, database, runs_in
+    ):
+        """A name containing `@` reaches the Data API as Database; any other runs in `dev`."""
+        client = self._data_client(
+            mocker,
+            submits=[{'Id': 'batch-id', 'Status': 'FINISHED'}],
+            describes=[_fake_batch(['FINISHED'] * 4)],
+        )
+
+        await execute_query(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            database,
+            'SELECT 1',
+            pass_external_database=True,
+        )
+
+        (request,) = [call.kwargs for call in client.batch_execute_statement.call_args_list]
+        assert request['WorkgroupName'] == 'express-default'
+        assert request['Database'] == runs_in
+
+    @pytest.mark.asyncio
+    async def test_a_transaction_opens_in_the_external_database_and_then_names_its_session(
+        self, mocker
+    ):
+        """The begin carries the external database and is keyed under it.
+
+        Later batches name the session alone: the service rejects a session-based request that
+        also names a database.
+        """
+        client = self._data_client(
+            mocker,
+            submits=[
+                {'Id': 'batch-id', 'Status': 'FINISHED', 'SessionId': 'session-1'},
+                {'Id': 'batch-id', 'Status': 'FINISHED'},
+                {'Id': 'batch-id', 'Status': 'FINISHED'},
+            ],
+            describes=[
+                _fake_batch(['FINISHED', 'FINISHED'], session_id='session-1'),
+                _fake_batch(['FINISHED'], session_id='session-1'),
+                _fake_batch(['FINISHED'], session_id='session-1'),
+            ],
+        )
+        external = 'mybucket@s3tablescatalog'
+        express = ClusterKey(EXPRESS_IDENTIFIER, CLUSTER_TYPE_EXPRESS)
+
+        await execute_query(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            external,
+            begin_transaction='load',
+            pass_external_database=True,
+        )
+        assert redshift_module.transaction_manager.find(express, external, 'load') is not None
+        assert redshift_module.transaction_manager.find(express, 'dev', 'load') is None
+        await execute_query(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            external,
+            'SELECT 1',
+            in_transaction='load',
+            pass_external_database=True,
+        )
+        await execute_query(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            external,
+            rollback_transaction='load',
+            pass_external_database=True,
+        )
+
+        requests = [call.kwargs for call in client.batch_execute_statement.call_args_list]
+        routing = {'Database', 'ClusterIdentifier', 'WorkgroupName', 'SessionId'}
+        assert [{key: request[key] for key in routing & set(request)} for request in requests] == [
+            {'WorkgroupName': 'express-default', 'Database': external},
+            {'SessionId': 'session-1'},
+            {'SessionId': 'session-1'},
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('identifier', 'cluster_type', 'addressing'),
+        [
+            pytest.param(
+                EXPRESS_IDENTIFIER,
+                CLUSTER_TYPE_EXPRESS,
+                {'Database', 'WorkgroupName'},
+                id='express',
+            ),
+            pytest.param(
+                'test-cluster',
+                CLUSTER_TYPE_PROVISIONED,
+                {'Database', 'ClusterIdentifier'},
+                id='provisioned',
+            ),
+        ],
+    )
+    async def test_a_transaction_routes_by_session_alone(
+        self, mocker, identifier, cluster_type, addressing
+    ):
+        """Only the batch that opens it is addressed; every later one names its session alone.
+
+        The service rejects a session-based request that also names a database or a compute
+        target.
+        """
+        discover = mocker.patch(
+            'awslabs.redshift_mcp_server.clusters.discover_clusters',
+            return_value=[_fake_cluster()],
+        )
+        client = self._data_client(
+            mocker,
+            submits=[
+                {'Id': 'batch-id', 'Status': 'FINISHED', 'SessionId': 'session-1'},
+                {'Id': 'batch-id', 'Status': 'FINISHED'},
+                {'Id': 'batch-id', 'Status': 'FINISHED'},
+            ],
+            describes=[
+                _fake_batch(['FINISHED', 'FINISHED'], session_id='session-1'),
+                _fake_batch(['FINISHED'], session_id='session-1'),
+                _fake_batch(['FINISHED'], session_id='session-1'),
+            ],
+        )
+
+        await execute_query(identifier, cluster_type, 'dev', begin_transaction='load')
+        await execute_query(identifier, cluster_type, 'dev', 'SELECT 1', in_transaction='load')
+        await execute_query(identifier, cluster_type, 'dev', rollback_transaction='load')
+
+        requests = [call.kwargs for call in client.batch_execute_statement.call_args_list]
+        routing = {'Database', 'ClusterIdentifier', 'WorkgroupName', 'SessionId'}
+        assert [set(request) & routing for request in requests] == [
+            addressing,
+            {'SessionId'},
+            {'SessionId'},
+        ]
+        assert [request.get('SessionId') for request in requests[1:]] == ['session-1'] * 2
+        assert [request['Sqls'] for request in requests] == [
+            [_APP_NAME_SQL, 'BEGIN READ ONLY'],
+            ['SELECT 1'],
+            ['ROLLBACK'],
+        ]
+        assert discover.called is (cluster_type != CLUSTER_TYPE_EXPRESS)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'database', ['dev', 'mybucket@s3tablescatalog'], ids=['dev', 'external']
+    )
+    async def test_a_read_only_transaction_closed_by_commit_ends_in_rollback(
+        self, mocker, database
+    ):
+        """A read-only Express transaction closed by commit_transaction sends ROLLBACK.
+
+        Whichever database it opened in: `dev`, or an external one execute_query passes through.
+        """
+        client = self._data_client(
+            mocker,
+            submits=[
+                {'Id': 'batch-id', 'Status': 'FINISHED', 'SessionId': 'session-1'},
+                {'Id': 'batch-id', 'Status': 'FINISHED'},
+            ],
+            describes=[
+                _fake_batch(['FINISHED', 'FINISHED'], session_id='session-1'),
+                _fake_batch(['FINISHED', 'FINISHED'], session_id='session-1'),
+            ],
+        )
+
+        await execute_query(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            database,
+            begin_transaction='load',
+            pass_external_database=True,
+        )
+        await execute_query(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            database,
+            'SELECT 1',
+            commit_transaction='load',
+            pass_external_database=True,
+        )
+
+        opening, closing = (call.kwargs for call in client.batch_execute_statement.call_args_list)
+        assert {key: opening[key] for key in ('WorkgroupName', 'Database')} == {
+            'WorkgroupName': 'express-default',
+            'Database': database,
+        }
+        assert opening['Sqls'] == [_APP_NAME_SQL, 'BEGIN READ ONLY']
+        assert closing['SessionId'] == 'session-1'
+        assert closing['Sqls'] == ['SELECT 1', 'ROLLBACK']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('database', 'pass_external_database', 'runs_in'),
+        [
+            pytest.param('dev', False, 'dev', id='dev'),
+            pytest.param(
+                'mybucket@s3tablescatalog', False, 'dev', id='external-from-review-cluster'
+            ),
+            pytest.param(
+                'mybucket@s3tablescatalog',
+                True,
+                'mybucket@s3tablescatalog',
+                id='external-from-execute-query',
+            ),
+            pytest.param('awsdatacatalog', True, 'dev', id='glue-from-execute-query'),
+        ],
+    )
+    async def test_the_compatibility_path_addresses_express_by_its_workgroup(
+        self, mocker, database, pass_external_database, runs_in
+    ):
+        """With the batch action denied, a read on Express is tagged and run on one session.
+
+        The SET that mints the session carries Express's workgroup and the database the batch
+        path would send, and the statement on it names the session alone.
+        """
+        mocker.patch(
+            'awslabs.redshift_mcp_server.clusters.discover_clusters',
+            side_effect=AssertionError('Express was looked up'),
+        )
+        mocker.patch('awslabs.redshift_mcp_server.redshift.logger.warning')
+        _latch_no_batch(
+            _batch_denied_error(), ClusterKey(EXPRESS_IDENTIFIER, CLUSTER_TYPE_EXPRESS)
+        )
+        client = mocker.Mock()
+        # Ends in a failure, because running out inside asyncio.to_thread hangs.
+        client.execute_statement.side_effect = [
+            {'Id': 'set-id', 'Status': 'FINISHED', 'SessionId': 'session-1'},
+            {'Id': 'stmt-id', 'Status': 'FINISHED', 'SessionId': 'session-1'},
+            AssertionError('submitted more often than scripted'),
+        ]
+        describes = {
+            statement_id: {
+                'Id': statement_id,
+                'Status': 'FINISHED',
+                'HasResultSet': False,
+                'SessionId': 'session-1',
+            }
+            for statement_id in ('set-id', 'stmt-id')
+        }
+        client.describe_statement.side_effect = lambda Id: describes.pop(Id)
+        mocker.patch(
+            'awslabs.redshift_mcp_server.redshift.client_manager.redshift_data_client',
+            return_value=client,
+        )
+
+        await execute_query(
+            EXPRESS_IDENTIFIER,
+            CLUSTER_TYPE_EXPRESS,
+            database,
+            'SELECT 1',
+            pass_external_database=pass_external_database,
+        )
+
+        client.batch_execute_statement.assert_not_called()
+        tag, statement = (call.kwargs for call in client.execute_statement.call_args_list)
+        assert tag == {
+            'Sql': _APP_NAME_SQL,
+            'SessionKeepAliveSeconds': 60,
+            'WaitTimeSeconds': QUERY_LONG_POLL,
+            'WorkgroupName': 'express-default',
+            'Database': runs_in,
+        }
+        assert statement == {
+            'Sql': 'SELECT 1',
+            'SessionId': 'session-1',
+            'SessionKeepAliveSeconds': _SESSION_DRAIN,
+            'WaitTimeSeconds': QUERY_LONG_POLL,
+        }
+
+
+class TestExpressReadOnlyRefusesWrites:
+    """On Express, BEGIN READ ONLY lets a write run, so read-only mode refuses it unsent."""
+
+    _WRITE = 'DELETE FROM demo.orders WHERE id = 1'
+
+    @pytest.fixture
+    def nothing_sent(self, mocker):
+        """Fail the test if any statement reaches the Data API or the cluster lookup."""
+        batch = mocker.patch(
+            'awslabs.redshift_mcp_server.redshift._execute_batch',
+            side_effect=AssertionError('a refused statement was sent'),
+        )
+        resolve = mocker.patch(
+            'awslabs.redshift_mcp_server.redshift.clusters.resolve_cluster',
+            side_effect=AssertionError('a refused statement resolved its cluster'),
+        )
+        yield
+        assert batch.call_count == 0
+        assert resolve.call_count == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'transaction',
+        [
+            {},
+            {'begin_transaction': 'tx'},
+            {'in_transaction': 'tx'},
+            {'commit_transaction': 'tx'},
+        ],
+        ids=['standalone', 'begin', 'in-transaction', 'commit'],
+    )
+    async def test_a_write_is_refused_on_every_path(self, nothing_sent, transaction):
+        """Standalone, opening, inside or closing a named transaction, nothing is sent."""
+        with pytest.raises(ToolError) as refused:
+            await execute_query(
+                cluster_identifier=EXPRESS_IDENTIFIER,
+                cluster_type=CLUSTER_TYPE_EXPRESS,
+                database_name='dev',
+                sql=self._WRITE,
+                enforce_read_only=True,
+                **transaction,
+            )
+
+        assert str(refused.value) == redshift_module._EXPRESS_READ_ONLY_REFUSES_WRITE
+
+    @pytest.mark.parametrize(
+        ('cluster_type', 'sql', 'enforce_read_only'),
+        [
+            (CLUSTER_TYPE_EXPRESS, 'SELECT 1', True),
+            (CLUSTER_TYPE_EXPRESS, _WRITE, False),
+            (CLUSTER_TYPE_PROVISIONED, _WRITE, True),
+            (CLUSTER_TYPE_SERVERLESS, _WRITE, True),
+        ],
+        ids=['express-read', 'express-read-write-mode', 'provisioned', 'serverless'],
+    )
+    def test_reads_other_modes_and_other_targets_pass(self, cluster_type, sql, enforce_read_only):
+        """The wrapper still decides on provisioned and Serverless, where it rejects writes."""
+        redshift_module._assert_executable_on(cluster_type, sql, enforce_read_only)
