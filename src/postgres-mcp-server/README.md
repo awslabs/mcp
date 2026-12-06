@@ -287,8 +287,12 @@ Regardless of mode, a dangerous set is always rejected — command execution
 `pg_read_file`, `lo_import`, the `pg_ls_dir` and `adminpack` families),
 SSRF/exfiltration (`dblink`, `aws_lambda.invoke`, `aws_s3.query_export_to_s3`),
 DoS/corruption/severe server control (`pg_sleep`, backend termination, advisory
-lock acquisition, recovery control, `pg_surgery`, buffer-cache eviction), and
-settings that disable data-access controls (`row_security`,
+lock acquisition, recovery control, `pg_surgery`, buffer-cache eviction),
+dynamic SQL-string executors that would otherwise run a denylisted call hidden
+in a text argument (`query_to_xml` and its `query_to_xmlschema` /
+`query_to_xml_and_xmlschema` siblings, `ts_stat`, `ts_rewrite`, and
+`crosstab` / `connectby` / `xpath_table` when the `tablefunc` / `xml2` extensions
+are installed), and settings that disable data-access controls (`row_security`,
 `session_replication_role`) and bulk session resets (`RESET ALL`, `DISCARD ALL`)
 that can restore weaker role/database defaults.
 Multi-statement input is rejected, and the guard fails closed on parse errors.

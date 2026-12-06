@@ -27,6 +27,11 @@ from awslabs.redshift_mcp_server.clients import (
 )
 from awslabs.redshift_mcp_server.consts import (
     CLIENT_USER_AGENT_NAME,
+    CLUSTER_TYPE_EXPRESS,
+    CLUSTER_TYPE_PROVISIONED,
+    CLUSTER_TYPE_SERVERLESS,
+    EXPRESS_DATABASE,
+    EXPRESS_WORKGROUP,
     FALLBACK_NO_BATCH_REPROBE,
     MAX_RESULT_PAGES,
     QUERY_LONG_POLL,
@@ -102,6 +107,15 @@ _FALLBACK_NO_BATCH_REFUSES_WRITE = (
     'this statement is refused either way.'
 )
 
+# On Express, `BEGIN READ ONLY` lets a write run and the closing ROLLBACK undoes it, so a
+# wrapped write would report success while changing nothing. Read-only mode refuses one there
+# before it is sent, by the classifier the batch-denied fallback uses.
+_EXPRESS_READ_ONLY_REFUSES_WRITE = (
+    'Read-only mode refuses a statement that may write on Express, which runs a write inside a '
+    'read-only transaction instead of rejecting it. Nothing was sent. Writes need read-write '
+    'mode.'
+)
+
 _FALLBACK_NO_BATCH_REFUSES_TRANSACTION = (
     'Named transactions need redshift-data:BatchExecuteStatement, which was denied to the '
     f'current credentials on this cluster within the last {FALLBACK_NO_BATCH_REPROBE} seconds. '
@@ -112,6 +126,63 @@ _FALLBACK_NO_BATCH_REFUSES_TRANSACTION = (
 
 
 # --- Submitting a batch ---
+
+
+def express_statement_database(database_name: str) -> str:
+    """Name the database an execute_query statement runs in on Express.
+
+    A name containing `@` is an external database as list_databases names it, and the statement
+    runs there, so a two-part name resolves inside it. Express refuses at submit every other name
+    but EXPRESS_DATABASE, so any other name runs in EXPRESS_DATABASE. The service checks the name
+    itself: one that names no database fails as the statement connects, with
+    `FATAL: database "<name>" does not exist`.
+
+    Args:
+        database_name: The database the caller named.
+
+    Returns:
+        `database_name` when it contains `@`, else EXPRESS_DATABASE.
+    """
+    return database_name if '@' in database_name else EXPRESS_DATABASE
+
+
+def _target_params(
+    cluster_info: RedshiftCluster, database_name: str, pass_external_database: bool = False
+) -> dict[str, str]:
+    """Map a cluster to the Data API parameters that address a request without a session.
+
+    Database is emitted here rather than by the caller, because Express connects to
+    EXPRESS_DATABASE unless an execute_query statement names an external database.
+
+    Args:
+        cluster_info: Cluster information model.
+        database_name: The database the caller named.
+        pass_external_database: Whether the request carries an execute_query statement, which on
+            Express connects to the database `express_statement_database` names. Discovery and
+            review_cluster leave it unset, so on Express they connect to EXPRESS_DATABASE.
+
+    Returns:
+        The addressing parameters: for Express its workgroup and database, for the other two
+        their identifier and `database_name`.
+
+    Raises:
+        Exception: If the cluster type is unknown.
+    """
+    if cluster_info.type == CLUSTER_TYPE_EXPRESS:
+        database = (
+            express_statement_database(database_name)
+            if pass_external_database
+            else EXPRESS_DATABASE
+        )
+        return {'WorkgroupName': EXPRESS_WORKGROUP, 'Database': database}
+    if cluster_info.type == CLUSTER_TYPE_PROVISIONED:
+        return {'Database': database_name, 'ClusterIdentifier': cluster_info.identifier}
+    if cluster_info.type == CLUSTER_TYPE_SERVERLESS:
+        return {'Database': database_name, 'WorkgroupName': cluster_info.identifier}
+    # Resolution only ever sets these three types, so reaching this is our bug, not something
+    # the caller can act on. Left as a bare exception so the SDK reports it as a crash and logs
+    # the traceback, and raised rather than answered with no parameters, which address Express.
+    raise Exception(f'Unknown cluster type: {cluster_info.type}')
 
 
 async def _execute_batch(
@@ -127,6 +198,7 @@ async def _execute_batch(
     query_poll_interval: float = QUERY_POLL_INTERVAL,
     query_timeout: float = QUERY_TIMEOUT,
     query_long_poll: int = QUERY_LONG_POLL,
+    pass_external_database: bool = False,
 ) -> dict:
     """Execute a batch of statements and wait for it to settle.
 
@@ -151,6 +223,7 @@ async def _execute_batch(
         query_poll_interval: Polling interval in seconds for checking batch status.
         query_timeout: Maximum time in seconds to wait for the batch to settle.
         query_long_poll: Data API WaitTimeSeconds, 1-30, or 0 to disable long polling.
+        pass_external_database: As `_target_params` takes it.
 
     Returns:
         The terminal DescribeStatement response, carrying Status and SubStatements.
@@ -176,16 +249,7 @@ async def _execute_batch(
         # A session already holds the connection, and the API refuses to be told again.
         request_params['SessionId'] = session_id
     else:
-        request_params['Database'] = database_name
-        if cluster_info.type == 'provisioned':
-            request_params['ClusterIdentifier'] = cluster_info.identifier
-        elif cluster_info.type == 'serverless':
-            request_params['WorkgroupName'] = cluster_info.identifier
-        else:
-            # Discovery only ever sets 'provisioned' or 'serverless', so reaching this is
-            # our bug, not something the caller can act on. Left as a bare exception so the
-            # SDK reports it as a crash and logs the traceback.
-            raise Exception(f'Unknown cluster type: {cluster_info.type}')
+        request_params.update(_target_params(cluster_info, database_name, pass_external_database))
 
     if session_keepalive is not None:
         request_params['SessionKeepAliveSeconds'] = session_keepalive
@@ -443,6 +507,26 @@ def _over_row_cap(cap: int, total: int | None) -> ToolError:
 # with a closer after it.
 
 
+def _assert_executable_on(
+    cluster_type: str, sql: str, enforce_read_only: bool, in_transaction: bool = False
+) -> None:
+    """Run the SQL guard, then refuse what may write in read-only mode on Express.
+
+    Args:
+        cluster_type: The target's type, which decides the Express rule.
+        sql: The caller's statement.
+        enforce_read_only: Whether the read-only wrapper applies.
+        in_transaction: Whether the statement runs in a named transaction.
+
+    Raises:
+        ToolError: If the guard refuses the statement, or it may write in read-only mode on
+            Express.
+    """
+    assert_executable(sql, enforce_read_only=enforce_read_only, in_transaction=in_transaction)
+    if enforce_read_only and cluster_type == CLUSTER_TYPE_EXPRESS and might_write(sql):
+        raise ToolError(_EXPRESS_READ_ONLY_REFUSES_WRITE)
+
+
 async def _execute_batch_for_statement(
     cluster_info: RedshiftCluster,
     database_name: str,
@@ -454,6 +538,7 @@ async def _execute_batch_for_statement(
     parameters: list[dict] | None = None,
     session_id: str | None = None,
     session_keepalive: int | None = None,
+    pass_external_database: bool = False,
 ) -> tuple[dict, str, str | None]:
     """Execute a batch on one statement's behalf and return that statement's result.
 
@@ -473,6 +558,7 @@ async def _execute_batch_for_statement(
         parameters: Optional list of parameter dictionaries with 'name' and 'value' keys.
         session_id: Session to run on, for a statement inside a transaction.
         session_keepalive: Idle timeout to mint a session with, when opening a transaction.
+        pass_external_database: As `_target_params` takes it.
 
     Returns:
         Tuple of the caller statement's result as `_read_result` returns it, empty when there
@@ -492,6 +578,7 @@ async def _execute_batch_for_statement(
         parameters=parameters,
         session_id=session_id,
         session_keepalive=session_keepalive,
+        pass_external_database=pass_external_database,
     )
 
     sub_statements = batch['SubStatements']
@@ -505,8 +592,13 @@ async def _execute_batch_for_statement(
         # only the batch carries the reason.
         failed = next((sub for sub in sub_statements if sub['Status'] == 'FAILED'), None)
         error = (failed or batch).get('Error', 'Unknown error')
-        logger.debug(f'Statement failed: {error}')
-        raise ToolError(f'Statement failed: {error}')
+        # Names the target, so a caller who named more than one can tell which failed, and passes
+        # the service text through verbatim and whole: the actionable detail lives there,
+        # including the administrator action an unactivated account needs. A `glue:GetCatalogs`
+        # denial carries a multi-line `Detail:` block.
+        failure = f'Statement failed on {cluster_info.key}: {error}'
+        logger.debug(failure)
+        raise ToolError(failure)
 
     if caller_index is None:
         return {'Records': [], 'ColumnMetadata': []}, batch['Id'], batch.get('SessionId')
@@ -531,6 +623,7 @@ async def execute_standalone_statement(
     sql: str,
     parameters: list[dict] | None = None,
     enforce_read_only: bool = True,
+    pass_external_database: bool = False,
 ) -> tuple[dict, str]:
     """Execute one standalone SQL statement, outside any transaction the caller named.
 
@@ -559,7 +652,7 @@ async def execute_standalone_statement(
 
     Args:
         cluster_identifier: The cluster identifier to query.
-        cluster_type: `provisioned` or `serverless`.
+        cluster_type: `provisioned`, `serverless` or `express`.
         database_name: The database to execute the statement against.
         sql: The single SQL statement to execute.
         parameters: Optional list of parameter dictionaries with 'name' and 'value' keys.
@@ -568,6 +661,7 @@ async def execute_standalone_statement(
             deny-list and the transaction wrapper. Clear it for a caller permitted to write,
             and for this server's own SQL, which it authors and so does not police.
             Single-statement enforcement applies either way.
+        pass_external_database: As `_target_params` takes it.
 
     Returns:
         Tuple of the statement's result as `_read_result` returns it, and its query_id.
@@ -577,7 +671,7 @@ async def execute_standalone_statement(
             meets the batch-denial latch.
     """
     # Validate the statement with the SQL guard before doing any work.
-    assert_executable(sql, enforce_read_only=enforce_read_only)
+    _assert_executable_on(cluster_type, sql, enforce_read_only)
 
     cluster_info = await clusters.resolve_cluster(cluster_identifier, cluster_type)
     cluster = cluster_info.key
@@ -606,6 +700,7 @@ async def execute_standalone_statement(
                 settled_sink=settled,
                 terminal_sink=terminal,
                 parameters=parameters,
+                pass_external_database=pass_external_database,
             )
             return results_response, query_id
         except Exception as e:
@@ -650,6 +745,7 @@ async def execute_standalone_statement(
         database_name=database_name,
         sql=sql,
         parameters=parameters,
+        pass_external_database=pass_external_database,
     )
 
 
@@ -661,6 +757,7 @@ async def _begin_transaction(
     sql: str | None = None,
     parameters: list[dict] | None = None,
     enforce_read_only: bool = True,
+    pass_external_database: bool = False,
 ) -> tuple[dict, str]:
     """Open a named transaction, optionally running its first statement.
 
@@ -670,12 +767,13 @@ async def _begin_transaction(
 
     Args:
         cluster_identifier: The cluster identifier to query.
-        cluster_type: `provisioned` or `serverless`.
+        cluster_type: `provisioned`, `serverless` or `express`.
         database_name: The database to open the transaction in.
         name: The caller's name for the transaction.
         sql: Optional first statement to run inside it.
         parameters: Optional list of parameter dictionaries with 'name' and 'value' keys.
         enforce_read_only: Whether to apply read-only protection.
+        pass_external_database: As `_target_params` takes it.
 
     Returns:
         Tuple of the result of `sql` as `_read_result` returns it, and its query_id; an empty
@@ -686,7 +784,7 @@ async def _begin_transaction(
             unknown, or a statement fails.
     """
     if sql is not None:
-        assert_executable(sql, enforce_read_only=enforce_read_only, in_transaction=True)
+        _assert_executable_on(cluster_type, sql, enforce_read_only, in_transaction=True)
 
     cluster_info = await clusters.resolve_cluster(cluster_identifier, cluster_type)
     cluster = cluster_info.key
@@ -724,6 +822,7 @@ async def _begin_transaction(
                     terminal_sink=terminal,
                     parameters=parameters,
                     session_keepalive=session_keepalive(),
+                    pass_external_database=pass_external_database,
                 )
             except Exception as e:
                 # Whether the batch is known to have ended: seen to conclude, or proved ended by
@@ -808,7 +907,7 @@ async def _execute_statement_in_transaction(
 
     Args:
         cluster_identifier: The cluster identifier to query.
-        cluster_type: `provisioned` or `serverless`.
+        cluster_type: `provisioned`, `serverless` or `express`.
         database_name: The database the transaction runs in.
         name: The caller's name for the transaction.
         sql: Optional statement to run on the session.
@@ -824,7 +923,7 @@ async def _execute_statement_in_transaction(
         ToolError: If no transaction is open under that name, or a statement fails.
     """
     if sql is not None:
-        assert_executable(sql, enforce_read_only=enforce_read_only, in_transaction=True)
+        _assert_executable_on(cluster_type, sql, enforce_read_only, in_transaction=True)
 
     # A read-only transaction ends in ROLLBACK, as the standalone wrapper does, whichever closer
     # the caller named. One that only reads ends the same either way.
@@ -1375,6 +1474,7 @@ async def _execute_statement_fallback_no_batch(
     query_poll_interval: float = QUERY_POLL_INTERVAL,
     query_timeout: float = QUERY_TIMEOUT,
     query_long_poll: int = QUERY_LONG_POLL,
+    pass_external_database: bool = False,
 ) -> tuple[dict, str]:
     """Execute one statement through ExecuteStatement, for credentials denied the batch.
 
@@ -1394,6 +1494,7 @@ async def _execute_statement_fallback_no_batch(
         query_poll_interval: Polling interval in seconds.
         query_timeout: Maximum time in seconds to wait.
         query_long_poll: Data API WaitTimeSeconds, 1-30, or 0 to disable long polling.
+        pass_external_database: As `_target_params` takes it.
 
     Returns:
         Tuple of the statement's result as `_read_result` returns it, and its id.
@@ -1421,24 +1522,18 @@ async def _execute_statement_fallback_no_batch(
 
         if settled['Status'] != 'FINISHED':
             error = settled.get('Error', 'Unknown error')
-            logger.debug(f'Statement failed: {error}')
-            raise ToolError(f'Statement failed: {error}')
+            # Worded as the batch path words it, in `_execute_batch_for_statement`.
+            failure = f'Statement failed on {cluster_info.key}: {error}'
+            logger.debug(failure)
+            raise ToolError(failure)
 
         return settled
 
     request_params: dict[str, str | int | list] = {
         'Sql': _APP_NAME_SQL,
-        'Database': database_name,
         'SessionKeepAliveSeconds': _FALLBACK_NO_BATCH_KEEPALIVE,
+        **_target_params(cluster_info, database_name, pass_external_database),
     }
-    if cluster_info.type == 'provisioned':
-        request_params['ClusterIdentifier'] = cluster_info.identifier
-    elif cluster_info.type == 'serverless':
-        request_params['WorkgroupName'] = cluster_info.identifier
-    else:
-        # Discovery only ever sets 'provisioned' or 'serverless', so reaching this is our
-        # bug, not something the caller can act on.
-        raise Exception(f'Unknown cluster type: {cluster_info.type}')
 
     tagged = await run(request_params)
 
@@ -1543,6 +1638,7 @@ async def execute_query(
     in_transaction: str | None = None,
     commit_transaction: str | None = None,
     rollback_transaction: str | None = None,
+    pass_external_database: bool = False,
 ) -> dict:
     """Execute a SQL statement against a Redshift cluster using the Data API.
 
@@ -1552,7 +1648,7 @@ async def execute_query(
 
     Args:
         cluster_identifier: The cluster identifier to query.
-        cluster_type: `provisioned` or `serverless`.
+        cluster_type: `provisioned`, `serverless` or `express`.
         database_name: The database to execute against.
         sql: The SQL statement to execute. Required on its own and with `in_transaction`;
             optional with the other three.
@@ -1562,6 +1658,8 @@ async def execute_query(
         in_transaction: Run `sql` inside the transaction already open under this name.
         commit_transaction: Run `sql`, if given, then commit this transaction.
         rollback_transaction: Run `sql`, if given, then roll this transaction back.
+        pass_external_database: As `_target_params` takes it. The execute_query tool sets it;
+            review_cluster leaves it unset.
 
     Returns:
         Dictionary with query results including columns, rows, and metadata.
@@ -1585,6 +1683,7 @@ async def execute_query(
                 sql=sql,  # pyright: ignore[reportArgumentType] - checked above
                 enforce_read_only=enforce_read_only,
                 cluster_type=cluster_type,
+                pass_external_database=pass_external_database,
             )
         elif action == 'begin_transaction':
             results_response, query_id = await _begin_transaction(
@@ -1594,6 +1693,7 @@ async def execute_query(
                 sql=sql,
                 enforce_read_only=enforce_read_only,
                 cluster_type=cluster_type,
+                pass_external_database=pass_external_database,
             )
         else:
             results_response, query_id = await _execute_statement_in_transaction(
