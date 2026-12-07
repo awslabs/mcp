@@ -1,4 +1,234 @@
 {
+  "b = {a: 1}\nw = {b with to}\nfrom(bucket: \"src\") |> w.to(bucket: \"dst\")": {
+    "files": [
+      {
+        "body": [
+          {
+            "id": {
+              "name": "b",
+              "type": "Identifier"
+            },
+            "init": {
+              "properties": [
+                {
+                  "key": {
+                    "name": "a",
+                    "type": "Identifier"
+                  },
+                  "type": "Property",
+                  "value": {
+                    "type": "IntegerLiteral",
+                    "value": "1"
+                  }
+                }
+              ],
+              "type": "ObjectExpression"
+            },
+            "type": "VariableAssignment"
+          },
+          {
+            "id": {
+              "name": "w",
+              "type": "Identifier"
+            },
+            "init": {
+              "properties": [
+                {
+                  "key": {
+                    "name": "to",
+                    "type": "Identifier"
+                  },
+                  "type": "Property",
+                  "value": null
+                }
+              ],
+              "type": "ObjectExpression",
+              "with": {
+                "name": "b",
+                "type": "Identifier"
+              }
+            },
+            "type": "VariableAssignment"
+          },
+          {
+            "expression": {
+              "argument": {
+                "arguments": [
+                  {
+                    "properties": [
+                      {
+                        "key": {
+                          "name": "bucket",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": {
+                          "type": "StringLiteral",
+                          "value": "src"
+                        }
+                      }
+                    ],
+                    "type": "ObjectExpression"
+                  }
+                ],
+                "callee": {
+                  "name": "from",
+                  "type": "Identifier"
+                },
+                "type": "CallExpression"
+              },
+              "call": {
+                "arguments": [
+                  {
+                    "properties": [
+                      {
+                        "key": {
+                          "name": "bucket",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": {
+                          "type": "StringLiteral",
+                          "value": "dst"
+                        }
+                      }
+                    ],
+                    "type": "ObjectExpression"
+                  }
+                ],
+                "callee": {
+                  "object": {
+                    "name": "w",
+                    "type": "Identifier"
+                  },
+                  "property": {
+                    "name": "to",
+                    "type": "Identifier"
+                  },
+                  "type": "MemberExpression"
+                },
+                "type": "CallExpression"
+              },
+              "type": "PipeExpression"
+            },
+            "type": "ExpressionStatement"
+          }
+        ],
+        "imports": null,
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
+  "bucket = \"src\"\nhost = \"https://other.example.com\"\nfrom(bucket, host) |> range(start: -1h)": {
+    "files": [
+      {
+        "body": [
+          {
+            "id": {
+              "name": "bucket",
+              "type": "Identifier"
+            },
+            "init": {
+              "type": "StringLiteral",
+              "value": "src"
+            },
+            "type": "VariableAssignment"
+          },
+          {
+            "id": {
+              "name": "host",
+              "type": "Identifier"
+            },
+            "init": {
+              "type": "StringLiteral",
+              "value": "https://other.example.com"
+            },
+            "type": "VariableAssignment"
+          },
+          {
+            "expression": {
+              "argument": {
+                "arguments": [
+                  {
+                    "properties": [
+                      {
+                        "key": {
+                          "name": "bucket",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": null
+                      },
+                      {
+                        "key": {
+                          "name": "host",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": null
+                      }
+                    ],
+                    "type": "ObjectExpression"
+                  }
+                ],
+                "callee": {
+                  "name": "from",
+                  "type": "Identifier"
+                },
+                "type": "CallExpression"
+              },
+              "call": {
+                "arguments": [
+                  {
+                    "properties": [
+                      {
+                        "key": {
+                          "name": "start",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": {
+                          "argument": {
+                            "type": "DurationLiteral",
+                            "values": [
+                              {
+                                "magnitude": 1,
+                                "unit": "h"
+                              }
+                            ]
+                          },
+                          "operator": "-",
+                          "type": "UnaryExpression"
+                        }
+                      }
+                    ],
+                    "type": "ObjectExpression"
+                  }
+                ],
+                "callee": {
+                  "name": "range",
+                  "type": "Identifier"
+                },
+                "type": "CallExpression"
+              },
+              "type": "PipeExpression"
+            },
+            "type": "ExpressionStatement"
+          }
+        ],
+        "imports": null,
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
   "buckets()": {
     "files": [
       {
@@ -4619,6 +4849,153 @@
     "package": "main",
     "type": "Package"
   },
+  "m = \"cpu\"\nfrom(bucket: \"src\") |> range(start: -1h) |> map(fn: (r) => ({r with m}))": {
+    "files": [
+      {
+        "body": [
+          {
+            "id": {
+              "name": "m",
+              "type": "Identifier"
+            },
+            "init": {
+              "type": "StringLiteral",
+              "value": "cpu"
+            },
+            "type": "VariableAssignment"
+          },
+          {
+            "expression": {
+              "argument": {
+                "argument": {
+                  "arguments": [
+                    {
+                      "properties": [
+                        {
+                          "key": {
+                            "name": "bucket",
+                            "type": "Identifier"
+                          },
+                          "type": "Property",
+                          "value": {
+                            "type": "StringLiteral",
+                            "value": "src"
+                          }
+                        }
+                      ],
+                      "type": "ObjectExpression"
+                    }
+                  ],
+                  "callee": {
+                    "name": "from",
+                    "type": "Identifier"
+                  },
+                  "type": "CallExpression"
+                },
+                "call": {
+                  "arguments": [
+                    {
+                      "properties": [
+                        {
+                          "key": {
+                            "name": "start",
+                            "type": "Identifier"
+                          },
+                          "type": "Property",
+                          "value": {
+                            "argument": {
+                              "type": "DurationLiteral",
+                              "values": [
+                                {
+                                  "magnitude": 1,
+                                  "unit": "h"
+                                }
+                              ]
+                            },
+                            "operator": "-",
+                            "type": "UnaryExpression"
+                          }
+                        }
+                      ],
+                      "type": "ObjectExpression"
+                    }
+                  ],
+                  "callee": {
+                    "name": "range",
+                    "type": "Identifier"
+                  },
+                  "type": "CallExpression"
+                },
+                "type": "PipeExpression"
+              },
+              "call": {
+                "arguments": [
+                  {
+                    "properties": [
+                      {
+                        "key": {
+                          "name": "fn",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": {
+                          "body": {
+                            "expression": {
+                              "properties": [
+                                {
+                                  "key": {
+                                    "name": "m",
+                                    "type": "Identifier"
+                                  },
+                                  "type": "Property",
+                                  "value": null
+                                }
+                              ],
+                              "type": "ObjectExpression",
+                              "with": {
+                                "name": "r",
+                                "type": "Identifier"
+                              }
+                            },
+                            "type": "ParenExpression"
+                          },
+                          "params": [
+                            {
+                              "key": {
+                                "name": "r",
+                                "type": "Identifier"
+                              },
+                              "type": "Property",
+                              "value": null
+                            }
+                          ],
+                          "type": "FunctionExpression"
+                        }
+                      }
+                    ],
+                    "type": "ObjectExpression"
+                  }
+                ],
+                "callee": {
+                  "name": "map",
+                  "type": "Identifier"
+                },
+                "type": "CallExpression"
+              },
+              "type": "PipeExpression"
+            },
+            "type": "ExpressionStatement"
+          }
+        ],
+        "imports": null,
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
   "m = \"cpu\"\nfrom(bucket: \"src\") |> range(start: -1h) |> map(fn: (r) => ({r with s: \"m=${m}\"}))": {
     "files": [
       {
@@ -5221,6 +5598,200 @@
                   },
                   "property": {
                     "name": "f",
+                    "type": "Identifier"
+                  },
+                  "type": "MemberExpression"
+                },
+                "type": "CallExpression"
+              },
+              "type": "PipeExpression"
+            },
+            "type": "ExpressionStatement"
+          }
+        ],
+        "imports": null,
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
+  "w = {to}\nfrom(bucket: \"src\") |> w.to(bucket: \"dst\")": {
+    "files": [
+      {
+        "body": [
+          {
+            "id": {
+              "name": "w",
+              "type": "Identifier"
+            },
+            "init": {
+              "properties": [
+                {
+                  "key": {
+                    "name": "to",
+                    "type": "Identifier"
+                  },
+                  "type": "Property",
+                  "value": null
+                }
+              ],
+              "type": "ObjectExpression"
+            },
+            "type": "VariableAssignment"
+          },
+          {
+            "expression": {
+              "argument": {
+                "arguments": [
+                  {
+                    "properties": [
+                      {
+                        "key": {
+                          "name": "bucket",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": {
+                          "type": "StringLiteral",
+                          "value": "src"
+                        }
+                      }
+                    ],
+                    "type": "ObjectExpression"
+                  }
+                ],
+                "callee": {
+                  "name": "from",
+                  "type": "Identifier"
+                },
+                "type": "CallExpression"
+              },
+              "call": {
+                "arguments": [
+                  {
+                    "properties": [
+                      {
+                        "key": {
+                          "name": "bucket",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": {
+                          "type": "StringLiteral",
+                          "value": "dst"
+                        }
+                      }
+                    ],
+                    "type": "ObjectExpression"
+                  }
+                ],
+                "callee": {
+                  "object": {
+                    "name": "w",
+                    "type": "Identifier"
+                  },
+                  "property": {
+                    "name": "to",
+                    "type": "Identifier"
+                  },
+                  "type": "MemberExpression"
+                },
+                "type": "CallExpression"
+              },
+              "type": "PipeExpression"
+            },
+            "type": "ExpressionStatement"
+          }
+        ],
+        "imports": null,
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
+  "w = {wideTo}\nfrom(bucket: \"src\") |> w.wideTo(bucket: \"dst\")": {
+    "files": [
+      {
+        "body": [
+          {
+            "id": {
+              "name": "w",
+              "type": "Identifier"
+            },
+            "init": {
+              "properties": [
+                {
+                  "key": {
+                    "name": "wideTo",
+                    "type": "Identifier"
+                  },
+                  "type": "Property",
+                  "value": null
+                }
+              ],
+              "type": "ObjectExpression"
+            },
+            "type": "VariableAssignment"
+          },
+          {
+            "expression": {
+              "argument": {
+                "arguments": [
+                  {
+                    "properties": [
+                      {
+                        "key": {
+                          "name": "bucket",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": {
+                          "type": "StringLiteral",
+                          "value": "src"
+                        }
+                      }
+                    ],
+                    "type": "ObjectExpression"
+                  }
+                ],
+                "callee": {
+                  "name": "from",
+                  "type": "Identifier"
+                },
+                "type": "CallExpression"
+              },
+              "call": {
+                "arguments": [
+                  {
+                    "properties": [
+                      {
+                        "key": {
+                          "name": "bucket",
+                          "type": "Identifier"
+                        },
+                        "type": "Property",
+                        "value": {
+                          "type": "StringLiteral",
+                          "value": "dst"
+                        }
+                      }
+                    ],
+                    "type": "ObjectExpression"
+                  }
+                ],
+                "callee": {
+                  "object": {
+                    "name": "w",
+                    "type": "Identifier"
+                  },
+                  "property": {
+                    "name": "wideTo",
                     "type": "Identifier"
                   },
                   "type": "MemberExpression"

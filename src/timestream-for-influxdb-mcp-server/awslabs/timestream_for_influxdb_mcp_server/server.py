@@ -608,8 +608,9 @@ def check_flux_ast(ast: Dict[str, Any]) -> None:
 
     - A reference to the prelude write functions `to` or `wideTo` is rejected.
       This covers direct calls, calls through another name (`writer = to`),
-      and record values (`{f: to}`). An identifier that is a record field name
-      (`r.to`) or a key (`{to: 1}`) is not a reference and is allowed.
+      record values (`{f: to}`), and shorthand properties (`{to}`, which
+      means `{to: to}`). An identifier that is a record field name (`r.to`) or
+      a key with a value (`{to: 1}`) is not a reference and is allowed.
     - A member access whose property is `to` or `wideTo` on an imported package
       is rejected. This covers both `experimental.to` and `experimental["to"]`.
     - An import of a package that is not in FLUX_READ_ONLY_PACKAGES is
@@ -678,6 +679,15 @@ def check_flux_ast(ast: Dict[str, Any]) -> None:
                 not is_member_property
                 and not is_property_key
                 and node.get('name') in FLUX_WRITE_FUNCTION_NAMES
+            ):
+                write_reference = True
+
+        elif node_type == 'Property':
+            # A property without a value is shorthand: `{to}` and `f(to)` mean
+            # `{to: to}` and `f(to: to)`, so the key is also a reference.
+            if (
+                node.get('value') is None
+                and _flux_property_key_name(node.get('key')) in FLUX_WRITE_FUNCTION_NAMES
             ):
                 write_reference = True
 

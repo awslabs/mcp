@@ -49,6 +49,17 @@ BLOCKED_QUERIES = [
     ),
     ('to_alias', 'writer = to\nfrom(bucket: "src") |> writer(bucket: "dst")', WRITE),
     ('to_in_record', 'w = {f: to}\nfrom(bucket: "src") |> w.f(bucket: "dst")', WRITE),
+    ('to_record_shorthand', 'w = {to}\nfrom(bucket: "src") |> w.to(bucket: "dst")', WRITE),
+    (
+        'wideTo_record_shorthand',
+        'w = {wideTo}\nfrom(bucket: "src") |> w.wideTo(bucket: "dst")',
+        WRITE,
+    ),
+    (
+        'to_record_with_shorthand',
+        'b = {a: 1}\nw = {b with to}\nfrom(bucket: "src") |> w.to(bucket: "dst")',
+        WRITE,
+    ),
     (
         'to_in_user_function',
         'f = (tables=<-) => tables |> to(bucket: "dst")\nfrom(bucket: "src") |> f()',
@@ -134,6 +145,11 @@ BLOCKED_QUERIES = [
         HOST,
     ),
     (
+        'from_remote_host_shorthand',
+        'bucket = "src"\nhost = "https://other.example.com"\nfrom(bucket, host) |> range(start: -1h)',
+        HOST,
+    ),
+    (
         'from_alias_remote_host',
         'f = from\nf(bucket: "src", host: "https://other.example.com") |> range(start: -1h)',
         HOST,
@@ -188,6 +204,10 @@ ALLOWED_QUERIES = [
     (
         'record_field_named_host',
         'from(bucket: "src") |> range(start: -1h) |> map(fn: (r) => ({r with host: "a"}))',
+    ),
+    (
+        'record_shorthand',
+        'm = "cpu"\nfrom(bucket: "src") |> range(start: -1h) |> map(fn: (r) => ({r with m}))',
     ),
     (
         'aggregate_window',
