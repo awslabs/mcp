@@ -17,6 +17,7 @@
 import gitignorefile
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import uuid
@@ -59,8 +60,8 @@ EXCLUDE_FILES = {
 # the index, hooks such as post-index-change run when git rewrites the index, and with git's
 # default safe.bareRepository=all a committed directory laid out like a bare repository is
 # used as one, so the config committed inside it applies. core.hooksPath points at a path that
-# can't hold hooks; on Windows git reads /dev/null as \dev\null on the current drive, which the
-# scanned tree can't create either.
+# can't hold hooks. On Windows, git is expected to read /dev/null as \dev\null on the current
+# drive, which the scanned tree can't create either; this is untested on Windows.
 GIT_SAFE_CONFIG = [
     '-c',
     'core.fsmonitor=false',
@@ -81,6 +82,9 @@ def _git_env() -> dict[str, str]:
     """
     return {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
 
+
+# safe.bareRepository was added in git 2.38; older releases ignore it.
+MIN_GIT_VERSION = (2, 38)
 
 # Config scopes that come from the scanned repository rather than from the user's machine.
 REPO_CONFIG_SCOPES = {'local', 'worktree'}
@@ -121,6 +125,35 @@ class Scanner:
             )
 
     @staticmethod
+    def _check_git_version() -> None:
+        """Refuse git releases older than MIN_GIT_VERSION.
+
+        Older releases silently ignore safe.bareRepository, so a committed directory laid out
+        like a bare repository would be used as one.
+
+        Raises:
+            ValueError: if git is older than MIN_GIT_VERSION or its version can't be read.
+        """
+        result = subprocess.run(
+            ['git', 'version'],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        match = re.match(r'git version (\d+)\.(\d+)', result.stdout)
+        required = '.'.join(map(str, MIN_GIT_VERSION))
+        if result.returncode != 0 or not match:
+            raise ValueError(
+                f'Could not read the git version. git {required} or later is required for '
+                'start_diff_scan.'
+            )
+        if (int(match.group(1)), int(match.group(2))) < MIN_GIT_VERSION:
+            raise ValueError(
+                f'git {match.group(1)}.{match.group(2)} is too old. git {required} or later is '
+                'required for start_diff_scan.'
+            )
+
+    @staticmethod
     def _repo_config_risks(abs_path: str) -> list[str]:
         """Return the kinds of risky settings in the repository's own git config.
 
@@ -133,8 +166,8 @@ class Scanner:
         to the repository's config at the same time could change it in between.
 
         Raises:
-            ValueError: if git can't report the config (for example, a git release older than
-                2.26, which lacks ``--show-scope``). The scan must not go ahead unchecked.
+            ValueError: if git can't report the config (for example, the repository is owned
+                by another user). The scan must not go ahead unchecked.
         """
         result = subprocess.run(
             ['git', *GIT_SAFE_CONFIG, 'config', '--show-scope', '--name-only', '--get-regexp']
@@ -151,7 +184,7 @@ class Scanner:
         if result.returncode != 0:
             raise ValueError(
                 f'Could not check the repository git config (git config exited with '
-                f'{result.returncode}). git 2.26 or later is required for start_diff_scan.'
+                f'{result.returncode}).'
             )
         risks = []
         for line in result.stdout.splitlines():
@@ -371,6 +404,7 @@ class Scanner:
         ]
 
         try:
+            self._check_git_version()
             # The message names only fixed kinds of settings, never text from the config.
             risks = self._repo_config_risks(abs_path)
             if risks:

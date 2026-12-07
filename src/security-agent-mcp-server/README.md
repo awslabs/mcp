@@ -93,7 +93,7 @@ See [AWS documentation](https://docs.aws.amazon.com/securityagent/latest/usergui
 | `list_scans` | List tracked scans |
 | `stop_scan` | Cancel a running scan |
 
-`start_diff_scan` runs `git diff` and `git archive` in the scanned repository and needs git 2.26 or
+`start_diff_scan` runs `git diff` and `git archive` in the scanned repository and needs git 2.38 or
 later. It refuses a repository whose own config (`.git/config` or files it includes) defines filter
 drivers or a promisor remote, because those can run programs during the scan. Tools such as
 `git lfs install --local` and git-crypt write repository filter drivers. Filter drivers in your global

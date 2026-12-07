@@ -530,6 +530,12 @@ class TestScanner:
 class TestDiffScan:
     """Tests for start_diff_scan."""
 
+    @pytest.fixture(autouse=True)
+    def skip_git_version_check(self):
+        """These tests mock subprocess.run for the config check, git diff and git archive."""
+        with patch.object(Scanner, '_check_git_version'):
+            yield
+
     @pytest.mark.asyncio
     async def test_diff_scan_success_no_prior_review(self, mock_client, mock_state, tmp_path):
         """Creates a CodeReview on first diff scan and starts the job."""
@@ -1045,6 +1051,46 @@ class TestDiffScanRepoGitConfig:
         assert not marker.exists()
 
 
+class TestGitVersionCheck:
+    """Tests for the minimum git version required by start_diff_scan."""
+
+    @pytest.mark.parametrize(
+        'version_output',
+        ['git version 2.38.0\n', 'git version 2.39.5 (Apple Git-154)\n', 'git version 3.0.0\n'],
+    )
+    @patch('awslabs.security_agent_mcp_server.scanner.subprocess.run')
+    def test_supported_git_versions_pass(self, mock_run, version_output):
+        """Git 2.38 and later pass, including vendor suffixes."""
+        mock_run.return_value = MagicMock(returncode=0, stdout=version_output, stderr='')
+        Scanner._check_git_version()
+
+    @pytest.mark.parametrize(
+        'version_output,message',
+        [
+            ('git version 2.37.7\n', 'git 2.37 is too old'),
+            ('git version 1.9.5\n', 'git 1.9 is too old'),
+            ('unexpected\n', 'Could not read the git version'),
+        ],
+    )
+    @patch('awslabs.security_agent_mcp_server.scanner.subprocess.run')
+    def test_old_or_unknown_git_versions_are_refused(self, mock_run, version_output, message):
+        """Git older than 2.38, or an unreadable version, raises ValueError."""
+        mock_run.return_value = MagicMock(returncode=0, stdout=version_output, stderr='')
+        with pytest.raises(ValueError, match=message):
+            Scanner._check_git_version()
+
+    @pytest.mark.asyncio
+    @patch('awslabs.security_agent_mcp_server.scanner.subprocess.run')
+    async def test_diff_scan_refused_on_old_git(self, mock_run, mock_client, mock_state, tmp_path):
+        """start_diff_scan refuses before running any other git command on old git."""
+        mock_run.return_value = MagicMock(returncode=0, stdout='git version 2.37.0\n', stderr='')
+        scanner = Scanner(client=mock_client, state=mock_state)
+        result = await scanner.start_diff_scan(path=str(tmp_path), base_ref='HEAD')
+        assert 'git 2.38 or later is required' in result['error']
+        assert mock_run.call_count == 1
+        mock_client.upload_to_s3.assert_not_called()
+
+
 class TestThreatModelReview:
     """Tests for start_threat_model_review and threat-model status/findings."""
 
@@ -1310,6 +1356,12 @@ class TestThreatModelStatusAndFindings:
 class TestDiffScanEdgeCases:
     """Cover remaining diff scan edge cases."""
 
+    @pytest.fixture(autouse=True)
+    def skip_git_version_check(self):
+        """These tests mock subprocess.run for the config check, git diff and git archive."""
+        with patch.object(Scanner, '_check_git_version'):
+            yield
+
     @pytest.mark.asyncio
     @patch('awslabs.security_agent_mcp_server.scanner.subprocess.run')
     async def test_diff_scan_timeout(self, mock_run, mock_client, mock_state, tmp_path):
@@ -1342,9 +1394,11 @@ class TestDiffScanEdgeCases:
     async def test_diff_scan_refused_when_config_check_fails(
         self, mock_run, mock_client, mock_state, tmp_path
     ):
-        """An unexpected git config exit (129 on git without --show-scope) refuses the scan."""
+        """An unexpected git config exit (for example 128, dubious ownership) refuses the scan."""
         mock_client.get_agent_space.return_value = {'name': 'sec'}
-        mock_run.return_value = MagicMock(returncode=129, stdout='', stderr='usage: git config')
+        mock_run.return_value = MagicMock(
+            returncode=128, stdout='', stderr='fatal: detected dubious ownership'
+        )
         scanner = Scanner(client=mock_client, state=mock_state)
         result = await scanner.start_diff_scan(path=str(tmp_path), base_ref='HEAD')
         assert 'Could not check the repository git config' in result['error']
