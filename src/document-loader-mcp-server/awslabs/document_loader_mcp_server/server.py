@@ -132,14 +132,7 @@ def _get_soffice_timeout() -> int:
     return DEFAULT_SOFFICE_TIMEOUT_SECONDS
 
 
-ALLOWED_EXTENSIONS = {
-    '.pdf',
-    '.docx',
-    '.doc',
-    '.xlsx',
-    '.xls',
-    '.pptx',
-    '.ppt',
+IMAGE_EXTENSIONS = {
     '.png',
     '.jpg',
     '.jpeg',
@@ -149,6 +142,15 @@ ALLOWED_EXTENSIONS = {
     '.tif',
     '.webp',
 }
+ALLOWED_EXTENSIONS = {
+    '.pdf',
+    '.docx',
+    '.doc',
+    '.xlsx',
+    '.xls',
+    '.pptx',
+    '.ppt',
+} | IMAGE_EXTENSIONS
 
 
 # File extensions each read_document file_type reads. The legacy and current
@@ -383,7 +385,7 @@ def _file_type_mismatch(file_path: str, file_type: str) -> Optional[str]:
     suffix = Path(file_path).suffix.lower()
     if suffix not in ALLOWED_EXTENSIONS or suffix in FILE_TYPE_EXTENSIONS[file_type]:
         return None
-    if suffix.lstrip('.') not in FILE_TYPE_EXTENSIONS:
+    if suffix in IMAGE_EXTENSIONS:
         return f'{suffix} is an image file, not a document. Use read_image to load it.'
     return (
         f"File extension {suffix} does not match file_type '{file_type}'. "
@@ -552,6 +554,13 @@ async def read_image(
     validation_error = validate_file_path(ctx, file_path)
     if validation_error:
         raise ValueError(validation_error)
+
+    # validate_file_path also accepts the document types read_document handles
+    suffix = Path(file_path).suffix.lower()
+    if suffix not in IMAGE_EXTENSIONS:
+        raise ValueError(
+            f'Unsupported image type: {suffix}. Allowed: {", ".join(sorted(IMAGE_EXTENSIONS))}'
+        )
 
     try:
         # Run image loading in thread pool with timeout
