@@ -58,7 +58,9 @@ EXCLUDE_FILES = {
 # configuration is not trusted: core.fsmonitor names a program git runs when it refreshes
 # the index, hooks such as post-index-change run when git rewrites the index, and with git's
 # default safe.bareRepository=all a committed directory laid out like a bare repository is
-# used as one, so the config committed inside it applies.
+# used as one, so the config committed inside it applies. core.hooksPath points at a path that
+# can't hold hooks; on Windows git reads /dev/null as \dev\null on the current drive, which the
+# scanned tree can't create either.
 GIT_SAFE_CONFIG = [
     '-c',
     'core.fsmonitor=false',
@@ -73,13 +75,20 @@ def _git_env() -> dict[str, str]:
     """Environment for the diff scan's git commands.
 
     GIT_NO_LAZY_FETCH stops git from fetching a missing object from a promisor remote, which
-    would run the remote's upload-pack command from the scanned repository's config.
+    would run the remote's upload-pack command from the scanned repository's config. Git
+    releases before 2.45 ignore it, so the diff scan also refuses repositories whose own config
+    sets up a promisor remote (see ``Scanner._repo_config_risks``).
     """
     return {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
 
 
 # Config scopes that come from the scanned repository rather than from the user's machine.
 REPO_CONFIG_SCOPES = {'local', 'worktree'}
+
+# Repository config the diff scan refuses, because no git option turns it off on every
+# supported git release: filter drivers (clean, smudge, process) run during git diff and
+# git archive, and a promisor remote is fetched from when an object is missing.
+REPO_CONFIG_RISK_PATTERN = r'^(filter\.|extensions\.partialclone$|remote\..*\.promisor$)'
 
 
 class Scanner:
@@ -112,33 +121,47 @@ class Scanner:
             )
 
     @staticmethod
-    def _repo_filter_settings(abs_path: str) -> list[str]:
-        """Return filter-driver settings defined by the repository's own git config.
+    def _repo_config_risks(abs_path: str) -> list[str]:
+        """Return the kinds of risky settings in the repository's own git config.
 
-        Filter drivers (clean, smudge, process) run programs during ``git diff`` and
-        ``git archive``, and git has no option to turn them off. Settings from the user's
-        global or system config (for example Git LFS) are the user's own and are allowed;
-        only the repository's config, including files it includes, comes from the scanned tree.
+        The result holds ``'filter drivers'`` and/or ``'a promisor remote'`` (see
+        ``REPO_CONFIG_RISK_PATTERN``), or is empty. Settings from the user's global or system
+        config (for example Git LFS) are the user's own and are allowed; only the repository's
+        config, including files it includes, comes from the scanned tree.
+
+        This check and the git commands that follow are separate calls, so a process writing
+        to the repository's config at the same time could change it in between.
+
+        Raises:
+            ValueError: if git can't report the config (for example, a git release older than
+                2.26, which lacks ``--show-scope``). The scan must not go ahead unchecked.
         """
         result = subprocess.run(
             ['git', *GIT_SAFE_CONFIG, 'config', '--show-scope', '--name-only', '--get-regexp']
-            + [r'^filter\.'],
+            + [REPO_CONFIG_RISK_PATTERN],
             cwd=abs_path,
             env=_git_env(),
             capture_output=True,
             text=True,
             timeout=30,
         )
-        # Exit code 1 means no filter settings. Any other failure (for example, not a git
-        # repository) is left for the git diff that follows to report.
-        if result.returncode != 0:
+        # Exit code 1 means no matching settings.
+        if result.returncode == 1:
             return []
-        settings = []
+        if result.returncode != 0:
+            raise ValueError(
+                f'Could not check the repository git config (git config exited with '
+                f'{result.returncode}). git 2.26 or later is required for start_diff_scan.'
+            )
+        risks = []
         for line in result.stdout.splitlines():
             scope, _, name = line.partition('\t')
-            if scope in REPO_CONFIG_SCOPES:
-                settings.append(name)
-        return settings
+            if scope not in REPO_CONFIG_SCOPES:
+                continue
+            kind = 'filter drivers' if name.startswith('filter.') else 'a promisor remote'
+            if kind not in risks:
+                risks.append(kind)
+        return risks
 
     def _zip_and_upload_source(self, path: str, abs_path: str, s3_bucket: str) -> tuple[str, int]:
         """Zip the workspace and upload to a stable per-workspace S3 key, overwriting any prior upload.
@@ -170,23 +193,28 @@ class Scanner:
         tmp = tempfile.NamedTemporaryFile(suffix='.zip', delete=False)
         tmp.close()
         try:
-            result = subprocess.run(
-                [
-                    'git',
-                    *GIT_SAFE_CONFIG,
-                    'archive',
-                    '--format=zip',
-                    '-o',
-                    tmp.name,
-                    '--',
-                    base_ref,
-                ],
-                cwd=abs_path,
-                env=_git_env(),
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
+            try:
+                result = subprocess.run(
+                    [
+                        'git',
+                        *GIT_SAFE_CONFIG,
+                        'archive',
+                        '--format=zip',
+                        '-o',
+                        tmp.name,
+                        '--',
+                        base_ref,
+                    ],
+                    cwd=abs_path,
+                    env=_git_env(),
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+            except FileNotFoundError:
+                raise ValueError('git is not installed or not in PATH.')
+            except subprocess.TimeoutExpired:
+                raise ValueError('git archive timed out (>120s).')
             if result.returncode != 0:
                 raise ValueError(f'git archive failed: {result.stderr.strip()}')
 
@@ -343,12 +371,13 @@ class Scanner:
         ]
 
         try:
-            filter_settings = self._repo_filter_settings(abs_path)
-            if filter_settings:
+            # The message names only fixed kinds of settings, never text from the config.
+            risks = self._repo_config_risks(abs_path)
+            if risks:
                 return {
-                    'error': "This repository's own git config defines filter drivers "
-                    f'({", ".join(filter_settings)}), which run programs during a diff scan. '
-                    'Remove them from the repository config, or use start_security_scan instead.'
+                    'error': f"This repository's own git config sets {' and '.join(risks)}, "
+                    'which can run programs during a diff scan. Remove them from the '
+                    'repository config, or use start_security_scan instead.'
                 }
             diff_result = subprocess.run(
                 diff_cmd,
@@ -358,6 +387,8 @@ class Scanner:
                 text=True,
                 timeout=60,
             )
+        except ValueError as e:
+            return {'error': str(e)}
         except FileNotFoundError:
             return {'error': 'git is not installed or not in PATH.'}
         except subprocess.TimeoutExpired:

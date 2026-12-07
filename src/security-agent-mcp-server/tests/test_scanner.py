@@ -600,9 +600,10 @@ class TestDiffScan:
         scanner = Scanner(client=mock_client, state=mock_state)
 
         with patch('awslabs.security_agent_mcp_server.scanner.subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(
-                returncode=128, stdout='', stderr='fatal: bad revision'
-            )
+            mock_run.side_effect = [
+                MagicMock(returncode=1, stdout='', stderr=''),
+                MagicMock(returncode=128, stdout='', stderr='fatal: bad revision'),
+            ]
             result = await scanner.start_diff_scan(path=str(code_dir), base_ref='nonexistent')
 
         assert 'error' in result
@@ -876,7 +877,8 @@ class TestDiffScanRepoGitConfig:
         )
 
         assert not marker.exists()
-        assert 'filter.planted.clean' in result['error']
+        assert 'filter drivers' in result['error']
+        assert 'planted' not in result['error']
         mock_client.upload_to_s3.assert_not_called()
 
     @pytest.mark.asyncio
@@ -894,7 +896,7 @@ class TestDiffScanRepoGitConfig:
             path=str(repo), base_ref='HEAD'
         )
 
-        assert 'filter.planted.smudge' in result['error']
+        assert 'filter drivers' in result['error']
 
     @pytest.mark.asyncio
     async def test_user_global_filter_driver_is_allowed(
@@ -980,8 +982,21 @@ class TestDiffScanRepoGitConfig:
         assert result['status'] == 'STARTED'
 
     @pytest.mark.asyncio
-    async def test_promisor_remote_is_not_fetched(self, mock_client, mock_state, tmp_path, marker):
-        """A missing object is not lazily fetched from a promisor remote in the repo's config."""
+    @pytest.mark.parametrize(
+        'promisor_settings',
+        [
+            [('extensions.partialClone', 'origin')],
+            [('remote.origin.promisor', 'true')],
+        ],
+    )
+    async def test_promisor_remote_is_refused(
+        self, mock_client, mock_state, tmp_path, marker, promisor_settings
+    ):
+        """A promisor remote in the repo's config stops the scan before git diff or archive.
+
+        Git releases before 2.45 ignore GIT_NO_LAZY_FETCH, so a missing object would be fetched
+        and the remote's upload-pack command run.
+        """
         repo = tmp_path / 'repo'
         _init_repo(repo)
         blob = subprocess.run(
@@ -993,9 +1008,9 @@ class TestDiffScanRepoGitConfig:
         ).stdout.strip()
         (repo / '.git' / 'objects' / blob[:2] / blob[2:]).unlink()
         _git(repo, 'config', 'core.repositoryformatversion', '1')
-        _git(repo, 'config', 'extensions.partialClone', 'origin')
+        for key, value in promisor_settings:
+            _git(repo, 'config', key, value)
         _git(repo, 'config', 'remote.origin.url', str(tmp_path / 'promisor'))
-        _git(repo, 'config', 'remote.origin.promisor', 'true')
         _git(repo, 'config', 'remote.origin.uploadpack', f'touch {marker}; false')
         (repo / 'app.py').write_text('x = 2\n')
 
@@ -1004,7 +1019,30 @@ class TestDiffScanRepoGitConfig:
         )
 
         assert not marker.exists()
-        assert 'git diff failed' in result['error']
+        assert 'a promisor remote' in result['error']
+        mock_client.upload_to_s3.assert_not_called()
+
+    def test_missing_object_is_not_fetched_by_git_archive(self, tmp_path, marker):
+        """GIT_NO_LAZY_FETCH also keeps git archive from fetching a missing object."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        blob = subprocess.run(
+            ['git', 'rev-parse', 'HEAD:app.py'],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        (repo / '.git' / 'objects' / blob[:2] / blob[2:]).unlink()
+        _git(repo, 'config', 'remote.origin.url', str(tmp_path / 'promisor'))
+        _git(repo, 'config', 'remote.origin.promisor', 'true')
+        _git(repo, 'config', 'remote.origin.uploadpack', f'touch {marker}; false')
+        scanner = Scanner(client=MagicMock(), state=MagicMock())
+
+        with pytest.raises(ValueError, match='git archive failed'):
+            scanner._zip_committed_and_upload(str(repo), 'HEAD', 'bucket')
+
+        assert not marker.exists()
 
 
 class TestThreatModelReview:
@@ -1300,6 +1338,20 @@ class TestDiffScanEdgeCases:
         assert 'git archive failed' in result['error']
 
     @pytest.mark.asyncio
+    @patch('awslabs.security_agent_mcp_server.scanner.subprocess.run')
+    async def test_diff_scan_refused_when_config_check_fails(
+        self, mock_run, mock_client, mock_state, tmp_path
+    ):
+        """An unexpected git config exit (129 on git without --show-scope) refuses the scan."""
+        mock_client.get_agent_space.return_value = {'name': 'sec'}
+        mock_run.return_value = MagicMock(returncode=129, stdout='', stderr='usage: git config')
+        scanner = Scanner(client=mock_client, state=mock_state)
+        result = await scanner.start_diff_scan(path=str(tmp_path), base_ref='HEAD')
+        assert 'Could not check the repository git config' in result['error']
+        assert mock_run.call_count == 1
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_diff_scan_no_bucket(self, mock_client, tmp_path, monkeypatch):
         """Missing s3_bucket returns error."""
         monkeypatch.setattr('awslabs.security_agent_mcp_server.state.STATE_DIR', tmp_path)
@@ -1421,4 +1473,12 @@ class TestStartScanEdgeCases:
         mock_run.return_value = MagicMock(returncode=1, stderr='fatal: bad ref')
         scanner = Scanner(client=mock_client, state=mock_state)
         with pytest.raises(ValueError, match='git archive failed'):
+            scanner._zip_committed_and_upload(str(tmp_path), 'HEAD', 'bucket')
+
+    @patch('awslabs.security_agent_mcp_server.scanner.subprocess.run')
+    def test_git_archive_timeout(self, mock_run, mock_client, mock_state, tmp_path):
+        """Git archive timeout raises ValueError, which start_diff_scan returns as an error."""
+        mock_run.side_effect = subprocess.TimeoutExpired(cmd='git', timeout=120)
+        scanner = Scanner(client=mock_client, state=mock_state)
+        with pytest.raises(ValueError, match='git archive timed out'):
             scanner._zip_committed_and_upload(str(tmp_path), 'HEAD', 'bucket')
