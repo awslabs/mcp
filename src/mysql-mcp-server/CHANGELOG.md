@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- `--help` now describes `--allow_write_query` correctly. It said
+  "Enforce readonly SQL statements", the opposite of what the flag does: it
+  allows write statements. Without it the server rejects SQL that it detects
+  as a write, on a best-effort basis (see the README's security section).
+
 ### Security
 
 - **CWE-184** — read-only mode now rejects statement-leading mutating verbs

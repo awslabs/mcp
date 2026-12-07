@@ -1717,7 +1717,12 @@ def main():
         ),
     )
     parser.add_argument(
-        '--allow_write_query', action='store_true', help='Enforce readonly SQL statements'
+        '--allow_write_query',
+        action='store_true',
+        help=(
+            'Allow write SQL statements. Without this flag the server rejects SQL '
+            'that it detects as a write (best effort; see the README).'
+        ),
     )
     parser.add_argument('--database', help='Database name')
     parser.add_argument('--port', type=int, default=5432, help='Database port (default: 5432)')
