@@ -45,7 +45,7 @@ from botocore.exceptions import ClientError
 from datetime import datetime
 from mcp.server.fastmcp import Context, FastMCP
 from pydantic import BaseModel, Field
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 
 # Initialize logging
@@ -550,11 +550,11 @@ async def list_translation_jobs(
     status_filter: Optional[str] = Field(
         default=None, description='Filter jobs by status (SUBMITTED, IN_PROGRESS, COMPLETED, etc.)'
     ),
-    next_token: Optional[str] = Field(default=None, description='Token for pagination'),
+    next_token: Annotated[Optional[str], Field(description='Token for pagination')] = None,
 ) -> Dict[str, Any]:
     """List translation jobs with optional status filtering.
 
-    Returns a list of jobs with their current status and metadata.
+    Pass the returned next_token to retrieve the next page of jobs.
     """
     try:
         if not batch_manager:
@@ -563,7 +563,7 @@ async def list_translation_jobs(
         # Run synchronous method in thread pool
         loop = asyncio.get_event_loop()
         result = await loop.run_in_executor(
-            None, batch_manager.list_translation_jobs, status_filter, max_results
+            None, batch_manager.list_translation_jobs, status_filter, max_results, next_token
         )
 
         if isinstance(result, list):
@@ -600,10 +600,14 @@ async def list_translation_jobs(
 
 
 @mcp.tool()
-async def list_terminologies(ctx: Context) -> Dict[str, Any]:
-    """List all available custom terminologies.
+async def list_terminologies(
+    ctx: Context,
+    max_results: Annotated[int, Field(ge=1, le=500, description='Page size')] = 50,
+    next_token: Annotated[Optional[str], Field(description='Token for pagination')] = None,
+) -> Dict[str, Any]:
+    """List a page of available custom terminologies.
 
-    Returns a list of terminologies with their metadata and language pairs.
+    Pass the returned next_token to retrieve the next page.
     """
     try:
         if not terminology_manager:
@@ -611,7 +615,9 @@ async def list_terminologies(ctx: Context) -> Dict[str, Any]:
 
         # Run synchronous method in thread pool
         loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(None, terminology_manager.list_terminologies)
+        result = await loop.run_in_executor(
+            None, terminology_manager.list_terminologies, max_results, next_token
+        )
 
         # The method returns a dict with 'terminologies' and 'next_token'
         terminologies = result.get('terminologies', [])
