@@ -63,13 +63,15 @@ def _no_cluster(stubber, ident):
     )
 
 
-def _instance(stubber, ident, address=HOST, port=3306):
+def _instance(stubber, ident, address=HOST, port=3306, engine='mysql', status='available'):
     stubber.add_response(
         'describe_db_instances',
         {
             'DBInstances': [
                 {
                     'DBInstanceIdentifier': ident,
+                    'Engine': engine,
+                    'DBInstanceStatus': status,
                     'MasterUsername': 'admin',
                     'MasterUserSecret': {'SecretArn': 'arn:aws:secretsmanager:x:1:secret:s'},
                     'Endpoint': {'Address': address, 'Port': port},
@@ -216,3 +218,123 @@ def test_endpoint_trailing_dot_and_whitespace_match(rds):
     _instance(stubber, 'mydb')
     _connect(DatabaseType.RDS_MYSQL, endpoint=f'  {HOST}.  ')
     assert pool.call_args.kwargs['host'] == HOST
+
+
+def test_cluster_wins_when_identifier_names_cluster_and_instance(rds):
+    """A cluster with the identifier is used; the instance lookup never runs."""
+    stubber, pool = rds
+    stubber.add_response(
+        'describe_db_clusters',
+        {
+            'DBClusters': [
+                {
+                    'DBClusterIdentifier': 'mydb',
+                    'Endpoint': 'mydb.cluster-abc123.us-east-1.rds.amazonaws.com',
+                    'Port': 3306,
+                    'MasterUsername': 'admin',
+                    'MasterUserSecret': {'SecretArn': 'arn:aws:secretsmanager:x:1:secret:s'},
+                }
+            ]
+        },
+        {'DBClusterIdentifier': 'mydb'},
+    )
+    _connect(DatabaseType.RDS_MYSQL)
+    assert pool.call_args.kwargs['host'] == 'mydb.cluster-abc123.us-east-1.rds.amazonaws.com'
+    # No describe_db_instances was queued; the Stubber would raise if it were called.
+    stubber.assert_no_pending_responses()
+
+
+@pytest.mark.parametrize('engine', ['postgres', 'aurora-mysql', ''])
+def test_instance_with_other_engine_rejected(rds, engine):
+    """An instance found by identifier must be MySQL or MariaDB."""
+    stubber, pool = rds
+    _no_cluster(stubber, 'mydb')
+    _instance(stubber, 'mydb', engine=engine)
+    with pytest.raises(ValueError, match=f"found, but its engine is '{engine}'"):
+        _connect(DatabaseType.RDS_MYSQL)
+    pool.assert_not_called()
+
+
+@pytest.mark.parametrize('engine', ['mysql', 'mariadb'])
+def test_instance_engine_mysql_or_mariadb_accepted(rds, engine):
+    """Both MySQL-family engines are accepted."""
+    stubber, pool = rds
+    _no_cluster(stubber, 'mydb')
+    _instance(stubber, 'mydb', engine=engine)
+    _connect(DatabaseType.RDS_MYSQL)
+    assert pool.call_args.kwargs['host'] == HOST
+
+
+@pytest.mark.parametrize('status', ['creating', 'deleting', 'stopped', 'failed'])
+def test_instance_in_unusable_status_rejected(rds, status):
+    """An instance that cannot accept connections fails with its status."""
+    stubber, pool = rds
+    _no_cluster(stubber, 'mydb')
+    _instance(stubber, 'mydb', status=status)
+    with pytest.raises(ValueError, match=f"found, but its status is '{status}'"):
+        _connect(DatabaseType.RDS_MYSQL)
+    pool.assert_not_called()
+
+
+@pytest.mark.parametrize('status', ['backing-up', 'storage-optimization'])
+def test_instance_in_available_like_status_accepted(rds, status):
+    """Statuses in which the instance stays available are not refused."""
+    stubber, pool = rds
+    _no_cluster(stubber, 'mydb')
+    _instance(stubber, 'mydb', status=status)
+    _connect(DatabaseType.RDS_MYSQL)
+    assert pool.call_args.kwargs['host'] == HOST
+
+
+def test_endpoint_match_normalizes_aws_side(rds):
+    """Normalization applies to the AWS-returned host as well as the caller's."""
+    stubber, pool = rds
+    _no_cluster(stubber, 'mydb')
+    _instance(stubber, 'mydb', address=f'{HOST.upper()}.')
+    _connect(DatabaseType.RDS_MYSQL, endpoint=HOST)
+    pool.assert_called_once()
+
+
+def test_rds_mysql_with_rdsapi_rejected_before_lookup(rds):
+    """RDS MySQL + RDS Data API is refused before any AWS call."""
+    stubber, pool = rds
+    with pytest.raises(ValueError, match='is not supported'):
+        internal_connect_to_database(
+            region='us-east-1',
+            database_type=DatabaseType.RDS_MYSQL,
+            connection_method=ConnectionMethod.RDS_API,
+            cluster_identifier='mydb',
+            db_endpoint='',
+            port=3306,
+            database='app',
+        )
+    pool.assert_not_called()
+
+
+def test_rdsapi_guard_alone_blocks_fallback_for_rds_mysql(rds):
+    """The wire-protocol guard alone keeps RDS_API off the instance fallback.
+
+    RDS MySQL + RDS_API is normally refused earlier by the support check, so
+    that check is patched out here to reach the fallback guard directly.
+    """
+    from botocore.exceptions import ClientError
+
+    stubber, pool = rds
+    _no_cluster(stubber, 'mydb')
+    with patch(
+        'awslabs.mysql_mcp_server.server.is_connection_method_supported', return_value=True
+    ):
+        with pytest.raises(ClientError) as exc:
+            internal_connect_to_database(
+                region='us-east-1',
+                database_type=DatabaseType.RDS_MYSQL,
+                connection_method=ConnectionMethod.RDS_API,
+                cluster_identifier='mydb',
+                db_endpoint='',
+                port=3306,
+                database='app',
+            )
+    assert exc.value.response['Error']['Code'] == 'DBClusterNotFoundFault'
+    # No describe_db_instances was queued; the Stubber would raise if it were called.
+    stubber.assert_no_pending_responses()
+    pool.assert_not_called()

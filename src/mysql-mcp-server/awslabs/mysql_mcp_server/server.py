@@ -716,8 +716,11 @@ def internal_connect_to_database(
 
     instance_properties: Optional[Dict[str, Any]] = None
     requested_endpoint = db_endpoint
+    cluster_properties: Dict[str, Any] = {}
     if cluster_identifier:
-        cluster_properties: Dict[str, Any] = {}
+        # A cluster with this identifier always wins: the instance lookup runs
+        # only when no cluster has it. This keeps the behavior from before the
+        # fallback existed, where the identifier always named a cluster.
         try:
             cluster_properties = internal_get_cluster_properties(
                 cluster_identifier=cluster_identifier, region=region
@@ -815,7 +818,10 @@ def internal_connect_to_database(
         if requested_endpoint and cluster_identifier:
             # Both an instance identifier and an endpoint were supplied: the
             # endpoint must belong to that instance, never an arbitrary host.
-            if requested_endpoint.strip().rstrip('.').lower() != resolved_host.lower():
+            def _norm(host: str) -> str:
+                return host.strip().rstrip('.').lower()
+
+            if _norm(requested_endpoint) != _norm(resolved_host):
                 raise ValueError(
                     f"db_endpoint '{requested_endpoint}' does not match the endpoint of "
                     f"instance '{cluster_identifier}'."

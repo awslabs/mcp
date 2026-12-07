@@ -199,6 +199,31 @@ def internal_get_instance_properties(target_endpoint: str, region: str) -> Dict[
     raise ValueError(not_found_error)
 
 
+# Engines a standalone instance may have when it is resolved by identifier.
+_INSTANCE_ENGINES = frozenset({'mysql', 'mariadb'})
+
+# Instance states in which the instance cannot accept a connection, per the
+# RDS "Viewing instance status" guide. Other states, such as 'backing-up' or
+# 'storage-optimization', are not refused here.
+_INSTANCE_UNUSABLE_STATUSES = frozenset(
+    {
+        'creating',
+        'delete-precheck',
+        'deleting',
+        'failed',
+        'inaccessible-encryption-credentials',
+        'inaccessible-encryption-credentials-recoverable',
+        'incompatible-create',
+        'incompatible-network',
+        'incompatible-restore',
+        'insufficient-capacity',
+        'starting',
+        'stopped',
+        'stopping',
+    }
+)
+
+
 def internal_get_instance_properties_by_identifier(
     instance_identifier: str, region: str
 ) -> Dict[str, Any]:
@@ -231,7 +256,24 @@ def internal_get_instance_properties_by_identifier(
     instances = response.get('DBInstances', [])
     if not instances:
         raise ValueError(f"Instance '{instance_identifier}' not found in region '{region}'")
-    return instances[0]
+    instance = instances[0]
+
+    # Fail explicitly when the identifier names an instance this server cannot
+    # use, instead of passing its endpoint on and failing later at the MySQL
+    # handshake with a less clear error.
+    engine = instance.get('Engine', '')
+    if engine not in _INSTANCE_ENGINES:
+        raise ValueError(
+            f"Instance '{instance_identifier}' was found, but its engine is "
+            f"'{engine}', not MySQL or MariaDB."
+        )
+    status = instance.get('DBInstanceStatus', '')
+    if status in _INSTANCE_UNUSABLE_STATUSES:
+        raise ValueError(
+            f"Instance '{instance_identifier}' was found, but its status is "
+            f"'{status}'; it cannot accept connections now."
+        )
+    return instance
 
 
 def internal_get_cluster_properties(cluster_identifier: str, region: str) -> Dict[str, Any]:

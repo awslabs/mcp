@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instance from `cluster_identifier` alone. When the identifier is not a
   cluster (`DBClusterNotFoundFault`), the server looks it up with
   `describe_db_instances` and connects with the AWS-reported host and port.
-  Aurora MySQL behavior is unchanged. (#4589)
+  Aurora MySQL behavior is unchanged. If a cluster has the same identifier,
+  the cluster is used. The resolved instance must have the `mysql` or
+  `mariadb` engine and a status that accepts connections. (#4589)
 
 ## 1.0.22
 
