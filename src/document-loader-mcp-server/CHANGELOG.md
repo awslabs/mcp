@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The error names the `file_type` to use, or `read_image` for an image (#5249).
 
 ### Changed
+- `read_document` now returns an error when a supported document's extension
+  does not match `file_type`. A PDF read with `file_type='docx'` or
+  `file_type='xlsx'` used to be converted anyway; call it with
+  `file_type='pdf'` instead (#5249).
 - `extract_slides_as_images` now returns an error if a slide file path in the
   output directory already exists as a symlink. Output file names, image
   content, and the response format are unchanged.
