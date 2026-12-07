@@ -23,6 +23,7 @@ from awslabs.aws_transform_mcp_server.tool_utils import (
     DELETE_IDEMPOTENT,
     MUTATE,
     error_result,
+    extract_job_status,
     failure_result,
     format_job_response,
     success_result,
@@ -138,8 +139,7 @@ class JobHandler:
                 'GetJob',
                 GetJobRequest(workspaceId=workspace_id, jobId=job_id),
             )
-            job = status.get('job', status) if isinstance(status, dict) else {}
-            current = job.get('status', '') if isinstance(job, dict) else ''
+            current = extract_job_status(status)
             if current not in _TRANSITIONAL_STATUSES:
                 logger.info('[create_job] Job {} ready: status={}', job_id, current)
                 return status
