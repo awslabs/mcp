@@ -65,6 +65,8 @@ BLOCKED_QUERIES = [
         'f = (tables=<-) => tables |> to(bucket: "dst")\nfrom(bucket: "src") |> f()',
         WRITE,
     ),
+    ('local_variable_named_to', 'to = 1\nx = to + 1', WRITE),
+    ('parameter_named_to', 'f = (to) => 1\nx = f(to: 2)', WRITE),
     ('to_split_across_lines', 'from(bucket: "src") |> to\n(bucket: "dst")', WRITE),
     ('wideTo_unqualified', 'from(bucket: "src") |> wideTo(bucket: "dst")', WRITE),
     (
@@ -126,6 +128,19 @@ BLOCKED_QUERIES = [
     (
         'requests_get',
         'import "experimental/http/requests"\nrequests.get(url: "https://other.example.com")',
+        PACKAGE,
+    ),
+    (
+        'http_post_write_api',
+        'import "http"\nhttp.post(url: "https://influxdb-example.aws:8086/api/v2/write?org=o&bucket=dst", '
+        'headers: {Authorization: "Token example-token"}, data: bytes(v: "m f=1"))',
+        PACKAGE,
+    ),
+    (
+        'monitor_write',
+        'import "influxdata/influxdb/monitor"\nimport "array"\n'
+        'array.from(rows: [{_time: now(), _measurement: "m", injected: 1.0}])\n'
+        '  |> group(columns: ["_measurement"])\n  |> monitor.write()',
         PACKAGE,
     ),
     ('secrets_get', 'import "influxdata/influxdb/secrets"\nx = secrets.get(key: "k")', PACKAGE),
@@ -236,6 +251,7 @@ ALLOWED_QUERIES = [
         'import "array"\narray.from(rows: [{_measurement: "m", _field: "f", _value: 1.0}])',
     ),
     ('buckets_local', 'buckets()'),
+    ('prelude_cardinality', 'cardinality(bucket: "src", start: -1h)'),
     (
         'option_and_function',
         'option now = () => 2030-01-01T00:00:00Z\nf = (tables=<-) => tables |> limit(n: 1)\nfrom(bucket: "src") |> range(start: -1h) |> f()',
@@ -507,6 +523,38 @@ class TestInfluxDBQueryGuard:
 
         assert result['status'] == 'success'
         client.query_api.return_value.query.assert_called_once_with(org='test-org', query=query)
+        client.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    @patch('awslabs.timestream_for_influxdb_mcp_server.server.INFLUXDB_WRITE_MODE', False)
+    @patch('awslabs.timestream_for_influxdb_mcp_server.server.check_flux_ast')
+    @patch('awslabs.timestream_for_influxdb_mcp_server.server.parse_flux_query')
+    @patch('awslabs.timestream_for_influxdb_mcp_server.server.get_influxdb_client')
+    async def test_unexpected_validation_error_closes_client(
+        self, mock_get_client, mock_parse, mock_check
+    ):
+        """Test that an error other than ValueError from the check is raised and closes the client."""
+        mock_check.side_effect = AttributeError('unexpected AST shape')
+        client = self._mock_client(mock_get_client)
+
+        with pytest.raises(AttributeError, match='unexpected AST shape'):
+            await self._query('buckets()')
+
+        client.query_api.assert_not_called()
+        client.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    @patch('awslabs.timestream_for_influxdb_mcp_server.server.INFLUXDB_WRITE_MODE', True)
+    @patch('awslabs.timestream_for_influxdb_mcp_server.server.get_influxdb_client')
+    async def test_query_error_closes_client(self, mock_get_client):
+        """Test that a failed query is returned as an error result and closes the client."""
+        client = self._mock_client(mock_get_client)
+        client.query_api.return_value.query.side_effect = RuntimeError('query failed')
+
+        result = await self._query('buckets()')
+
+        assert result == {'status': 'error', 'message': 'query failed'}
+        client.close.assert_called_once()
 
     @pytest.mark.asyncio
     @patch('awslabs.timestream_for_influxdb_mcp_server.server.INFLUXDB_WRITE_MODE', True)

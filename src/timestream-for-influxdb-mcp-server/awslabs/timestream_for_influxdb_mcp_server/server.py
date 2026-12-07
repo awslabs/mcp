@@ -1705,61 +1705,65 @@ async def influxdb_query(
         logger.error(f'Error querying InfluxDB: {str(e)}')
         return {'status': 'error', 'message': str(e)}
 
-    # In read-only mode, parse the query on the server that will run it and
-    # reject it before execution if it can write data or reach the network.
+    # The client is closed on every path, including a rejected query and an
+    # unexpected error from the validation.
     try:
+        # In read-only mode, parse the query on the server that will run it and
+        # reject it before execution if it can write data or reach the network.
+        # A ValueError from the validation is raised to the caller.
         validate_flux_query(query, client)
-    except ValueError:
-        client.close()
-        raise
 
-    try:
-        query_api = client.query_api()
+        try:
+            query_api = client.query_api()
 
-        # Return as JSON
-        tables = query_api.query(org=resolved_org, query=query)
+            # Return as JSON
+            tables = query_api.query(org=resolved_org, query=query)
 
-        # Process the tables into a more usable format
-        # System keys that are not tags
-        system_keys = {
-            'result',
-            'table',
-            '_start',
-            '_stop',
-            '_time',
-            '_value',
-            '_field',
-            '_measurement',
-        }
+            # Process the tables into a more usable format
+            # System keys that are not tags
+            system_keys = {
+                'result',
+                'table',
+                '_start',
+                '_stop',
+                '_time',
+                '_value',
+                '_field',
+                '_measurement',
+            }
 
-        result = []
-        for table in tables:
-            for record in table.records:
-                values = record.values
-                # Extract tags by filtering out system keys
-                tags = {k: v for k, v in values.items() if k not in system_keys and v is not None}
-
-                # Read system columns with .get(): not every Flux result has
-                # them. For example, schema.measurements(), v1.measurements()
-                # and buckets() return no _measurement, _field, or _time column,
-                # and the FluxRecord getters raise KeyError for a missing column.
-                record_time = values.get('_time')
-                result.append(
-                    {
-                        'measurement': values.get('_measurement'),
-                        'field': values.get('_field'),
-                        'value': values.get('_value'),
-                        'time': record_time.isoformat() if record_time else None,
-                        'tags': tags,
+            result = []
+            for table in tables:
+                for record in table.records:
+                    values = record.values
+                    # Extract tags by filtering out system keys
+                    tags = {
+                        k: v for k, v in values.items() if k not in system_keys and v is not None
                     }
-                )
 
+                    # Read system columns with .get(): not every Flux result has
+                    # them. For example, schema.measurements(), v1.measurements()
+                    # and buckets() return no _measurement, _field, or _time column,
+                    # and the FluxRecord getters raise KeyError for a missing column.
+                    record_time = values.get('_time')
+                    result.append(
+                        {
+                            'measurement': values.get('_measurement'),
+                            'field': values.get('_field'),
+                            'value': values.get('_value'),
+                            'time': record_time.isoformat() if record_time else None,
+                            'tags': tags,
+                        }
+                    )
+
+            return {'status': 'success', 'result': result, 'format': 'json'}
+
+        except Exception as e:
+            logger.error(f'Error querying InfluxDB: {str(e)}')
+            return {'status': 'error', 'message': str(e)}
+
+    finally:
         client.close()
-        return {'status': 'success', 'result': result, 'format': 'json'}
-
-    except Exception as e:
-        logger.error(f'Error querying InfluxDB: {str(e)}')
-        return {'status': 'error', 'message': str(e)}
 
 
 @mcp.tool(name='InfluxDBListBuckets', description='List all buckets in InfluxDB.')

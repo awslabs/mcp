@@ -327,6 +327,68 @@
     "package": "main",
     "type": "Package"
   },
+  "cardinality(bucket: \"src\", start: -1h)": {
+    "files": [
+      {
+        "body": [
+          {
+            "expression": {
+              "arguments": [
+                {
+                  "properties": [
+                    {
+                      "key": {
+                        "name": "bucket",
+                        "type": "Identifier"
+                      },
+                      "type": "Property",
+                      "value": {
+                        "type": "StringLiteral",
+                        "value": "src"
+                      }
+                    },
+                    {
+                      "key": {
+                        "name": "start",
+                        "type": "Identifier"
+                      },
+                      "type": "Property",
+                      "value": {
+                        "argument": {
+                          "type": "DurationLiteral",
+                          "values": [
+                            {
+                              "magnitude": 1,
+                              "unit": "h"
+                            }
+                          ]
+                        },
+                        "operator": "-",
+                        "type": "UnaryExpression"
+                      }
+                    }
+                  ],
+                  "type": "ObjectExpression"
+                }
+              ],
+              "callee": {
+                "name": "cardinality",
+                "type": "Identifier"
+              },
+              "type": "CallExpression"
+            },
+            "type": "ExpressionStatement"
+          }
+        ],
+        "imports": null,
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
   "data = from(bucket: \"src\")\nresult = to(bucket: \"dst\", tables: data)": {
     "files": [
       {
@@ -511,6 +573,76 @@
               "type": "PipeExpression"
             },
             "type": "ExpressionStatement"
+          }
+        ],
+        "imports": null,
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
+  "f = (to) => 1\nx = f(to: 2)": {
+    "files": [
+      {
+        "body": [
+          {
+            "id": {
+              "name": "f",
+              "type": "Identifier"
+            },
+            "init": {
+              "body": {
+                "type": "IntegerLiteral",
+                "value": "1"
+              },
+              "params": [
+                {
+                  "key": {
+                    "name": "to",
+                    "type": "Identifier"
+                  },
+                  "type": "Property",
+                  "value": null
+                }
+              ],
+              "type": "FunctionExpression"
+            },
+            "type": "VariableAssignment"
+          },
+          {
+            "id": {
+              "name": "x",
+              "type": "Identifier"
+            },
+            "init": {
+              "arguments": [
+                {
+                  "properties": [
+                    {
+                      "key": {
+                        "name": "to",
+                        "type": "Identifier"
+                      },
+                      "type": "Property",
+                      "value": {
+                        "type": "IntegerLiteral",
+                        "value": "2"
+                      }
+                    }
+                  ],
+                  "type": "ObjectExpression"
+                }
+              ],
+              "callee": {
+                "name": "f",
+                "type": "Identifier"
+              },
+              "type": "CallExpression"
+            },
+            "type": "VariableAssignment"
           }
         ],
         "imports": null,
@@ -3745,6 +3877,119 @@
     "package": "main",
     "type": "Package"
   },
+  "import \"http\"\nhttp.post(url: \"https://influxdb-example.aws:8086/api/v2/write?org=o&bucket=dst\", headers: {Authorization: \"Token example-token\"}, data: bytes(v: \"m f=1\"))": {
+    "files": [
+      {
+        "body": [
+          {
+            "expression": {
+              "arguments": [
+                {
+                  "properties": [
+                    {
+                      "key": {
+                        "name": "url",
+                        "type": "Identifier"
+                      },
+                      "type": "Property",
+                      "value": {
+                        "type": "StringLiteral",
+                        "value": "https://influxdb-example.aws:8086/api/v2/write?org=o&bucket=dst"
+                      }
+                    },
+                    {
+                      "key": {
+                        "name": "headers",
+                        "type": "Identifier"
+                      },
+                      "type": "Property",
+                      "value": {
+                        "properties": [
+                          {
+                            "key": {
+                              "name": "Authorization",
+                              "type": "Identifier"
+                            },
+                            "type": "Property",
+                            "value": {
+                              "type": "StringLiteral",
+                              "value": "Token example-token"
+                            }
+                          }
+                        ],
+                        "type": "ObjectExpression"
+                      }
+                    },
+                    {
+                      "key": {
+                        "name": "data",
+                        "type": "Identifier"
+                      },
+                      "type": "Property",
+                      "value": {
+                        "arguments": [
+                          {
+                            "properties": [
+                              {
+                                "key": {
+                                  "name": "v",
+                                  "type": "Identifier"
+                                },
+                                "type": "Property",
+                                "value": {
+                                  "type": "StringLiteral",
+                                  "value": "m f=1"
+                                }
+                              }
+                            ],
+                            "type": "ObjectExpression"
+                          }
+                        ],
+                        "callee": {
+                          "name": "bytes",
+                          "type": "Identifier"
+                        },
+                        "type": "CallExpression"
+                      }
+                    }
+                  ],
+                  "type": "ObjectExpression"
+                }
+              ],
+              "callee": {
+                "object": {
+                  "name": "http",
+                  "type": "Identifier"
+                },
+                "property": {
+                  "name": "post",
+                  "type": "Identifier"
+                },
+                "type": "MemberExpression"
+              },
+              "type": "CallExpression"
+            },
+            "type": "ExpressionStatement"
+          }
+        ],
+        "imports": [
+          {
+            "as": null,
+            "path": {
+              "type": "StringLiteral",
+              "value": "http"
+            },
+            "type": "ImportDeclaration"
+          }
+        ],
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
   "import \"http\"\nhttp.post(url: \"https://other.example.com\", data: bytes(v: \"x\"))": {
     "files": [
       {
@@ -4010,6 +4255,164 @@
             "path": {
               "type": "StringLiteral",
               "value": "influxdata/influxdb"
+            },
+            "type": "ImportDeclaration"
+          }
+        ],
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
+  "import \"influxdata/influxdb/monitor\"\nimport \"array\"\narray.from(rows: [{_time: now(), _measurement: \"m\", injected: 1.0}])\n  |> group(columns: [\"_measurement\"])\n  |> monitor.write()": {
+    "files": [
+      {
+        "body": [
+          {
+            "expression": {
+              "argument": {
+                "argument": {
+                  "arguments": [
+                    {
+                      "properties": [
+                        {
+                          "key": {
+                            "name": "rows",
+                            "type": "Identifier"
+                          },
+                          "type": "Property",
+                          "value": {
+                            "elements": [
+                              {
+                                "properties": [
+                                  {
+                                    "key": {
+                                      "name": "_time",
+                                      "type": "Identifier"
+                                    },
+                                    "type": "Property",
+                                    "value": {
+                                      "callee": {
+                                        "name": "now",
+                                        "type": "Identifier"
+                                      },
+                                      "type": "CallExpression"
+                                    }
+                                  },
+                                  {
+                                    "key": {
+                                      "name": "_measurement",
+                                      "type": "Identifier"
+                                    },
+                                    "type": "Property",
+                                    "value": {
+                                      "type": "StringLiteral",
+                                      "value": "m"
+                                    }
+                                  },
+                                  {
+                                    "key": {
+                                      "name": "injected",
+                                      "type": "Identifier"
+                                    },
+                                    "type": "Property",
+                                    "value": {
+                                      "type": "FloatLiteral",
+                                      "value": 1
+                                    }
+                                  }
+                                ],
+                                "type": "ObjectExpression"
+                              }
+                            ],
+                            "type": "ArrayExpression"
+                          }
+                        }
+                      ],
+                      "type": "ObjectExpression"
+                    }
+                  ],
+                  "callee": {
+                    "object": {
+                      "name": "array",
+                      "type": "Identifier"
+                    },
+                    "property": {
+                      "name": "from",
+                      "type": "Identifier"
+                    },
+                    "type": "MemberExpression"
+                  },
+                  "type": "CallExpression"
+                },
+                "call": {
+                  "arguments": [
+                    {
+                      "properties": [
+                        {
+                          "key": {
+                            "name": "columns",
+                            "type": "Identifier"
+                          },
+                          "type": "Property",
+                          "value": {
+                            "elements": [
+                              {
+                                "type": "StringLiteral",
+                                "value": "_measurement"
+                              }
+                            ],
+                            "type": "ArrayExpression"
+                          }
+                        }
+                      ],
+                      "type": "ObjectExpression"
+                    }
+                  ],
+                  "callee": {
+                    "name": "group",
+                    "type": "Identifier"
+                  },
+                  "type": "CallExpression"
+                },
+                "type": "PipeExpression"
+              },
+              "call": {
+                "callee": {
+                  "object": {
+                    "name": "monitor",
+                    "type": "Identifier"
+                  },
+                  "property": {
+                    "name": "write",
+                    "type": "Identifier"
+                  },
+                  "type": "MemberExpression"
+                },
+                "type": "CallExpression"
+              },
+              "type": "PipeExpression"
+            },
+            "type": "ExpressionStatement"
+          }
+        ],
+        "imports": [
+          {
+            "as": null,
+            "path": {
+              "type": "StringLiteral",
+              "value": "influxdata/influxdb/monitor"
+            },
+            "type": "ImportDeclaration"
+          },
+          {
+            "as": null,
+            "path": {
+              "type": "StringLiteral",
+              "value": "array"
             },
             "type": "ImportDeclaration"
           }
@@ -5507,6 +5910,50 @@
               "type": "Identifier"
             },
             "type": "TestCaseStatement"
+          }
+        ],
+        "imports": null,
+        "metadata": "parser-type=rust",
+        "package": null,
+        "type": "File"
+      }
+    ],
+    "package": "main",
+    "type": "Package"
+  },
+  "to = 1\nx = to + 1": {
+    "files": [
+      {
+        "body": [
+          {
+            "id": {
+              "name": "to",
+              "type": "Identifier"
+            },
+            "init": {
+              "type": "IntegerLiteral",
+              "value": "1"
+            },
+            "type": "VariableAssignment"
+          },
+          {
+            "id": {
+              "name": "x",
+              "type": "Identifier"
+            },
+            "init": {
+              "left": {
+                "name": "to",
+                "type": "Identifier"
+              },
+              "operator": "+",
+              "right": {
+                "type": "IntegerLiteral",
+                "value": "1"
+              },
+              "type": "BinaryExpression"
+            },
+            "type": "VariableAssignment"
           }
         ],
         "imports": null,

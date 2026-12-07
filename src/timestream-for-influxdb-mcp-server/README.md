@@ -194,6 +194,12 @@ By default, the `InfluxDBQuery` tool only runs Flux queries that cannot write da
 
 If InfluxDB cannot parse the query, or the AST request fails, the query is rejected.
 
+The check has these effects on queries that would be safe to run:
+
+- Any identifier named `to` or `wideTo` is rejected, including a local variable (`to = 1`) or a function parameter (`(to) => ...`). A record field (`r.to`) or a record key with a value (`{r with to: 1}`) is allowed.
+- The `influxdata/influxdb` package is blocked, because it contains `to()`, `wideTo()`, and `api()`. The prelude `cardinality()` function needs no import, so call `cardinality()` instead of `influxdb.cardinality()`.
+- Each query makes two requests to InfluxDB: one to `POST /api/v2/query/ast` and one to run the query. A rejected query makes only the AST request and is never run.
+
 To turn off these checks for the query tool, set:
 
 ```

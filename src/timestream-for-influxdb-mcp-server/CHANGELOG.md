@@ -38,7 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `INFLUXDB_WRITE_MODE` unset, `InfluxDBQuery` rejects queries that import
   the `experimental` package, because it contains `experimental.to()`. Queries
   that need it, for example for `experimental.group()`, require
-  `INFLUXDB_WRITE_MODE=true`.
+  `INFLUXDB_WRITE_MODE=true`. Queries that import `influxdata/influxdb` are
+  also rejected, because it contains `to()`, `wideTo()`, and `api()`; call
+  `cardinality()` from the prelude instead of `influxdb.cardinality()`.
+- With `INFLUXDB_WRITE_MODE` unset, `InfluxDBQuery` rejects any identifier named
+  `to` or `wideTo`, including local variables and function parameters.
+- With `INFLUXDB_WRITE_MODE` unset, `InfluxDBQuery` sends each query to
+  `POST /api/v2/query/ast` before running it, so a rejected query now makes one
+  request to InfluxDB. The query itself is not run.
 
 - **BREAKING:** Removed the `tool_write_mode` parameter from all tools. Writes
   are now enabled by setting `ALLOW_WRITE=true` when starting the server instead
