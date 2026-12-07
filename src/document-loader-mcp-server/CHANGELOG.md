@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the whole process tree, including any process it started, is killed before the
   conversion's temporary folder is removed. A conversion that finishes, or that
   fails or exceeds `SOFFICE_TIMEOUT_SECONDS`, behaves as before (#5104).
+- `read_image` now rejects files that are not images. It used to accept any
+  type `read_document` supports and return, for example, a PDF as an image
+  with MIME type `application/pdf`.
 
 ### Changed
 - `extract_slides_as_images` now returns an error if a slide file path in the
