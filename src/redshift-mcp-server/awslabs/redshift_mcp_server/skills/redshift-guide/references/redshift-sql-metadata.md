@@ -21,17 +21,37 @@ SHOW VIEW <schema>.<view, identifier, no quotes>;   -- view definition
 
 ## Use `SYS_` views — `STL_`/`STV_` are provisioned single-AZ only
 
-`SYS_*` views work everywhere — Serverless, provisioned single-AZ, and provisioned
-Multi-AZ. Always recommend them.
+`SYS_*` views work on Serverless and on provisioned, single-AZ and Multi-AZ alike, so
+recommend them by default. On Express most work and a named set does not — see below.
 
-| View family | Provisioned single-AZ | Provisioned Multi-AZ | Serverless |
-|---|---|---|---|
-| `SYS_*` | ✅ | ✅ | ✅ |
-| `SVV_*` | ✅ all | ✅ all | ⚠️ subset only |
-| `STL_*` / `STV_*` / `SVL_*` / `SVCS_*` | ✅ | ❌ | ❌ |
+| View family | Provisioned single-AZ | Provisioned Multi-AZ | Serverless | Express |
+|---|---|---|---|---|
+| `SYS_*` | ✅ | ✅ | ✅ | ⚠️ most |
+| `SVV_*` | ✅ all | ✅ all | ⚠️ subset only | ⚠️ subset only |
+| `STL_*` / `STV_*` / `SVL_*` / `SVCS_*` | ✅ | ❌ | ❌ | ❌ |
+
+- **Express** — `SYS_*` and `SVV_*` only, minus a set only superusers can read: storage and
+  table maintenance (`SVV_TABLE_INFO`, vacuum, analyze, auto-optimization), zero-ETL
+  integrations, session and lifecycle logs (`SYS_CONNECTION_LOG`, `SYS_USERLOG`),
+  applied-policy logs. Object and privilege metadata and query/load history work. `GRANT` is
+  refused, and a `sys:superuser` role association opens the Express-only set within about 15
+  minutes, while the session stays a non-superuser. The association is the Redshift
+  Serverless API `CreateRoleAssociation`, with `targetArn` the Express workgroup ARN,
+  `roleType` `sys:superuser` and `principal` the IAM role. Views denied on Serverless too,
+  such as `STL_*` and `SVV_DISKUSAGE`, stay denied.
+- On Serverless and Express an unavailable view answers `permission denied for relation
+  <name>` — measured on both — so the error does not distinguish unavailable from ungranted.
+  Do not read it as a grant you can fix: on Express `GRANT` is refused, and only the
+  `sys:superuser` role association above opens the Express-only set.
+- **On Express, key statements by `query_uuid`.** Express logs `query_id` and `user_id`
+  as `-1`, so a join on either is a cross product, a `GROUP BY` returns one bucket, and
+  a filter such as `user_id > 1` or `query_id = pg_last_query_id()` returns nothing —
+  all without an error. Join and group on `query_uuid`, which every compute type logs;
+  load and unload history has none. `pg_last_query_uuid()` returns the last statement's
+  `query_uuid`, and `username` in `SYS_QUERY_HISTORY` identifies the user.
 
 - **The legacy families are single-AZ only.** `STL_*`/`STV_*`/`SVL_*`/`SVCS_*` are
-  disabled on Multi-AZ as well as absent on Serverless, so any monitoring query built
+  disabled on Multi-AZ as well as unavailable on Serverless, so any monitoring query built
   on them breaks on a single-AZ → Multi-AZ move, not just on a Serverless migration.
 - On Multi-AZ, use `compute_type` in `SYS_QUERY_HISTORY` (`primary` / `secondary`) to
   see which AZ ran a query.
@@ -155,6 +175,9 @@ so they must be quoted. Grant to the user instead (`GRANT USAGE ON DATABASE awsd
 "<database_user, identifier, double-quoted>";`) if roles aren't in use. Verify with
 `svv_database_privileges`.
 
+On Express a grant is refused; IAM and Lake Formation permissions govern its reads.
+→ `references/redshift-express.md`
+
 ## "Relation does not exist" — diagnostic flow
 
 1. **Confirm the object exists and find its schema** — the error often means "not found *where I looked*", not "gone":
@@ -176,6 +199,9 @@ so they must be quoted. Grant to the user instead (`GRANT USAGE ON DATABASE awsd
 
 - 2-part `schema.table` — current database.
 - 3-part `database.schema.table` — cross-database / datashare.
+- Express: remote objects are 3-part — `"awsdatacatalog"."<db>"."<table>"` for Glue,
+  `"<db>@<catalog>"."<schema>"."<table>"` for RMS and S3 Tables — unless an RMS or S3 Tables
+  database is selected (`references/redshift-express.md`). Temp tables unqualified.
 - External schemas alias a remote db+schema to a local 2-part name (required for
   Spectrum — all external tables must be created in an external schema; optional
   for datashares, where they enable granular per-schema permissions).
