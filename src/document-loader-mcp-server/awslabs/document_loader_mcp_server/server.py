@@ -152,6 +152,12 @@ ALLOWED_EXTENSIONS = {
     '.ppt',
 } | IMAGE_EXTENSIONS
 
+SLIDE_EXTENSIONS = {
+    '.pdf',
+    '.pptx',
+    '.ppt',
+}
+
 
 # File extensions each read_document file_type reads. The legacy and current
 # Office extensions of one application are accepted for either file_type.
@@ -307,6 +313,8 @@ def _is_within_base_directory(resolved_path: Path) -> bool:
 
 def validate_output_dir(output_dir: str) -> Optional[str]:
     """Validate output directory is within the allowed base directory."""
+    if not output_dir or not output_dir.strip():
+        return 'Output directory cannot be empty'
     try:
         resolved = Path(output_dir).resolve()
         if not _is_within_base_directory(resolved):
@@ -766,6 +774,8 @@ def _resolve_output_dir(output_dir: str) -> tuple[Path, Path]:
     Returns:
         A ``(base_dir, resolved_output_dir)`` tuple of resolved paths.
     """
+    if not output_dir or not output_dir.strip():
+        raise ValueError('Output directory cannot be empty')
     base_dir = _get_base_directory()
     resolved = Path(output_dir).resolve()
     try:
@@ -1012,20 +1022,8 @@ async def extract_slides_as_images(
     (pdftoppm) for PDF-to-image rendering. Use read_image to view individual
     slide images from the output.
     """
-    # Check soffice availability for presentation files
-    suffix = Path(file_path).suffix.lower()
-    if suffix in {'.pptx', '.ppt'}:
-        soffice_error = _check_soffice_available()
-        if soffice_error:
-            return SlidesExtractionResponse(
-                status='error',
-                slide_count=0,
-                file_path=file_path,
-                output_dir='',
-                error_message=soffice_error,
-            )
-
-    # Validate file path
+    # Validate file path first so missing or out-of-bounds files are reported
+    # before checking slide-specific extensions, output_dir, or soffice.
     validation_error = validate_file_path(ctx, file_path)
     if validation_error:
         return SlidesExtractionResponse(
@@ -1034,6 +1032,21 @@ async def extract_slides_as_images(
             file_path=file_path,
             output_dir='',
             error_message=validation_error,
+        )
+
+    # validate_file_path accepts all document and image extensions; reject
+    # non-slide files before starting background extraction.
+    suffix = Path(file_path).suffix.lower()
+    if suffix not in SLIDE_EXTENSIONS:
+        return SlidesExtractionResponse(
+            status='error',
+            slide_count=0,
+            file_path=file_path,
+            output_dir='',
+            error_message=(
+                f'Unsupported file type for slide extraction: {suffix}. '
+                f'Allowed: {", ".join(sorted(SLIDE_EXTENSIONS))}'
+            ),
         )
 
     # Validate output directory against base directory
@@ -1046,6 +1059,18 @@ async def extract_slides_as_images(
             output_dir='',
             error_message=output_dir_error,
         )
+
+    # Check soffice availability for presentation files
+    if suffix in {'.pptx', '.ppt'}:
+        soffice_error = _check_soffice_available()
+        if soffice_error:
+            return SlidesExtractionResponse(
+                status='error',
+                slide_count=0,
+                file_path=file_path,
+                output_dir='',
+                error_message=soffice_error,
+            )
 
     try:
         slide_files = await _run_with_timeout(
