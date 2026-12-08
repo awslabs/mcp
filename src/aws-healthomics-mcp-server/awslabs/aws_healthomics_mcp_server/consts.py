@@ -415,6 +415,12 @@ ERROR_LOCAL_FILE_ACCESS_DISABLED = (
     'Provide inline content or an S3 URI (s3://bucket/key) for input, and an S3 URI '
     'or no output_path for output.'
 )
+CWL_RESOURCE_DENIED_EXIT = 65
+ERROR_CWL_RESOURCE_OUTSIDE_BUNDLE = (
+    'Path traversal detected in CWL import or include reference. '
+    'File paths must remain within the workflow bundle directory.'
+)
+
 ERROR_LINT_UNAVAILABLE_OVER_NETWORK = (
     'Workflow linting is not available when the server runs over a network transport, '
     'because the linters can resolve workflow imports from the local filesystem or '
