@@ -55,7 +55,7 @@ def read_inside(uri: str, importer: Any, root: str):
     Relative imports resolve against the importing document's folder (the main
     document is given as an absolute path). Nothing outside ``root`` is opened.
     """
-    from WDL import ReadSourceResult
+    from WDL.Tree import ReadSourceResult
 
     if _URI_SCHEME.match(uri):
         raise PermissionError(REFUSED_MESSAGE)
