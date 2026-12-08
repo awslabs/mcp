@@ -976,3 +976,116 @@ async def test_convert_temporal_fields_timestamptz_t_separator():
 
     expected = datetime(2025, 3, 15, 0, 10, 34, 123456, tzinfo=timezone.utc)
     assert converted[0]['tstz_col'] == expected
+
+
+class TestExecuteQueryPlanCheck:
+    """Second-layer check on the planned query, using a real Daft session."""
+
+    @staticmethod
+    def _engine_with_real_session():
+        import daft
+        from awslabs.s3_tables_mcp_server.engines.pyiceberg import PyIcebergEngine
+        from daft.session import Session
+
+        engine = PyIcebergEngine.__new__(PyIcebergEngine)
+        session = Session()
+        session.create_temp_table('t', daft.from_pydict({'a': ['x', 'y'], 'n': [1, 2]}))
+        engine._session = session
+        return engine
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            "SELECT [url_download('file:///nonexistent/x')] AS u FROM t",
+            'SELECT url_download(a) AS u FROM t',
+            'SELECT url_upload(a, a) AS u FROM t',
+            'SELECT a FROM t WHERE file_size(a) > 0',
+            'SELECT count(url_download(a)) FROM t',
+            'SELECT file(a) FROM t',
+            'SELECT audio_file(a, verify => false) FROM t',
+            'SELECT video_file(a, verify => false) FROM t',
+            "SELECT '\"' AS p, url_download(a) AS u, '\"' AS q FROM t",
+            'SELECT (SELECT max(file_size(a)) FROM t) AS m',
+            'SELECT a FROM t WHERE n = (SELECT length(url_download(a)) FROM t)',
+            'SELECT a FROM t WHERE n IN (SELECT length(url_download(a)) FROM t)',
+            (
+                'SELECT x.a FROM t AS x WHERE EXISTS '
+                '(SELECT length(url_upload(y.a, y.a)) FROM t AS y WHERE y.a = x.a)'
+            ),
+            'SELECT a FROM t ORDER BY length(url_download(a))',
+            'SELECT length(url_download(a)) AS l, count(*) FROM t GROUP BY length(url_download(a))',
+            'SELECT a FROM t GROUP BY a HAVING max(length(url_download(a))) > 0',
+            'SELECT x.a FROM t AS x JOIN t AS y ON length(url_download(x.a)) = y.n',
+            'SELECT row_number() OVER (PARTITION BY length(url_download(a)) ORDER BY n) FROM t',
+            'SELECT sum(n) OVER (ORDER BY length(url_download(a))) FROM t',
+            'SELECT CASE WHEN n > 1 THEN length(url_download(a)) ELSE 0 END FROM t',
+            'WITH c AS (SELECT url_download(a) AS u FROM t) SELECT u FROM c',
+        ],
+    )
+    def test_rejects_io_functions_before_running(self, query):
+        """Should reject I/O functions found in the plan without executing the query."""
+        engine = self._engine_with_real_session()
+        with (
+            patch('daft.DataFrame.collect') as mock_collect,
+            pytest.raises(Exception, match='Function not allowed in read-only queries'),
+        ):
+            engine.execute_query(query)
+        mock_collect.assert_not_called()
+
+    def test_plan_check_does_not_run_io_functions(self, tmp_path):
+        """Building the plan for the check must not evaluate I/O calls, even in subqueries."""
+        engine = self._engine_with_real_session()
+        target = tmp_path / 'upload'
+        query = f"SELECT (SELECT max(length(url_upload(a, '{target}'))) FROM t) AS m"
+        # No mock of collect(): if the check were moved or bypassed, the upload would
+        # really run and write under tmp_path (see the positive control below).
+        with pytest.raises(Exception, match='Function not allowed in read-only queries'):
+            engine.execute_query(query)
+        assert not target.exists()
+        assert list(tmp_path.iterdir()) == []
+
+    _LITERAL_UPLOAD_QUERIES = [
+        "SELECT url_upload('data', '{target}') AS u",
+        "SELECT (SELECT length(url_upload('data', '{target}'))) AS m",
+        "SELECT a FROM t WHERE n = (SELECT length(url_upload('data', '{target}')))",
+    ]
+
+    @pytest.mark.parametrize('template', _LITERAL_UPLOAD_QUERIES)
+    def test_plan_check_does_not_run_literal_only_io_calls(self, tmp_path, template):
+        """Planning must not constant-fold an I/O call whose arguments are all literals."""
+        engine = self._engine_with_real_session()
+        query = template.format(target=tmp_path / 'upload')
+        with pytest.raises(Exception, match='Function not allowed in read-only queries'):
+            engine.execute_query(query)
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize('template', _LITERAL_UPLOAD_QUERIES)
+    def test_literal_only_url_upload_writes_when_run_without_the_check(self, tmp_path, template):
+        """Positive control for test_plan_check_does_not_run_literal_only_io_calls."""
+        engine = self._engine_with_real_session()
+        engine._session.sql(template.format(target=tmp_path / 'upload')).collect()
+        assert any(path.is_file() for path in tmp_path.rglob('*'))
+
+    def test_url_upload_query_writes_when_run_without_the_check(self, tmp_path):
+        """Positive control for test_plan_check_does_not_run_io_functions.
+
+        Running the same query directly through Daft does write under tmp_path, so
+        an empty tmp_path in that test shows the plan check prevented the write.
+        """
+        engine = self._engine_with_real_session()
+        target = tmp_path / 'upload'
+        query = f"SELECT (SELECT max(length(url_upload(a, '{target}'))) FROM t) AS m"
+        engine._session.sql(query).collect()
+        assert any(path.is_file() for path in tmp_path.rglob('*'))
+
+    def test_string_literal_that_looks_like_io_call_is_rejected(self):
+        """The plan check fails closed: string values such as 'file(x)' are rejected too."""
+        engine = self._engine_with_real_session()
+        with pytest.raises(Exception, match='Function not allowed in read-only queries'):
+            engine.execute_query("SELECT a FROM t WHERE a <> 'file(x)'")
+
+    def test_allows_ordinary_query(self):
+        """Should run ordinary queries through the real Daft session."""
+        engine = self._engine_with_real_session()
+        result = engine.execute_query("SELECT lower(a) AS l, n FROM t WHERE n > 1 AND a <> 'file'")
+        assert result == {'columns': ['l', 'n'], 'rows': [['y', 2]]}
