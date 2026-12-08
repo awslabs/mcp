@@ -263,6 +263,10 @@ def test_fetcher_refuses_outside_file_urls_without_reading(tmp_path, outside, mo
         (outside / 'hint.yml').as_uri(),
         (root / 'link.yml').as_uri(),
         (root / '..' / 'outside' / 'hint.yml').as_uri(),
+        # Percent-encoded "..", decoded the way DefaultFetcher decodes it.
+        root.as_uri() + '/%2e%2e/outside/hint.yml',
+        root.as_uri() + '/%2E%2E/outside/hint.yml',
+        root.as_uri() + '/..%2foutside/hint.yml',
         'file://otherhost' + str(outside / 'hint.yml'),
         'file://otherhost' + str(root / 'inner.yml'),
         'http://127.0.0.1:9/x.cwl',
