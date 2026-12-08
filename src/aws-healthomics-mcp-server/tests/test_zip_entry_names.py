@@ -105,6 +105,18 @@ UNSAFE_NAMES = [
     'CONOUT$',
     'com\u00b9.wdl',
     'lpt\u00b3',
+    # Other characters Windows refuses, a lone surrogate, slash look-alikes that
+    # NFKC leaves alone, and a name over 255 bytes but not 255 characters.
+    'a"b.wdl',
+    'a|b.wdl',
+    'what?.wdl',
+    'star*.wdl',
+    'a\ud800b.wdl',
+    'a\u2215b.wdl',
+    'a\u2044b.wdl',
+    'a\u29f8b.wdl',
+    'a\u2216b.wdl',
+    '\U0001f600' * 64 + '.wdl',
 ]
 
 

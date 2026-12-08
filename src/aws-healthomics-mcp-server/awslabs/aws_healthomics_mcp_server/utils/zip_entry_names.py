@@ -28,9 +28,11 @@ from typing import Dict, Iterable
 
 _MAX_ZIP_NAME_LENGTH = 4096
 _MAX_ZIP_SEGMENT_LENGTH = 255
-# Characters refused outright, and the characters a look-alike must not
-# normalize (NFKC) to.
-_ZIP_NAME_BAD_CHARS = '<>\\:'
+# Characters refused outright (Windows refuses all of < > : " | ? * in names),
+# slash look-alikes that NFKC leaves unchanged, and the characters a look-alike
+# must not normalize (NFKC) to.
+_ZIP_NAME_BAD_CHARS = '<>:"|?*\\'
+_ZIP_NAME_SLASH_LOOKALIKES = '\u2044\u2215\u2216\u29f5\u29f8\u29f9'
 _ZIP_NAME_LOOKALIKE_TARGETS = '/\\.:'
 # Device names Windows reserves in any folder, with or without an extension.
 _WINDOWS_RESERVED_NAMES = frozenset(
@@ -52,12 +54,14 @@ def validate_zip_entry_name(name: str) -> None:
       (so no trailing ``/`` or ``//``);
     - no control, line-break or Unicode format characters (category Cf, such as
       U+202E RIGHT-TO-LEFT OVERRIDE or U+200B ZERO WIDTH SPACE);
-    - no ``<``/``>`` and no ``:``;
-    - no character that NFKC-normalizes to ``/``, a backslash, ``.`` or ``:``
-      (look-alikes such as U+FF0F FULLWIDTH SOLIDUS);
+    - no lone surrogate, no ``<``, ``>``, ``:``, ``"``, ``|``, ``?`` or ``*``;
+    - no character whose NFKC form contains ``/``, a backslash, ``.`` or ``:``
+      (look-alikes such as U+FF0F FULLWIDTH SOLIDUS), and none of the slash
+      look-alikes NFKC leaves alone (U+2044, U+2215, U+2216, U+29F5, U+29F8,
+      U+29F9);
     - no segment that ends in a dot or a space (Windows drops them), no segment
       that Windows reserves as a device name (``CON``, ``NUL.txt``, ``COM1``...),
-      and no segment over 255 characters or name over 4096 characters.
+      and no segment over 255 bytes or name over 4096 bytes in UTF-8.
 
     Spaces inside a name are allowed: real workflow repositories use them.
 
@@ -67,20 +71,21 @@ def validate_zip_entry_name(name: str) -> None:
     if not isinstance(name, str) or name.strip() == '':
         raise ValueError('ZIP entry name must be a non-empty string')
     shown = _shown(name)
-    if len(name) > _MAX_ZIP_NAME_LENGTH:
-        raise ValueError(f'ZIP entry name is longer than {_MAX_ZIP_NAME_LENGTH} characters')
     for char in name:
         normalized = unicodedata.normalize('NFKC', char)
         if (
             char in _ZIP_NAME_BAD_CHARS
-            or unicodedata.category(char) in ('Cc', 'Cf', 'Zl', 'Zp')
+            or char in _ZIP_NAME_SLASH_LOOKALIKES
+            or unicodedata.category(char) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp')
             or (normalized != char and any(c in _ZIP_NAME_LOOKALIKE_TARGETS for c in normalized))
         ):
             raise ValueError(
                 f'Invalid character {char!r} in ZIP entry name: {shown}. Names must not '
-                'contain control, format or line-break characters, backslashes, ":", "<", '
-                '">", or look-alikes of "/", "\\", "." or ":".'
+                'contain control, format, line-break or surrogate characters, backslashes, '
+                'any of < > : " | ? *, or look-alikes of "/", "\\", "." or ":".'
             )
+    if len(name.encode('utf-8')) > _MAX_ZIP_NAME_LENGTH:
+        raise ValueError(f'ZIP entry name is longer than {_MAX_ZIP_NAME_LENGTH} bytes in UTF-8')
     if name.startswith('/') or os.path.isabs(name) or PureWindowsPath(name).drive:
         raise ValueError(
             f'Absolute path detected in ZIP entry: {shown}. ZIP entries must use relative paths.'
@@ -97,10 +102,10 @@ def validate_zip_entry_name(name: str) -> None:
                 f'ZIP entry {shown} has an empty or "." folder name. Use a plain relative '
                 'path such as "tasks/align.wdl", with no leading "./", "//" or trailing "/".'
             )
-        if len(segment) > _MAX_ZIP_SEGMENT_LENGTH:
+        if len(segment.encode('utf-8')) > _MAX_ZIP_SEGMENT_LENGTH:
             raise ValueError(
                 f'A folder or file name in ZIP entry {shown} is longer than '
-                f'{_MAX_ZIP_SEGMENT_LENGTH} characters'
+                f'{_MAX_ZIP_SEGMENT_LENGTH} bytes in UTF-8'
             )
         if segment.endswith(('.', ' ')):
             raise ValueError(
