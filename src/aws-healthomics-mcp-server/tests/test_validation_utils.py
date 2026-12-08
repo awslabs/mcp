@@ -402,8 +402,18 @@ class TestDetectReadmeInputType:
         finally:
             os.unlink(temp_path)
 
-    def test_detect_nonexistent_md_file_as_markdown(self):
-        """Test that non-existent .md file path is classified as markdown content."""
+    def test_detect_nonexistent_md_file_as_markdown(self, monkeypatch):
+        """A non-existent .md path is markdown only with unrestricted local access.
+
+        Confined (the default) it is LOCAL_FILE without a filesystem probe, so
+        validate_readme_input rejects it with a clear error.
+        """
+        from awslabs.aws_healthomics_mcp_server.utils import local_file_access
+
+        assert (
+            detect_readme_input_type('/nonexistent/path/readme.md') == ReadmeInputType.LOCAL_FILE
+        )
+        monkeypatch.setattr(local_file_access, '_unrestricted', True)
         result = detect_readme_input_type('/nonexistent/path/readme.md')
         assert result == ReadmeInputType.MARKDOWN_CONTENT
 
@@ -452,8 +462,12 @@ Run with default parameters.
         result = detect_readme_input_type('s3://bucket/readme.md')
         assert result == ReadmeInputType.S3_URI
 
-    def test_detect_markdown_content_looks_like_path_but_not_exists(self):
-        """Test that path-like string that doesn't exist is classified as markdown."""
+    def test_detect_markdown_content_looks_like_path_but_not_exists(self, monkeypatch):
+        """A missing path-like .md is markdown only with unrestricted local access."""
+        from awslabs.aws_healthomics_mcp_server.utils import local_file_access
+
+        assert detect_readme_input_type('./docs/README.md') == ReadmeInputType.LOCAL_FILE
+        monkeypatch.setattr(local_file_access, '_unrestricted', True)
         result = detect_readme_input_type('./docs/README.md')
         assert result == ReadmeInputType.MARKDOWN_CONTENT
 
@@ -642,7 +656,7 @@ class TestValidateReadmeInput:
         )
 
         mock_ctx = AsyncMock()
-        test_path = '/path/to/readme.md'
+        test_path = os.path.join(tempfile.gettempdir(), 'path', 'to', 'readme.md')
 
         # Mock os.path.isfile to return True so it's detected as LOCAL_FILE
         # Mock open to raise IOError
@@ -668,7 +682,7 @@ class TestValidateReadmeInput:
         )
 
         mock_ctx = AsyncMock()
-        test_path = '/path/to/readme.md'
+        test_path = os.path.join(tempfile.gettempdir(), 'path', 'to', 'readme.md')
 
         # Mock os.path.isfile to return True so it's detected as LOCAL_FILE
         # Mock open to raise IOError

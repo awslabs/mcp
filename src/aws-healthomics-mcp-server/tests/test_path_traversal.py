@@ -30,10 +30,12 @@ from awslabs.aws_healthomics_mcp_server.tools.workflow_linting import (
     CWLWorkflowLinter,
     WDLWorkflowLinter,
 )
+from awslabs.aws_healthomics_mcp_server.utils import local_file_access
 from awslabs.aws_healthomics_mcp_server.utils.content_resolver import (
     _extract_zip_contents,
     resolve_bundle_content,
 )
+from awslabs.aws_healthomics_mcp_server.utils.local_file_access import LocalPathNotAllowedError
 from awslabs.aws_healthomics_mcp_server.utils.path_utils import (
     sanitize_local_path,
     validate_local_path,
@@ -100,10 +102,22 @@ class TestSanitizeLocalPath:
         with pytest.raises(ValueError, match='traversal'):
             sanitize_local_path('../../../etc/passwd')
 
-    def test_resolves_valid_path(self):
-        """Property: Valid paths are resolved to absolute form."""
-        result = sanitize_local_path('/tmp/test.svg')
+    def test_resolves_valid_path(self, tmp_path, monkeypatch):
+        """Property: Valid paths inside the allowed folder are resolved to absolute form."""
+        monkeypatch.setattr(local_file_access, '_allowed_dirs', (tmp_path.resolve(),))
+        result = sanitize_local_path(str(tmp_path / 'test.svg'))
         assert os.path.isabs(result)
+        assert sanitize_local_path('test.svg') == str(tmp_path.resolve() / 'test.svg')
+
+    def test_rejects_arbitrary_absolute_path(self, tmp_path, monkeypatch):
+        """Property: An absolute path outside the allowed folder is refused.
+
+        This test used to accept '/tmp/test.svg'. Over stdio that let a
+        prompt-injected agent write anywhere the user can.
+        """
+        monkeypatch.setattr(local_file_access, '_allowed_dirs', (tmp_path.resolve(),))
+        with pytest.raises(LocalPathNotAllowedError):
+            sanitize_local_path('/tmp/test.svg')
 
 
 class TestZipSlipPrevention:

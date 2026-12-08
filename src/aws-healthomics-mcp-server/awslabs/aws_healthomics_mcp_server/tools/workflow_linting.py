@@ -406,7 +406,7 @@ def get_linter(workflow_format: str) -> WorkflowLinter:
 async def lint_workflow_definition(
     ctx: Context,
     workflow_content: str = Field(
-        description='The workflow definition content to lint. Accepts inline content, a local file path, or an S3 URI (s3://bucket/key). Linting is available only when the server runs over stdio.'
+        description='The workflow definition content to lint. Accepts inline content, a local file path, or an S3 URI (s3://bucket/key). Linting is available only when the server runs over stdio, inside the allowed folders (HEALTHOMICS_ALLOWED_LOCAL_DIRS).'
     ),
     workflow_format: str = Field(description="The workflow format: 'wdl' or 'cwl'"),
     filename: Optional[str] = Field(default=None, description='Optional filename for context'),
@@ -464,7 +464,7 @@ async def lint_workflow_definition(
 async def lint_workflow_bundle(
     ctx: Context,
     workflow_files: Union[str, Dict[str, str]] = Field(
-        description='Dictionary mapping file paths to their content, a local directory path, a ZIP file path, or an S3 URI (s3://bucket/prefix/ or s3://bucket/file.zip). Linting is available only when the server runs over stdio.'
+        description='Dictionary mapping file paths to their content, a local directory path, a ZIP file path, or an S3 URI (s3://bucket/prefix/ or s3://bucket/file.zip). Linting is available only when the server runs over stdio, inside the allowed folders (HEALTHOMICS_ALLOWED_LOCAL_DIRS).'
     ),
     workflow_format: str = Field(description="The workflow format: 'wdl' or 'cwl'"),
     main_workflow_file: str = Field(

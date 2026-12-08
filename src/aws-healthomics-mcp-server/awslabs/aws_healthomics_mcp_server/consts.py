@@ -415,6 +415,48 @@ ERROR_LOCAL_FILE_ACCESS_DISABLED = (
     'Provide inline content or an S3 URI (s3://bucket/key) for input, and an S3 URI '
     'or no output_path for output.'
 )
+# Local file confinement over stdio. Tool arguments may name local paths only
+# inside the allowed folders: a dedicated working folder by default, never the
+# process working directory (a stdio client can launch the server in / or $HOME).
+LOCAL_FILE_ACCESS_ENV = 'HEALTHOMICS_LOCAL_FILE_ACCESS'
+ALLOWED_LOCAL_DIRS_ENV = 'HEALTHOMICS_ALLOWED_LOCAL_DIRS'
+LOCAL_FILE_ACCESS_WORKDIR = 'workdir'
+LOCAL_FILE_ACCESS_NO_ACCESS = 'no-access'
+LOCAL_FILE_ACCESS_UNRESTRICTED = 'unrestricted'
+LOCAL_FILE_ACCESS_MODES = (
+    LOCAL_FILE_ACCESS_WORKDIR,
+    LOCAL_FILE_ACCESS_NO_ACCESS,
+    LOCAL_FILE_ACCESS_UNRESTRICTED,
+)
+DEFAULT_LOCAL_WORKDIR_PARTS = ('.aws-healthomics-mcp', 'workdir')
+ERROR_LOCAL_PATH_NOT_ALLOWED = (
+    'Local path is outside the folders this server may read or write. Allowed folders: {}. '
+    'Move the file into an allowed folder, or ask the user to add its folder to '
+    f'{ALLOWED_LOCAL_DIRS_ENV} (absolute paths separated by "{os.pathsep}") and restart '
+    'the server. Inline content and S3 URIs (s3://bucket/key) are not affected.'
+)
+ERROR_LOCAL_PATH_RELATIVE = (
+    'Relative local paths are not accepted while only the default folder is allowed. '
+    'Pass an absolute path inside {}. If the user sets '
+    f'{ALLOWED_LOCAL_DIRS_ENV}, relative paths resolve against its first folder.'
+)
+ERROR_LOCAL_PATH_NETWORK = (
+    'Network paths (values that start with two slashes or backslashes) are not read or '
+    'written. Use a local path, inline content, or an S3 URI (s3://bucket/key).'
+)
+ERROR_LOCAL_FILE_ACCESS_OFF = (
+    'Local file paths are turned off: no allowed folder is configured '
+    f'({LOCAL_FILE_ACCESS_ENV}={LOCAL_FILE_ACCESS_NO_ACCESS}, or no absolute folder in '
+    f'{ALLOWED_LOCAL_DIRS_ENV}). '
+    'Provide inline content or an S3 URI (s3://bucket/key) for input, and an S3 URI '
+    'or no output_path for output.'
+)
+ERROR_LOCAL_FILE_ACCESS_BAD_MODE = (
+    f'Local file paths are turned off: {LOCAL_FILE_ACCESS_ENV} has the unknown value {{!r}}. '
+    f'Valid values: {", ".join(LOCAL_FILE_ACCESS_MODES)}. Fix the value and restart the server.'
+)
+ERROR_LOCAL_OUTPUT_SUFFIX = 'Local output_path must end in {}'
+
 ERROR_LINT_UNAVAILABLE_OVER_NETWORK = (
     'Workflow linting is not available when the server runs over a network transport, '
     'because the linters can resolve workflow imports from the local filesystem or '

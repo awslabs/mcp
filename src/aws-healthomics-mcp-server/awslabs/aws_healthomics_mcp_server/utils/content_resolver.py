@@ -21,11 +21,14 @@ import io
 import os
 import zipfile
 from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
+    LocalPathNotAllowedError,
     is_local_file_access_allowed,
+    is_local_file_access_unrestricted,
     looks_like_local_path,
     require_local_file_access,
 )
 from awslabs.aws_healthomics_mcp_server.utils.path_utils import (
+    resolve_allowed_path,
     validate_local_path,
     validate_s3_uri_format,
 )
@@ -89,6 +92,17 @@ def _check_size_limit(size: int, max_size_bytes: int, source: str) -> None:
         )
 
 
+def _is_strict_base64(value: str) -> bool:
+    """Return whether ``value`` decodes as padded base64 (``/`` is a base64 character)."""
+    if len(value) % 4 != 0:
+        return False
+    try:
+        base64.b64decode(value, validate=True)
+    except ValueError:
+        return False
+    return True
+
+
 def detect_content_input_type(value: str) -> ContentInputType:
     """Detect the type of content input.
 
@@ -100,6 +114,12 @@ def detect_content_input_type(value: str) -> ContentInputType:
     When local file access is disabled (network transports), step 2 is a pure
     string check (``looks_like_local_path``) that never touches the filesystem;
     a match is classified LOCAL_FILE so the reader rejects it.
+
+    Over stdio the path is first checked against the allowed folders
+    (``resolve_allowed_path``) and the filesystem is probed only when it is
+    inside them. A value outside them that plainly looks like a path, or one
+    inside them that names no file, is classified LOCAL_FILE so the reader
+    returns a clear error instead of packaging the path string as content.
 
     Args:
         value: The input string to classify.
@@ -117,13 +137,21 @@ def detect_content_input_type(value: str) -> ContentInputType:
             return ContentInputType.LOCAL_FILE
         return ContentInputType.INLINE_CONTENT
 
-    # 2. Local file/directory check (with path traversal guard)
+    # 2. Local file/directory check: containment before any filesystem probe
     try:
-        validate_local_path(value)
-        if os.path.isfile(value) or os.path.isdir(value):
+        resolved = resolve_allowed_path(value)
+    except LocalPathNotAllowedError:
+        # Base64 content (definition_source) may start with "/": keep it inline.
+        if looks_like_local_path(value) and not _is_strict_base64(value):
             return ContentInputType.LOCAL_FILE
-    except ValueError:
-        logger.debug(f'Path traversal detected, treating as inline content: {value}')
+        return ContentInputType.INLINE_CONTENT
+    except (ValueError, OSError):
+        logger.debug(f'Not a usable local path, treating as inline content: {value[:100]!r}')
+        return ContentInputType.INLINE_CONTENT
+    if os.path.isfile(resolved) or os.path.isdir(resolved):
+        return ContentInputType.LOCAL_FILE
+    if not is_local_file_access_unrestricted() and looks_like_local_path(value):
+        return ContentInputType.LOCAL_FILE
 
     # 3. Inline content fallback
     return ContentInputType.INLINE_CONTENT
@@ -144,10 +172,14 @@ def _read_local_file(path: str, mode: str, max_size_bytes: Optional[int]) -> Uni
         FileNotFoundError: If the file does not exist.
         PermissionError: If the file cannot be read due to permissions.
         LocalFileAccessDisabledError: If local file access is disabled.
+        LocalPathNotAllowedError: If the path is outside the allowed folders.
         ValueError: If path traversal is detected or size limit exceeded.
     """
     require_local_file_access()
-    validate_local_path(path)
+    # Containment first; everything below uses the resolved path, so a symlink
+    # that leads out of the allowed folders has already been refused.
+    path = str(resolve_allowed_path(path))
+    logger.info(f'Reading local file: {path}')
 
     if not os.path.exists(path):
         raise FileNotFoundError(f'File not found: {path}')
@@ -273,10 +305,13 @@ def _read_local_directory(path: str, max_size_bytes: Optional[int]) -> Dict[str,
     Raises:
         FileNotFoundError: If the directory does not exist.
         LocalFileAccessDisabledError: If local file access is disabled.
+        LocalPathNotAllowedError: If the directory, or any file in it (for example a
+            symlink), resolves outside the allowed folders.
         ValueError: If path traversal is detected or size limit exceeded.
     """
     require_local_file_access()
-    validate_local_path(path)
+    path = str(resolve_allowed_path(path))
+    logger.info(f'Reading local folder: {path}')
 
     if not os.path.exists(path):
         raise FileNotFoundError(f'File not found: {path}')
@@ -287,10 +322,12 @@ def _read_local_directory(path: str, max_size_bytes: Optional[int]) -> Dict[str,
     files: Dict[str, str] = {}
     total_size = 0
 
+    # os.walk does not descend into symlinked folders; open() does follow a
+    # symlinked file, so every file is checked on its own.
     for root, _dirs, filenames in os.walk(path):
         for filename in filenames:
-            full_path = os.path.join(root, filename)
-            rel_path = os.path.relpath(full_path, path)
+            rel_path = os.path.relpath(os.path.join(root, filename), path)
+            full_path = str(resolve_allowed_path(os.path.join(root, filename)))
 
             file_size = os.path.getsize(full_path)
             total_size += file_size

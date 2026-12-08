@@ -57,12 +57,11 @@ _s3_object_key = st.from_regex(r'[a-zA-Z0-9][a-zA-Z0-9_/\-\.]{0,50}\.svg', fullm
 # Shorter S3 key variant (max 30 chars) used in routing/response tests
 _s3_short_key = st.from_regex(r'[a-zA-Z0-9][a-zA-Z0-9_/\-\.]{0,30}\.svg', fullmatch=True)
 
-# Non-S3 local path strings (no s3:// prefix)
-_non_s3_path = st.text(
-    alphabet=st.characters(categories=('L', 'N'), include_characters='-_./'),
-    min_size=1,
-    max_size=60,
-).filter(lambda s: not s.startswith('s3://'))
+# Non-S3 local path strings (no s3:// prefix): relative .svg paths, which the
+# local file guard resolves inside the allowed folder.
+_non_s3_path = st.from_regex(
+    r'[A-Za-z0-9_-]{1,20}(/[A-Za-z0-9_-]{1,20}){0,2}\.svg', fullmatch=True
+)
 
 # Error message strings
 _error_msg = st.text(min_size=1, max_size=100).filter(lambda s: s.strip())
@@ -308,7 +307,7 @@ class TestLocalWriteRoundTrip:
         """
         from awslabs.aws_healthomics_mcp_server.utils.path_utils import write_svg_to_local
 
-        unique_suffix = f'{uuid.uuid4().hex}_{path_suffix}'
+        unique_suffix = f'{uuid.uuid4().hex}_{path_suffix}.svg'
         file_path = str(tmp_path / unique_suffix)
         returned_path = write_svg_to_local(svg_content, file_path)
 
@@ -362,7 +361,7 @@ class TestLocalNoOverwrite:
         """
         from awslabs.aws_healthomics_mcp_server.utils.path_utils import write_svg_to_local
 
-        unique_suffix = f'{uuid.uuid4().hex}_{path_suffix}'
+        unique_suffix = f'{uuid.uuid4().hex}_{path_suffix}.svg'
         file_path = str(tmp_path / unique_suffix)
 
         # Create the file with original content first
@@ -428,7 +427,7 @@ class TestParentDirectoryCreation:
         for segment in dir_segments:
             nested_dir = nested_dir / segment
 
-        file_path = str(nested_dir / filename)
+        file_path = str(nested_dir / f'{filename}.svg')
 
         # Parent directories should not exist yet
         assert not nested_dir.exists(), f'Expected parent dir to not exist: {nested_dir}'
@@ -1769,7 +1768,7 @@ class TestGenerateRunTimelineOutputPathIntegration:
             )
 
             wrapper = MCPToolTestWrapper(generate_run_timeline)
-            result = await wrapper.call(ctx, run_id='test-run', output_path='/tmp/timeline.svg')
+            result = await wrapper.call(ctx, run_id='test-run', output_path='timeline.svg')
 
         mock_handle_error.assert_called_once_with(ctx, error, 'Error writing timeline output')
         assert result == '{"error": "Error writing timeline output: File already exists"}'
@@ -1812,7 +1811,7 @@ class TestGenerateRunTimelineOutputPathIntegration:
             )
 
             wrapper = MCPToolTestWrapper(generate_run_timeline)
-            await wrapper.call(ctx, run_id='test-run', output_path='/root/timeline.svg')
+            await wrapper.call(ctx, run_id='test-run', output_path='timeline.svg')
 
         mock_handle_error.assert_called_once_with(ctx, error, 'Error writing timeline output')
 
