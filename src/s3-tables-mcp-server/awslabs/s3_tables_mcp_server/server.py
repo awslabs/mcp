@@ -127,6 +127,29 @@ def _logging_disabled() -> bool:
     )
 
 
+_log_warning_printed = False
+
+
+def _open_owner_only(path: str, flags: int) -> int:
+    """Open a file without following a symlink at its path and set its mode to 0600.
+
+    Args:
+        path: The file to open
+        flags: The os.open flags; O_NOFOLLOW is added where the platform has it
+
+    Returns:
+        The open file descriptor
+    """
+    fd = os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    if hasattr(os, 'fchmod'):
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            os.close(fd)
+            raise
+    return fd
+
+
 def _write_log_entry(log_entry: Dict[str, Any]) -> None:
     """Append one JSON line to the log file, readable only by the current user.
 
@@ -134,38 +157,49 @@ def _write_log_entry(log_entry: Dict[str, Any]) -> None:
     systems the log file and its rotated backup are mode 0600, including a file left with wider
     permissions by an earlier version, and a log directory the server creates is mode 0700. An
     existing directory keeps its permissions, because the platform defaults (~/Library/Logs on
-    macOS, ~/AppData/Local/Logs on Windows) are shared with other applications. On Windows the
-    files inherit the ACL of the log directory. The file is rotated to a single .1 backup once it
-    reaches MAX_LOG_FILE_BYTES. A logging failure is reported on stderr and never stops the
-    server.
+    macOS, ~/AppData/Local/Logs on Windows) are shared with other applications, but on POSIX
+    nothing is written to a directory that is not owned by the current user or is writable by
+    group or others. A symlink at the log file path is not followed. On Windows the files inherit
+    the ACL of the log directory. The file is rotated to a single .1 backup once it reaches
+    MAX_LOG_FILE_BYTES. A logging failure is reported on stderr once per process and never stops
+    the server.
 
     Args:
         log_entry: The entry to write as one JSON line
     """
+    global _log_warning_printed
     if _logging_disabled():
         return
     try:
         line = json.dumps(log_entry, default=str) + '\n'
         os.makedirs(app.log_dir, mode=0o700, exist_ok=True)
+        if hasattr(os, 'getuid'):
+            directory = os.stat(app.log_dir)
+            if directory.st_uid != os.getuid() or directory.st_mode & 0o022:
+                raise PermissionError(
+                    'log directory is not owned by the current user or is writable by group '
+                    'or others'
+                )
         log_file = os.path.join(app.log_dir, LOG_FILE_NAME)
         try:
             if os.path.getsize(log_file) >= MAX_LOG_FILE_BYTES:
                 backup_file = log_file + '.1'
                 os.replace(log_file, backup_file)
-                os.chmod(backup_file, 0o600)
+                os.close(_open_owner_only(backup_file, os.O_RDONLY))
         except FileNotFoundError:
-            # No log file yet, or another server process rotated it first.
+            # No log file yet, or another server process rotated it first. Rotation is not atomic,
+            # so two processes can both rotate and one overwrites .1; fine for a diagnostic log.
             pass
-        fd = os.open(log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        fd = _open_owner_only(log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
         with os.fdopen(fd, 'a', encoding='utf-8') as f:
-            if hasattr(os, 'fchmod'):
-                os.fchmod(f.fileno(), 0o600)
             f.write(line)
     except (OSError, TypeError, ValueError) as e:
-        print(
-            f"WARNING: Failed to write to log file in directory '{app.log_dir}': {e}",
-            file=sys.stderr,
-        )
+        if not _log_warning_printed:
+            _log_warning_printed = True
+            print(
+                f"WARNING: Failed to write to log file in directory '{app.log_dir}': {e}",
+                file=sys.stderr,
+            )
 
 
 def log_tool_call_with_response(func: Callable) -> Callable:

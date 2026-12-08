@@ -28,6 +28,12 @@ SENSITIVE_RESPONSE = {'rows': [{'email': 'carol@example.com'}]}
 SENSITIVE_ERROR = 'query failed near alice@example.com'
 
 
+@pytest.fixture(autouse=True)
+def reset_log_warning(monkeypatch):
+    """Let each test see the first log-write warning, which is printed once per process."""
+    monkeypatch.setattr(server_mod, '_log_warning_printed', False)
+
+
 @pytest.fixture
 def log_dir(tmp_path, monkeypatch):
     """Point the server at a fresh log directory and enable logging, which pytest disables."""
@@ -35,6 +41,15 @@ def log_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod.app, 'log_dir', str(directory))
     monkeypatch.setattr(server_mod, '_logging_disabled', lambda: False)
     return directory
+
+
+@pytest.fixture
+def unwritable_log_dir(tmp_path, monkeypatch):
+    """Point the server at a regular file as its log directory, so every log write fails."""
+    not_a_directory = tmp_path / 'file'
+    not_a_directory.write_text('')
+    monkeypatch.setattr(server_mod.app, 'log_dir', str(not_a_directory))
+    monkeypatch.setattr(server_mod, '_logging_disabled', lambda: False)
 
 
 def _log_file(directory):
@@ -139,7 +154,7 @@ def test_new_log_directory_is_owner_only(log_dir):
 def test_log_file_rotates_at_size_limit(log_dir, monkeypatch):
     """Test that a full log file is rotated to a single 0600 .1 backup."""
     monkeypatch.setattr(server_mod, 'MAX_LOG_FILE_BYTES', 10)
-    log_dir.mkdir()
+    log_dir.mkdir(mode=0o700)
     _log_file(log_dir).write_text('x' * 20)
     os.chmod(_log_file(log_dir), 0o644)
 
@@ -155,7 +170,7 @@ def test_log_file_rotates_at_size_limit(log_dir, monkeypatch):
 def test_rotation_race_still_writes_the_entry(log_dir, monkeypatch, capsys):
     """Test that a log file rotated away by another process does not drop the entry."""
     monkeypatch.setattr(server_mod, 'MAX_LOG_FILE_BYTES', 10)
-    log_dir.mkdir()
+    log_dir.mkdir(mode=0o700)
     _log_file(log_dir).write_text('x' * 20 + '\n')
 
     def rotated_by_another_process(src, dst):
@@ -178,14 +193,106 @@ def test_unserializable_entry_prints_a_warning(log_dir, capsys):
 
 
 @pytest.mark.asyncio
-async def test_logging_failure_does_not_stop_the_tool(tmp_path, monkeypatch, capsys):
+async def test_logging_failure_does_not_stop_the_tool(unwritable_log_dir, capsys):
     """Test that a log write failure prints a warning and the tool still returns its result."""
-    not_a_directory = tmp_path / 'file'
-    not_a_directory.write_text('')
-    monkeypatch.setattr(server_mod.app, 'log_dir', str(not_a_directory))
-    monkeypatch.setattr(server_mod, '_logging_disabled', lambda: False)
-
     assert await fake_query_tool(region='us-west-2') == SENSITIVE_RESPONSE
+    assert 'WARNING: Failed to write to log file' in capsys.readouterr().err
+
+
+def test_log_write_warning_is_printed_once(unwritable_log_dir, capsys):
+    """Test that repeated log write failures print a single warning."""
+    server_mod.log_tool_call('server_start', allow_write=False)
+    server_mod.log_tool_call('server_start', allow_write=False)
+
+    assert capsys.readouterr().err.count('WARNING: Failed to write to log file') == 1
+
+
+@pytest.mark.skipif(
+    sys.platform == 'win32' or not hasattr(os, 'O_NOFOLLOW'), reason='POSIX O_NOFOLLOW'
+)
+@pytest.mark.parametrize('rotate', [False, True], ids=['no-rotation', 'rotation'])
+def test_symlink_at_log_path_is_not_followed(log_dir, tmp_path, monkeypatch, capsys, rotate):
+    """Test that a symlink at the log path leaves its target's content and mode unchanged."""
+    if rotate:
+        monkeypatch.setattr(server_mod, 'MAX_LOG_FILE_BYTES', 10)
+    log_dir.mkdir(mode=0o700)
+    target = tmp_path / 'target'
+    target.write_text('x' * 20)
+    os.chmod(target, 0o644)
+    os.symlink(target, _log_file(log_dir))
+
+    server_mod.log_tool_call('server_start', allow_write=False)
+
+    assert target.read_text() == 'x' * 20
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o644
+    assert 'WARNING: Failed to write to log file' in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX permission bits')
+def test_group_or_world_writable_directory_is_refused(log_dir, capsys):
+    """Test that nothing is written to a log directory writable by group or others."""
+    log_dir.mkdir()
+    os.chmod(log_dir, 0o777)
+
+    server_mod.log_tool_call('server_start', allow_write=False)
+
+    assert not _log_file(log_dir).exists()
+    assert 'WARNING: Failed to write to log file' in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not hasattr(os, 'getuid'), reason='POSIX file ownership')
+def test_directory_owned_by_another_user_is_refused(log_dir, monkeypatch, capsys):
+    """Test that nothing is written to a log directory owned by another user."""
+    log_dir.mkdir(mode=0o700)
+    other_uid = os.getuid() + 1
+    monkeypatch.setattr(server_mod.os, 'getuid', lambda: other_uid)
+
+    server_mod.log_tool_call('server_start', allow_write=False)
+
+    assert not _log_file(log_dir).exists()
+    assert 'WARNING: Failed to write to log file' in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX permission bits')
+def test_directory_check_is_skipped_without_getuid(log_dir, monkeypatch):
+    """Test that a platform without getuid, such as Windows, writes without the directory check."""
+    log_dir.mkdir()
+    os.chmod(log_dir, 0o777)
+    monkeypatch.delattr(server_mod.os, 'getuid')
+
+    server_mod.log_tool_call('server_start', allow_write=False)
+
+    assert [entry['tool'] for entry in _entries(log_dir)] == ['server_start']
+
+
+def test_log_is_written_without_fchmod(log_dir, monkeypatch):
+    """Test that a platform without fchmod still writes the entry."""
+    monkeypatch.delattr(server_mod.os, 'fchmod', raising=False)
+
+    server_mod.log_tool_call('server_start', allow_write=False)
+
+    assert [entry['tool'] for entry in _entries(log_dir)] == ['server_start']
+
+
+@pytest.mark.skipif(not hasattr(os, 'fchmod'), reason='needs os.fchmod')
+def test_fchmod_failure_closes_the_file(log_dir, monkeypatch, capsys):
+    """Test that a failing fchmod closes the descriptor and prints a warning."""
+    closed = []
+    real_close = os.close
+
+    def failing_fchmod(fd, mode):
+        raise OSError('fchmod failed')
+
+    def recording_close(fd):
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(server_mod.os, 'fchmod', failing_fchmod)
+    monkeypatch.setattr(server_mod.os, 'close', recording_close)
+
+    server_mod.log_tool_call('server_start', allow_write=False)
+
+    assert len(closed) == 1
     assert 'WARNING: Failed to write to log file' in capsys.readouterr().err
 
 
