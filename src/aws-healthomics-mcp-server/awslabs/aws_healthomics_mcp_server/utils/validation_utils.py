@@ -95,7 +95,9 @@ def detect_readme_input_type(readme: str) -> ReadmeInputType:
             if looks_like_local_path(readme):
                 return ReadmeInputType.LOCAL_FILE
         except ValueError:
-            pass
+            # For example a ".." segment: report it instead of using it as text.
+            if looks_like_local_path(readme):
+                return ReadmeInputType.LOCAL_FILE
         else:
             if os.path.isfile(resolved):
                 return ReadmeInputType.LOCAL_FILE

@@ -22,9 +22,11 @@ import os
 import zipfile
 from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
     LocalPathNotAllowedError,
+    RelativeLocalPathError,
     is_local_file_access_allowed,
     is_local_file_access_unrestricted,
     looks_like_local_path,
+    looks_like_relative_file_path,
     require_local_file_access,
 )
 from awslabs.aws_healthomics_mcp_server.utils.path_utils import (
@@ -140,12 +142,22 @@ def detect_content_input_type(value: str) -> ContentInputType:
     # 2. Local file/directory check: containment before any filesystem probe
     try:
         resolved = resolve_allowed_path(value)
-    except LocalPathNotAllowedError:
+    except LocalPathNotAllowedError as e:
         # Base64 content (definition_source) may start with "/": keep it inline.
-        if looks_like_local_path(value) and not _is_strict_base64(value):
+        if _is_strict_base64(value):
+            return ContentInputType.INLINE_CONTENT
+        if looks_like_local_path(value):
+            return ContentInputType.LOCAL_FILE
+        # With only the default folder, any relative file-looking value is
+        # refused too, so it is not packaged as its own name.
+        if isinstance(e, RelativeLocalPathError) and looks_like_relative_file_path(value):
             return ContentInputType.LOCAL_FILE
         return ContentInputType.INLINE_CONTENT
     except (ValueError, OSError):
+        # A refused path that looks like a file path (for example one with a
+        # ".." segment) is reported by the reader, not packaged as text.
+        if looks_like_local_path(value) and not _is_strict_base64(value):
+            return ContentInputType.LOCAL_FILE
         logger.debug(f'Not a usable local path, treating as inline content: {value[:100]!r}')
         return ContentInputType.INLINE_CONTENT
     if os.path.isfile(resolved) or os.path.isdir(resolved):

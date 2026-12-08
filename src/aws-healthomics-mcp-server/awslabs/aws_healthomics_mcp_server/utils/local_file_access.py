@@ -57,11 +57,24 @@ from typing import Optional, Tuple
 
 # File suffixes that make a whitespace-free relative string a path attempt
 # (for example ``main.wdl`` or ``docs/README.md``) when local access is disabled.
-_LOCAL_PATH_SUFFIXES = ('.md', '.wdl', '.nf', '.cwl', '.zip', '.json', '.yml', '.yaml')
+_LOCAL_PATH_SUFFIXES = (
+    '.md',
+    '.wdl',
+    '.nf',
+    '.cwl',
+    '.zip',
+    '.json',
+    '.yml',
+    '.yaml',
+    '.config',
+)
 
 # Characters allowed in such a relative path attempt. Whitespace, newlines, ``:``
 # and other punctuation keep the value inline content.
 _RELATIVE_PATH_PATTERN = re.compile(r'[A-Za-z0-9._~/\\-]+')
+
+# A file name ending such as ".py" or ".config" (letters only, so "1.0" is not one).
+_FILE_NAME_ENDING = re.compile(r'\.[A-Za-z]+$')
 
 # Fail closed: disabled until server startup enables it for stdio.
 _local_file_access_allowed = False
@@ -163,10 +176,11 @@ def _usable_folder(configured: Path) -> Optional[Tuple[Path, Path]]:
         )
         return None
     try:
-        if resolved == Path.home().resolve():
+        if Path.home().resolve().is_relative_to(resolved):
             logger.warning(
-                f'The home folder {str(resolved)!r} is an allowed folder, so tools may read '
-                'and write any file in it. Prefer a folder that holds only workflow files.'
+                f'The allowed folder {str(resolved)!r} is or contains the home folder, so '
+                'tools may read and write any file in it. Prefer a folder that holds only '
+                'workflow files.'
             )
     except (RuntimeError, KeyError, OSError):
         pass
@@ -346,3 +360,17 @@ def looks_like_local_path(value: str) -> bool:
     return any(
         name.endswith(suffix) and len(name) > len(suffix) for suffix in _LOCAL_PATH_SUFFIXES
     )
+
+
+def looks_like_relative_file_path(value: str) -> bool:
+    r"""Return whether a relative value looks like a file path, not inline text.
+
+    Used only while just the default folder is allowed, where relative paths are
+    refused: a single-line value with no whitespace made of path characters that
+    contains ``/`` or ``\``, or ends in a file name ending of letters
+    (``scripts/helper.py``, ``nextflow.config``). Inline text such as
+    ``version 1.0``, one-line JSON or YAML, and ``1.0`` does not qualify.
+    """
+    if not value or not _RELATIVE_PATH_PATTERN.fullmatch(value):
+        return False
+    return '/' in value or '\\' in value or bool(_FILE_NAME_ENDING.search(value))

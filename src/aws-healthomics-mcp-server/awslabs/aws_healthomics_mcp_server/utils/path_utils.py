@@ -53,12 +53,13 @@ def validate_local_path(path: str) -> None:
     Raises:
         ValueError: If the path contains traversal sequences.
     """
+    # The message does not repeat the path, like the other local-path refusals.
     if path.startswith('../') or '/../' in path or path == '..' or path.endswith('/..'):
-        raise ValueError(f'Path contains traversal sequences: {path}')
+        raise ValueError('Path contains traversal sequences')
     # Also check OS-native separators for cross-platform safety
     parts = os.path.normpath(path).split(os.sep)
     if '..' in parts:
-        raise ValueError(f'Path contains traversal sequences: {path}')
+        raise ValueError('Path contains traversal sequences')
 
 
 def validate_s3_uri_format(uri: str) -> Tuple[str, str]:

@@ -266,6 +266,71 @@ async def test_refused_relative_name_is_never_packaged_as_text(default_folder):
     assert entries == {'main.wdl': SAMPLE_WDL}
 
 
+# With only the default folder: values refused as relative paths, and realistic
+# one-line inline content that must stay inline.
+REFUSED_RELATIVE = [
+    'main.wdl',
+    'scripts/helper.py',
+    'nextflow.config',
+    'conf/base.config',
+    'bin/run.sh',
+    'tasks/align',
+    'a.b',
+]
+STAYS_INLINE = [
+    'version 1.0',
+    '{"a": 1}',
+    'key: value',
+    'UEsDBBQAAAAIAA==',
+    'abcd/efg+hij=',
+    'workflow main {}',
+    'hello world',
+    '1.0',
+    'README',
+    'x',
+    'print(1)',
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('value', REFUSED_RELATIVE)
+async def test_relative_file_looking_values_are_refused(default_folder, value):
+    """A relative value with "/" or a file name ending is refused, never packaged as text."""
+    assert detect_content_input_type(value) == ContentInputType.LOCAL_FILE
+    result = await _package(additional_files={'f.txt': value})
+    assert 'Relative local paths are not accepted' in _error_text(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('value', STAYS_INLINE)
+async def test_one_line_inline_content_stays_inline(default_folder, value):
+    """Ordinary one-line inline content is still packaged as content."""
+    assert detect_content_input_type(value) == ContentInputType.INLINE_CONTENT
+    entries = _zip_entries(await _package(additional_files={'f.txt': value}))
+    assert entries['f.txt'] == value
+
+
+@pytest.mark.asyncio
+async def test_traversal_values_that_look_like_paths_are_refused(default_folder):
+    """A ".." value that looks like a workflow path is an error, not inline text."""
+    for value in (f'{default_folder}/../../x/main.wdl', '../x/main.wdl'):
+        assert detect_content_input_type(value) == ContentInputType.LOCAL_FILE
+        result = await _package(main_file_content=value)
+        assert _error_text(result) == (
+            'Error resolving main file content: Path contains traversal sequences'
+        )
+    with pytest.raises(ValueError, match='Path contains traversal sequences'):
+        await validate_readme_input(AsyncMock(), '../x/README.md')
+
+
+@pytest.mark.asyncio
+async def test_missing_config_is_not_found_with_listed_folders(dirs):
+    """With HEALTHOMICS_ALLOWED_LOCAL_DIRS set, a missing nextflow.config is an error."""
+    assert detect_content_input_type('nextflow.config') == ContentInputType.LOCAL_FILE
+    result = await _package(additional_files={'nextflow.config': 'nextflow.config'})
+    assert 'File not found' in _error_text(result)
+
+
 @pytest.mark.asyncio
 async def test_relative_readme_refused_with_default_folder(default_folder):
     """A relative README path is refused too, not used as the README text."""
@@ -392,6 +457,19 @@ def test_home_folder_as_allowed_folder_logs_a_warning(tmp_path, monkeypatch):
     assert local_file_access.get_allowed_local_dirs() == (tmp_path.resolve(),)
     warnings = ' '.join(call.args[0] for call in mock_logger.warning.call_args_list)
     assert 'home folder' in warnings
+
+
+def test_parent_of_home_as_allowed_folder_logs_a_warning(tmp_path, monkeypatch):
+    """A folder that contains the home folder (such as /home) is logged too."""
+    home = tmp_path / 'users' / 'me'
+    home.mkdir(parents=True)
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.delenv(consts.LOCAL_FILE_ACCESS_ENV, raising=False)
+    monkeypatch.setenv(consts.ALLOWED_LOCAL_DIRS_ENV, str(tmp_path / 'users'))
+    with patch.object(local_file_access, 'logger') as mock_logger:
+        configure_local_file_access('stdio')
+    warnings = ' '.join(call.args[0] for call in mock_logger.warning.call_args_list)
+    assert 'contains the home folder' in warnings
 
 
 @pytest.mark.asyncio
@@ -772,15 +850,17 @@ _OTHER_READERS = {
     ('mechanisms/role_resolver.py', 'get_record'),
     # ZipFile() read of an in-memory BytesIO.
     ('utils/content_resolver.py', '_extract_zip_contents'),
-    # CWL validator from the lint-confinement change (#5218), if present: reads
+    # Lint-confinement modules, whichever change provides them (#5218's
+    # tools/cwl_validation.py, or wdl_confined_lint.py): when present they read
     # only files inside the server-made lint temp folder, in the lint subprocess.
     ('tools/cwl_validation.py', 'fetch_text'),
     ('tools/cwl_validation.py', 'validate'),
+    ('wdl_confined_lint.py', 'read_inside'),
 }
 
 
 def _present(entries):
-    """Keep the entries whose module exists, so the lists hold with or without #5218."""
+    """Keep the entries whose module exists, so the lists hold whichever lint change merges."""
     return {entry for entry in entries if (PACKAGE_ROOT / entry[0]).is_file()}
 
 
