@@ -702,10 +702,10 @@ Over `streamable-http` and `sse`, single- or multi-tenant, tools never read or w
 
 ### What lint loads
 
-Over `stdio`, the lint tools load only the files submitted for linting:
+Over `stdio`, what the lint tools load from inside a workflow:
 
-- **CWL:** `$include`, `$import`, `$mixin` and `run:` references load only files inside the lint tool's own temporary folder, which holds the submitted workflow or bundle. Any other reference (an outside path, a `../` path, a `file://` URI with a host, or a URL of any scheme, `http(s)` included) is not loaded and is reported as a validation error that does not repeat the reference. `$schemas` documents are skipped (`--skip-schemas`). A multi-file CWL workflow is linted with `LintAHOWorkflowBundle`.
-- **WDL:** miniwdl runs with `--no-outside-imports`, and single-file lint writes the file into its own temporary folder, so imports cannot reach other files in the system temporary folder.
+- **CWL:** `$include`, `$import`, `$mixin` and `run:` references load only files inside the lint tool's own temporary folder, which holds the submitted workflow or bundle. Any other reference (an outside path, a `../` path, a `file://` URI with a host, or a URL of any scheme, `http(s)` included) is not read or requested and is reported as a validation error. The fetcher's refusal does not repeat the reference; cwltool's own "undefined reference" message for a `run:` target does. `$schemas` documents are skipped (`--skip-schemas`). A multi-file CWL workflow is linted with `LintAHOWorkflowBundle`.
+- **WDL:** miniwdl runs with `--no-outside-imports`, and single-file lint writes the file into its own temporary folder, so local imports cannot reach other files in the system temporary folder. miniwdl still downloads `http(s)` imports during lint.
 
 ### Network bind configuration
 
