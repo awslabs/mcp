@@ -165,6 +165,11 @@ def test_validate_zip_entry_name_messages():
         validate_zip_entry_name('x.wdl.')
     with pytest.raises(ValueError, match='Windows reserves'):
         validate_zip_entry_name('tasks/nul.wdl')
+    # A lone surrogate is refused here, not later inside zipfile.
+    with pytest.raises(ValueError, match='Invalid character'):
+        validate_zip_entry_name('a\ud800b.wdl')
+    with pytest.raises(ValueError, match='255 bytes in UTF-8'):
+        validate_zip_entry_name('\U0001f600' * 64)
 
 
 @pytest.mark.parametrize(
