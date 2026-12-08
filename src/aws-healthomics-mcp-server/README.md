@@ -700,6 +700,13 @@ Over `streamable-http` and `sse`, single- or multi-tenant, tools never read or w
 - **Path attempts are rejected, not probed:** a single-line absolute path, or a single-line relative path without whitespace ending in `.md`, `.wdl`, `.nf`, `.cwl`, `.zip`, `.json`, `.yml`, or `.yaml` (for example `main.wdl` or `docs/README.md`), returns an error. The server does not look at its filesystem to decide. Any other string, including multi-line workflow text and base64, is treated as inline content.
 - **Linting is unavailable:** `LintAHOWorkflowDefinition` and `LintAHOWorkflowBundle` return an error without linting.
 
+### What lint loads
+
+Over `stdio`, the lint tools load only the files submitted for linting:
+
+- **CWL:** `$include`, `$import`, `$mixin` and `run:` references load only files inside the lint tool's own temporary folder, which holds the submitted workflow or bundle. Any other reference (an outside path, a `../` path, a `file://` URI with a host, or a URL of any scheme, `http(s)` included) is not loaded and is reported as a validation error that does not repeat the reference. `$schemas` documents are skipped (`--skip-schemas`). A multi-file CWL workflow is linted with `LintAHOWorkflowBundle`.
+- **WDL:** miniwdl runs with `--no-outside-imports`, and single-file lint writes the file into its own temporary folder, so imports cannot reach other files in the system temporary folder.
+
 ### Network bind configuration
 
 When a network transport (`streamable-http` or `sse`) is selected, the bind address, port, and request path are configured with the following flags and environment variables. When both a flag and its environment variable are supplied, the command-line flag wins. These values are ignored when the transport is `stdio`.

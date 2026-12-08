@@ -1,0 +1,376 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests that CWL lint cannot read local files outside its temporary folder.
+
+CWL documents can pull in other files with ``$include``, ``$import``, ``$mixin``,
+``run:`` and ``$schemas``. In every mode cwltool runs with a fetcher that loads
+only the submitted files in the lint temp folder and refuses every URL. These
+tests run the real cwltool in a subprocess, as the tools do, against dummy
+canary files. Single-file WDL lint gets its own temp folder too.
+"""
+
+import json
+import os
+import pytest
+import socket
+import tempfile
+import threading
+import uuid
+from awslabs.aws_healthomics_mcp_server import cwl_confined_lint
+from awslabs.aws_healthomics_mcp_server.tools import workflow_linting
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+
+MARK = 'HOMICS-CWL-CANARY-7Q2Z'  # dummy marker, not a secret
+TOOL = 'cwlVersion: v1.2\nclass: CommandLineTool\nbaseCommand: echo\ninputs: []\noutputs: []\n'
+
+
+def _workflow_with_step(run_value: str) -> str:
+    return (
+        'cwlVersion: v1.2\nclass: Workflow\ninputs: []\noutputs: []\nsteps:\n'
+        f'  s1:\n    run: {run_value}\n    in: []\n    out: []\n'
+    )
+
+
+@pytest.fixture
+def outside(tmp_path):
+    """Canary files outside any lint temp folder; each echoes MARK if cwltool reads it."""
+    folder = tmp_path / 'outside'
+    folder.mkdir()
+    (folder / 'fake_credentials').write_text(f'[default]\nmarker = {MARK}\n')
+    (folder / 'hint.yml').write_text(f'class: {MARK}\n')
+    (folder / 'mixin.yml').write_text(f'baseCommand: echo\n{MARK}: x\n')
+    (folder / 'tool.cwl').write_text(TOOL + f'{MARK}: x\n')
+    (folder / 'schema.ttl').write_text(f'@prefix x: <http://example.com/{MARK}#> .\n')
+    return folder
+
+
+def _document(form: str, ref: str) -> str:
+    if form == '$include':
+        return TOOL + f'hints:\n  - class: {{$include: "{ref}"}}\n'
+    if form == '$import':
+        return TOOL + f'hints:\n  - {{$import: "{ref}"}}\n'
+    if form == '$mixin':
+        return _workflow_with_step(
+            f'\n      $mixin: "{ref}"\n      class: CommandLineTool\n'
+            '      inputs: []\n      outputs: []'
+        )
+    if form == 'run':
+        return _workflow_with_step(f'"{ref}"')
+    if form == '$schemas':
+        return TOOL + f'$schemas: ["{ref}"]\n'
+    raise AssertionError(form)
+
+
+_TARGET = {
+    '$include': 'fake_credentials',
+    '$import': 'hint.yml',
+    '$mixin': 'mixin.yml',
+    'run': 'tool.cwl',
+    '$schemas': 'schema.ttl',
+}
+
+
+def _reference(kind: str, target: Path) -> str:
+    """Name ``target`` as an absolute path, a file:// URI, or ../ from the lint folder."""
+    if kind == 'absolute':
+        return str(target)
+    if kind == 'file_uri':
+        return target.as_uri()
+    # The lint file sits one folder below the resolved temp root.
+    return '../' + os.path.relpath(target, os.path.realpath(tempfile.gettempdir()))
+
+
+async def _lint(tool: str, text: str):
+    if tool == 'definition':
+        return await workflow_linting.lint_workflow_definition(
+            ctx=AsyncMock(), workflow_content=text, workflow_format='cwl', filename=None
+        )
+    return await workflow_linting.lint_workflow_bundle(
+        ctx=AsyncMock(),
+        workflow_files={'main.cwl': text},
+        workflow_format='cwl',
+        main_workflow_file='main.cwl',
+    )
+
+
+def _refused(result) -> bool:
+    raw = result['raw_output']
+    return cwl_confined_lint.REFUSED_MESSAGE in raw or 'undefined reference to' in raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['definition', 'bundle'])
+@pytest.mark.parametrize('form', [form for form in _TARGET if form != '$schemas'])
+async def test_reference_forms_refused(outside, tool, form):
+    """Every reference form, named by absolute path, is refused by both lint tools."""
+    text = _document(form, _reference('absolute', outside / _TARGET[form]))
+    result = await _lint(tool, text)
+    assert result['status'] == 'success', result
+    assert MARK not in json.dumps(result)
+    assert _refused(result), result['raw_output'][-400:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['definition', 'bundle'])
+async def test_schemas_are_skipped(outside, tool):
+    """--skip-schemas: a $schemas document is not loaded, and lint still runs."""
+    text = _document('$schemas', _reference('absolute', outside / 'schema.ttl'))
+    result = await _lint(tool, text)
+    assert MARK not in json.dumps(result)
+    assert 'is valid CWL' in result['raw_output'], result['raw_output'][-400:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['definition', 'bundle'])
+@pytest.mark.parametrize('kind', ['file_uri', 'dotdot'])
+@pytest.mark.parametrize('form', ['$include', 'run'])
+async def test_file_uri_and_dotdot_refused(outside, tool, kind, form):
+    """file:// URIs and ../ paths out of the lint folder are refused too."""
+    text = _document(form, _reference(kind, outside / _TARGET[form]))
+    result = await _lint(tool, text)
+    assert MARK not in json.dumps(result)
+    assert _refused(result), result['raw_output'][-400:]
+
+
+@pytest.mark.parametrize('kind', ['absolute', 'dotdot'])
+def test_plain_cwltool_reads_the_reference(outside, kind):
+    """Without the confined fetcher cwltool reads the canary (shows the probe is real)."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        root = Path(tmp_dir).resolve()
+        doc = root / 'workflow.cwl'
+        doc.write_text(_document('$include', _reference(kind, outside / 'fake_credentials')))
+        result = workflow_linting._run_linter_module('cwltool', ['--validate', str(doc)])
+    assert MARK in result.stdout + result.stderr
+
+
+class _CountingListener:
+    """A TCP listener on 127.0.0.1 that only counts the connections it accepts."""
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(16)
+        self.sock.settimeout(0.2)
+        self.port = self.sock.getsockname()[1]
+        self.connections = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except (socket.timeout, OSError):
+                continue
+            self.connections += 1
+            conn.close()
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=2)
+        self.sock.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['definition', 'bundle'])
+@pytest.mark.parametrize('form', ['run', '$import', '$include', '$mixin'])
+async def test_url_references_make_no_connection(tool, form):
+    """URL references are refused before any request: the listener sees no connection."""
+    listener = _CountingListener()
+    token = uuid.uuid4().hex
+    try:
+        url = f'http://127.0.0.1:{listener.port}/{token}.cwl'
+        result = await _lint(tool, _document(form, url))
+    finally:
+        listener.close()
+    assert listener.connections == 0
+    assert _refused(result), result['raw_output'][-400:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://127.0.0.1:9/x.cwl',
+        'ftp://127.0.0.1/x.cwl',
+        'data:text/plain,class:x',
+        'file://otherhost/x.cwl',
+    ],
+)
+async def test_other_schemes_are_refused(url):
+    """Every scheme other than a local file: URL inside the lint folder is refused."""
+    result = await _lint('definition', _document('run', url))
+    assert _refused(result), result['raw_output'][-400:]
+    assert 'is valid CWL' not in result['raw_output']
+
+
+@pytest.mark.asyncio
+async def test_references_inside_the_bundle_still_work():
+    """A run: reference between files of the same bundle still validates."""
+    result = await workflow_linting.lint_workflow_bundle(
+        ctx=AsyncMock(),
+        workflow_files={
+            'main.cwl': _workflow_with_step('tools/inner.cwl'),
+            'tools/inner.cwl': TOOL,
+            'tools/hint.yml': 'class: ResourceRequirement\ncoresMin: 1\n',
+            'tools/with_import.cwl': TOOL + 'hints:\n  - {$import: hint.yml}\n',
+        },
+        workflow_format='cwl',
+        main_workflow_file='main.cwl',
+    )
+    assert 'is valid CWL' in result['raw_output'], result['raw_output'][-400:]
+    plain = await _lint('definition', TOOL)
+    assert 'is valid CWL' in plain['raw_output'], plain['raw_output'][-400:]
+
+
+# ---------------------------------------------------------------------------
+# The confined fetcher itself (in-process, no cwltool run)
+# ---------------------------------------------------------------------------
+
+
+def test_fetcher_refuses_outside_file_urls_without_reading(tmp_path, outside, monkeypatch):
+    """fetch_text refuses outside file: URLs before opening; check_exists says False."""
+    from schema_salad.exceptions import ValidationException
+
+    root = tmp_path / 'root'
+    root.mkdir()
+    (root / 'inner.yml').write_text('ok: 1\n')
+    (root / 'link.yml').symlink_to(outside / 'hint.yml')
+    fetcher = cwl_confined_lint.make_fetcher_class(os.path.realpath(root))({}, None)
+    assert fetcher.fetch_text((root / 'inner.yml').as_uri()) == 'ok: 1\n'
+    assert fetcher.check_exists((root / 'inner.yml').as_uri())
+
+    def no_open(*_args, **_kwargs):
+        raise AssertionError('opened an outside file')
+
+    monkeypatch.setattr('builtins.open', no_open)
+    for url in (
+        (outside / 'hint.yml').as_uri(),
+        (root / 'link.yml').as_uri(),
+        (root / '..' / 'outside' / 'hint.yml').as_uri(),
+        'file://otherhost' + str(outside / 'hint.yml'),
+        'file://otherhost' + str(root / 'inner.yml'),
+        'http://127.0.0.1:9/x.cwl',
+        'https://example.com/x.cwl',
+        'ftp://example.com/x.cwl',
+    ):
+        with pytest.raises(ValidationException) as excinfo:
+            fetcher.fetch_text(url)
+        # Fixed text that names the class of reference, never the reference.
+        assert str(excinfo.value) == cwl_confined_lint.REFUSED_MESSAGE
+        assert not fetcher.check_exists(url)
+
+
+def test_fetcher_serves_cached_text(tmp_path):
+    """Cached schema text (cwltool's bundled schemas) is still served from the cache."""
+    from schema_salad.fetcher import DefaultFetcher
+    from schema_salad.utils import CacheType
+
+    cache: CacheType = {'file:///elsewhere/cached.yml': 'cached: 1\n'}
+    cls = cwl_confined_lint.make_fetcher_class(str(tmp_path))
+    assert issubclass(cls, DefaultFetcher)
+    fetcher = cls(cache, None)
+    assert fetcher.fetch_text('file:///elsewhere/cached.yml') == 'cached: 1\n'
+    assert fetcher.check_exists('file:///elsewhere/cached.yml')
+
+
+def test_runner_usage_error():
+    """The runner refuses to start without --confine-root."""
+    assert cwl_confined_lint.main(['--validate', 'x.cwl']) == 2
+
+
+def test_lint_always_runs_the_confined_runner(monkeypatch, tmp_path):
+    """The CWL linter always uses the confined runner with --skip-schemas.
+
+    There is no off switch: HEALTHOMICS_LOCAL_FILE_ACCESS=unrestricted is about
+    paths in tool arguments, not about what cwltool loads during lint.
+    """
+    from awslabs.aws_healthomics_mcp_server.utils import local_file_access
+
+    calls = []
+    monkeypatch.setattr(
+        workflow_linting, '_run_linter_module', lambda module, args: calls.append((module, args))
+    )
+    expected = (
+        'awslabs.aws_healthomics_mcp_server.cwl_confined_lint',
+        [
+            '--confine-root',
+            str(tmp_path),
+            '--skip-schemas',
+            '--validate',
+            str(tmp_path / 'w.cwl'),
+        ],
+    )
+    workflow_linting._run_cwltool_validate(tmp_path / 'w.cwl', tmp_path)
+    if hasattr(local_file_access, '_unrestricted'):
+        monkeypatch.setattr(local_file_access, '_unrestricted', True)
+    workflow_linting._run_cwltool_validate(tmp_path / 'w.cwl', tmp_path)
+    assert calls == [expected, expected]
+
+
+# ---------------------------------------------------------------------------
+# Single-file WDL lint: its own temp folder
+# ---------------------------------------------------------------------------
+
+WDL_TASK = 'version 1.0\ntask t {\n  command <<< echo hi >>>\n}\n'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['relative', 'absolute'])
+async def test_wdl_definition_lint_cannot_import_from_the_temp_folder(how):
+    """A file planted in the system temp folder is not imported by single-file WDL lint."""
+    token = uuid.uuid4().hex
+    marker = f'WDLMARK{token}'
+    with tempfile.TemporaryDirectory() as planted:
+        planted_dir = Path(planted)
+        (planted_dir / 'notes.txt').write_text(f'token = {marker}\n')
+        (planted_dir / 'lib.wdl').write_text(
+            f'version 1.0\ntask {marker} {{\n  command <<< echo {marker} >>>\n}}\n'
+        )
+        if how == 'relative':
+            # Siblings in the temp folder (where the file used to be written), and
+            # the same files one level up from the lint file's own folder.
+            refs = [
+                f'{planted_dir.name}/notes.txt',
+                f'{planted_dir.name}/lib.wdl',
+                f'../{planted_dir.name}/notes.txt',
+                f'../{planted_dir.name}/lib.wdl',
+            ]
+        else:
+            refs = [
+                str(planted_dir.resolve() / 'notes.txt'),
+                str(planted_dir.resolve() / 'lib.wdl'),
+            ]
+        for ref in refs:
+            text = f'version 1.0\nimport "{ref}" as lib\nworkflow w {{}}\n'
+            result = await workflow_linting.lint_workflow_definition(
+                ctx=AsyncMock(), workflow_content=text, workflow_format='wdl', filename=None
+            )
+            assert result['status'] == 'success', result
+            assert marker not in json.dumps(result), result['raw_output'][-400:]
+            assert 'Return code: 0' not in result['raw_output']
+
+
+@pytest.mark.asyncio
+async def test_wdl_definition_lint_still_passes():
+    """A normal single-file WDL lint still succeeds."""
+    result = await workflow_linting.lint_workflow_definition(
+        ctx=AsyncMock(), workflow_content=WDL_TASK, workflow_format='wdl', filename=None
+    )
+    assert result['status'] == 'success', result
+    assert 'Return code: 0' in result['raw_output'], result['raw_output'][-400:]
