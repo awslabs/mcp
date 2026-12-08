@@ -218,7 +218,7 @@ This MCP server provides tools for creating, managing, and analyzing genomic wor
 ### Workflow Linting
 - **LintAHOWorkflowDefinition**: Lint single WDL or CWL workflow files using miniwdl and cwltool
 - **LintAHOWorkflowBundle**: Lint multi-file WDL or CWL workflow bundles with import/dependency support
-- CWL lint loads `$include`, `$import`, `$mixin` and `run:` references only from the files submitted for linting and never fetches URLs; WDL lint loads local imports only from the main file's folder. For a multi-file workflow use LintAHOWorkflowBundle.
+- Lint loads CWL references (`$include`, `$import`, `$mixin`, `run:`) and WDL imports only from the files submitted for linting and never fetches URLs. For a multi-file workflow use LintAHOWorkflowBundle.
 
 ### Genomics File Search
 - **SearchGenomicsFiles**: Search for genomics files across S3 buckets, HealthOmics sequence stores, and reference stores with intelligent pattern matching and file association detection

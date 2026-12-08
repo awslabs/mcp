@@ -28,7 +28,7 @@ import socket
 import tempfile
 import threading
 import uuid
-from awslabs.aws_healthomics_mcp_server import cwl_confined_lint
+from awslabs.aws_healthomics_mcp_server import cwl_confined_lint, wdl_confined_lint
 from awslabs.aws_healthomics_mcp_server.tools import workflow_linting
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -378,3 +378,139 @@ async def test_wdl_definition_lint_still_passes():
     )
     assert result['status'] == 'success', result
     assert 'Return code: 0' in result['raw_output'], result['raw_output'][-400:]
+
+
+# ---------------------------------------------------------------------------
+# WDL imports: URLs refused, local imports checked before any open
+# ---------------------------------------------------------------------------
+
+
+def _wdl_importing(ref: str) -> str:
+    return f'version 1.0\nimport "{ref}" as lib\nworkflow w {{}}\n'
+
+
+async def _lint_wdl(tool: str, text: str):
+    if tool == 'definition':
+        return await workflow_linting.lint_workflow_definition(
+            ctx=AsyncMock(), workflow_content=text, workflow_format='wdl', filename=None
+        )
+    return await workflow_linting.lint_workflow_bundle(
+        ctx=AsyncMock(),
+        workflow_files={'main.wdl': text},
+        workflow_format='wdl',
+        main_workflow_file='main.wdl',
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['definition', 'bundle'])
+@pytest.mark.parametrize('scheme', ['http', 'https'])
+async def test_wdl_url_imports_make_no_connection(tool, scheme):
+    """A WDL import of a URL is refused before any request: the listener sees nothing."""
+    listener = _CountingListener()
+    token = uuid.uuid4().hex
+    try:
+        url = f'{scheme}://127.0.0.1:{listener.port}/{token}.wdl'
+        result = await _lint_wdl(tool, _wdl_importing(url))
+    finally:
+        listener.close()
+    assert listener.connections == 0
+    assert result['status'] == 'success', result
+    assert wdl_confined_lint.REFUSED_MESSAGE in result['raw_output'], result['raw_output'][-400:]
+    assert 'Return code: 0' not in result['raw_output']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['definition', 'bundle'])
+async def test_wdl_imports_outside_the_lint_folder_are_refused(outside, tool):
+    """Absolute, file:// and ../ imports of an outside file are refused with the fixed text."""
+    target = outside / 'tool.cwl'
+    (outside / 'lib.wdl').write_text(f'version 1.0\ntask {MARK} {{\n  command <<< echo >>>\n}}\n')
+    for ref in (str(outside / 'lib.wdl'), (outside / 'lib.wdl').as_uri(), str(target)):
+        result = await _lint_wdl(tool, _wdl_importing(ref))
+        assert MARK not in json.dumps(result), result['raw_output'][-400:]
+        assert wdl_confined_lint.REFUSED_MESSAGE in result['raw_output'], result['raw_output'][
+            -400:
+        ]
+
+
+@pytest.mark.asyncio
+async def test_wdl_import_of_an_outside_fifo_is_refused_without_opening(tmp_path):
+    """The import is refused before open(), so an outside FIFO cannot hang lint."""
+    fifo = tmp_path / 'pipe.wdl'
+    os.mkfifo(fifo)
+    result = await _lint_wdl('definition', _wdl_importing(str(fifo)))
+    assert 'timed out' not in json.dumps(result)
+    assert wdl_confined_lint.REFUSED_MESSAGE in result['raw_output'], result['raw_output'][-400:]
+
+
+@pytest.mark.asyncio
+async def test_wdl_imports_inside_the_bundle_still_work():
+    """A relative import between files of the same bundle still validates."""
+    result = await workflow_linting.lint_workflow_bundle(
+        ctx=AsyncMock(),
+        workflow_files={
+            'main.wdl': 'version 1.0\nimport "tasks/t.wdl" as t\nworkflow w {\n  call t.t\n}\n',
+            'tasks/t.wdl': WDL_TASK,
+        },
+        workflow_format='wdl',
+        main_workflow_file='main.wdl',
+    )
+    assert 'Return code: 0' in result['raw_output'], result['raw_output'][-400:]
+
+
+def test_wdl_reader_refuses_without_opening(tmp_path, outside, monkeypatch):
+    """read_inside refuses schemes and outside paths before any open()."""
+    root = tmp_path / 'root'
+    root.mkdir()
+    (root / 'inner.wdl').write_text(WDL_TASK)
+    (root / 'link.wdl').symlink_to(outside / 'tool.cwl')
+    real_root = os.path.realpath(root)
+    assert wdl_confined_lint.read_inside('inner.wdl', None, real_root).source_text == WDL_TASK
+
+    def no_open(*_args, **_kwargs):
+        raise AssertionError('opened a file')
+
+    monkeypatch.setattr('builtins.open', no_open)
+    for uri in (
+        'http://127.0.0.1:9/x.wdl',
+        'https://example.com/x.wdl',
+        'ftp://example.com/x.wdl',
+        'file:///etc/hostname',
+        str(outside / 'tool.cwl'),
+        '../outside/tool.cwl',
+        'link.wdl',
+    ):
+        with pytest.raises(PermissionError) as excinfo:
+            wdl_confined_lint.read_inside(uri, None, real_root)
+        assert str(excinfo.value) == wdl_confined_lint.REFUSED_MESSAGE
+
+
+def test_wdl_runner_fails_closed(monkeypatch):
+    """The runner refuses to start without --confine-root, or if miniwdl lost the hook."""
+    import WDL.CLI
+
+    assert wdl_confined_lint.main(['check', 'x.wdl']) == 2
+    monkeypatch.delattr(WDL.CLI, 'make_read_source')
+    assert wdl_confined_lint.main(['--confine-root', '/nonexistent', 'check', 'x.wdl']) == 2
+
+
+def test_wdl_lint_always_runs_the_confined_runner(monkeypatch, tmp_path):
+    """Both WDL lint tools go through the confined runner."""
+    calls = []
+    monkeypatch.setattr(
+        workflow_linting, '_run_linter_module', lambda module, args: calls.append((module, args))
+    )
+    workflow_linting._run_wdl_check(tmp_path / 'w.wdl', tmp_path)
+    assert calls == [
+        (
+            'awslabs.aws_healthomics_mcp_server.wdl_confined_lint',
+            [
+                '--confine-root',
+                str(tmp_path),
+                'check',
+                '--no-outside-imports',
+                str(tmp_path / 'w.wdl'),
+            ],
+        )
+    ]

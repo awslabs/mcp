@@ -172,9 +172,7 @@ class WDLWorkflowLinter(WorkflowLinter):
                 tmp_path.write_text(workflow_content, encoding='utf-8')
 
                 # Capture raw linter output using miniwdl check command
-                result = _run_linter_module(
-                    'WDL', ['check', '--no-outside-imports', str(tmp_path)]
-                )
+                result = _run_wdl_check(tmp_path, tmp_path.parent)
                 raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
                 return self._create_success_response(
@@ -232,9 +230,7 @@ class WDLWorkflowLinter(WorkflowLinter):
                     )
 
                 # Capture raw linter output using miniwdl check command
-                result = _run_linter_module(
-                    'WDL', ['check', '--no-outside-imports', str(main_file_path)]
-                )
+                result = _run_wdl_check(main_file_path, tmp_resolved)
                 raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
                 return self._create_success_response(
@@ -249,6 +245,20 @@ class WDLWorkflowLinter(WorkflowLinter):
         except Exception as e:
             logger.error(f'Error in WDL bundle linting: {str(e)}')
             return self._create_error_response(f'WDL bundle linting failed: {str(e)}')
+
+
+def _run_wdl_check(workflow_path: Path, root: Path) -> subprocess.CompletedProcess:
+    """Run ``miniwdl check`` loading imports only from ``root``.
+
+    The confined runner refuses every import with a URI scheme (``http(s)``
+    included) and refuses a local import outside ``root``, the lint temp folder
+    that holds the submitted files, before opening it. ``--no-outside-imports``
+    stays as a second check.
+    """
+    return _run_linter_module(
+        'awslabs.aws_healthomics_mcp_server.wdl_confined_lint',
+        [CONFINE_ROOT_FLAG, str(root), 'check', '--no-outside-imports', str(workflow_path)],
+    )
 
 
 def _run_cwltool_validate(workflow_path: Path, root: Path) -> subprocess.CompletedProcess:
@@ -281,7 +291,7 @@ class CWLWorkflowLinter(WorkflowLinter):
         try:
             # The file goes in its own temporary folder, which is also the only
             # folder cwltool may read references from (see _run_cwltool_validate).
-            with tempfile.TemporaryDirectory() as tmp_dir:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
                 tmp_root = Path(tmp_dir).resolve()
                 tmp_path = tmp_root / 'workflow.cwl'
                 tmp_path.write_text(workflow_content, encoding='utf-8')
