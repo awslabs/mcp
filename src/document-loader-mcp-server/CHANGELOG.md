@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `file_type` names. It used to return `success` with empty content for an
   image, and a PDF parser error for a Word file read with `file_type='pdf'`.
   The error names the `file_type` to use, or `read_image` for an image (#5249).
+- `extract_slides_as_images` now validates `file_path` before checking for
+  `soffice`, rejects supported non-slide file types (such as `.docx`, `.xlsx`,
+  and images) before starting a worker thread, and rejects empty or
+  whitespace-only `output_dir` values instead of resolving them to the current
+  working directory.
 
 ### Changed
 - `read_document` now returns an error when a supported document's extension
