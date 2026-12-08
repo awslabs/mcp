@@ -14,13 +14,15 @@
 # ruff: noqa: D101, D102, D103
 """Tests for the CloudWatchHandler class."""
 
+import asyncio
 import datetime
 import json
 import pytest
+import threading
 from awslabs.eks_mcp_server.cloudwatch_handler import CloudWatchHandler
 from mcp.server.mcpserver import Context
 from mcp.types import TextContent
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 
 @pytest.fixture
@@ -1111,7 +1113,8 @@ class TestCloudWatchHandler:
         result = dict(handler._format_nested_json(obj))
         assert result['key'] == '{invalid json}'
 
-    def test_poll_query_results_complete(self, mock_context, mock_mcp):
+    @pytest.mark.asyncio
+    async def test_poll_query_results_complete(self, mock_context, mock_mcp):
         """Test _poll_query_results with Complete status."""
         # Initialize the CloudWatch handler
         handler = CloudWatchHandler(mock_mcp)
@@ -1129,7 +1132,7 @@ class TestCloudWatchHandler:
         }
 
         # Call the _poll_query_results method
-        result = handler._poll_query_results(
+        result = await handler._poll_query_results(
             mock_context, mock_logs_client, 'test-query-id', 'pod', 'test-pod'
         )
 
@@ -1144,7 +1147,8 @@ class TestCloudWatchHandler:
         assert result['results'][0][1]['field'] == '@message'
         assert result['results'][0][1]['value'] == 'Test log message'
 
-    def test_poll_query_results_failed(self, mock_context, mock_mcp):
+    @pytest.mark.asyncio
+    async def test_poll_query_results_failed(self, mock_context, mock_mcp):
         """Test _poll_query_results with Failed status."""
         # Initialize the CloudWatch handler
         handler = CloudWatchHandler(mock_mcp)
@@ -1156,15 +1160,16 @@ class TestCloudWatchHandler:
         }
 
         # Call the _poll_query_results method and expect an exception
-        with pytest.raises(Exception) as excinfo:
-            handler._poll_query_results(
+        with pytest.raises(RuntimeError) as excinfo:
+            await handler._poll_query_results(
                 mock_context, mock_logs_client, 'test-query-id', 'pod', 'test-pod'
             )
 
         # Verify the exception message
         assert 'CloudWatch Logs query failed for pod test-pod' in str(excinfo.value)
 
-    def test_poll_query_results_cancelled(self, mock_context, mock_mcp):
+    @pytest.mark.asyncio
+    async def test_poll_query_results_cancelled(self, mock_context, mock_mcp):
         """Test _poll_query_results with Cancelled status."""
         # Initialize the CloudWatch handler
         handler = CloudWatchHandler(mock_mcp)
@@ -1176,15 +1181,16 @@ class TestCloudWatchHandler:
         }
 
         # Call the _poll_query_results method and expect an exception
-        with pytest.raises(Exception) as excinfo:
-            handler._poll_query_results(
+        with pytest.raises(RuntimeError) as excinfo:
+            await handler._poll_query_results(
                 mock_context, mock_logs_client, 'test-query-id', 'pod', 'test-pod'
             )
 
         # Verify the exception message
         assert 'CloudWatch Logs query was cancelled for pod test-pod' in str(excinfo.value)
 
-    def test_poll_query_results_timeout(self, mock_context, mock_mcp):
+    @pytest.mark.asyncio
+    async def test_poll_query_results_timeout(self, mock_context, mock_mcp):
         """Test _poll_query_results with timeout."""
         # Initialize the CloudWatch handler
         handler = CloudWatchHandler(mock_mcp)
@@ -1196,17 +1202,26 @@ class TestCloudWatchHandler:
         }
 
         # Call the _poll_query_results method with a small max_attempts value and expect a timeout
-        with pytest.raises(TimeoutError) as excinfo:
-            handler._poll_query_results(
-                mock_context, mock_logs_client, 'test-query-id', 'pod', 'test-pod', max_attempts=2
-            )
+        with patch('awslabs.eks_mcp_server.cloudwatch_handler.sleep') as backoff:
+            with pytest.raises(TimeoutError) as excinfo:
+                await handler._poll_query_results(
+                    mock_context,
+                    mock_logs_client,
+                    'test-query-id',
+                    'pod',
+                    'test-pod',
+                    max_attempts=2,
+                )
 
         # Verify the exception message
         assert 'CloudWatch Logs query timed out after 2 attempts for pod test-pod' in str(
             excinfo.value
         )
+        assert mock_logs_client.get_query_results.call_count == 2
+        backoff.assert_awaited_once_with(1)
 
-    def test_poll_query_results_exponential_backoff(self, mock_context, mock_mcp):
+    @pytest.mark.asyncio
+    async def test_poll_query_results_exponential_backoff(self, mock_context, mock_mcp):
         """Test _poll_query_results with exponential backoff."""
         # Initialize the CloudWatch handler
         handler = CloudWatchHandler(mock_mcp)
@@ -1214,39 +1229,34 @@ class TestCloudWatchHandler:
         # Mock the logs client
         mock_logs_client = MagicMock()
 
-        # First call returns Running, second call returns Complete
         mock_logs_client.get_query_results.side_effect = [
+            {'status': 'Scheduled'},
+            {'status': 'Running'},
+            {'status': 'Running'},
             {'status': 'Running'},
             {'status': 'Complete', 'results': []},
         ]
 
-        # Mock time.sleep to track calls
-        with patch('time.sleep') as mock_sleep:
-            # Call the _poll_query_results method
-            handler._poll_query_results(
-                mock_context, mock_logs_client, 'test-query-id', 'pod', 'test-pod', initial_delay=1
+        with patch('awslabs.eks_mcp_server.cloudwatch_handler.sleep') as backoff:
+            await handler._poll_query_results(
+                mock_context, mock_logs_client, 'test-query-id', 'pod', 'test-pod', initial_delay=2
             )
 
-            # Verify that time.sleep was called with the correct delay
-            mock_sleep.assert_called_once_with(1)  # Initial delay
-
-        # Verify that get_query_results was called twice
-        assert mock_logs_client.get_query_results.call_count == 2
+        assert backoff.await_args_list == [call(2), call(3), call(4.5), call(5)]
+        assert mock_logs_client.get_query_results.call_count == 5
 
 
-async def _query_for(mock_context, filter_pattern=None, start_query=None):
+async def _query_for(mock_context, filter_pattern=None, start_query=None, poll=None):
     """Run get_cloudwatch_logs with a mocked client; return (result, query sent)."""
     handler = CloudWatchHandler(MagicMock(), allow_sensitive_data_access=True)
     logs = MagicMock()
     logs.start_query.side_effect = start_query
     logs.start_query.return_value = {'queryId': 'q'}
     logs.get_query_results.return_value = {'status': 'Complete', 'results': []}
-    with (
-        patch(
-            'awslabs.eks_mcp_server.cloudwatch_handler.AwsHelper.create_boto3_client',
-            return_value=logs,
-        ),
-        patch('time.sleep'),
+    logs.get_query_results.side_effect = poll
+    with patch(
+        'awslabs.eks_mcp_server.cloudwatch_handler.AwsHelper.create_boto3_client',
+        return_value=logs,
     ):
         result = await handler.get_cloudwatch_logs(
             mock_context,
@@ -1262,6 +1272,103 @@ async def _query_for(mock_context, filter_pattern=None, start_query=None):
             filter_pattern=filter_pattern,
         )
     return result, logs.start_query.call_args.kwargs['queryString']
+
+
+class TestCloudWatchLogsPolling:
+    """Exercise result polling through the public log tool."""
+
+    @pytest.mark.asyncio
+    async def test_polling_allows_other_work_before_the_query_completes(self, mock_context):
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        other_work_ran = asyncio.Event()
+        poll_threads = []
+        work_ran_before_completion = []
+
+        def poll(*, queryId):
+            assert queryId == 'q'
+            poll_threads.append(threading.get_ident())
+            if len(poll_threads) == 1:
+                loop.call_soon_threadsafe(other_work_ran.set)
+                return {
+                    'status': 'Running',
+                    'results': [[{'field': '@message', 'value': 'partial'}]],
+                }
+            work_ran_before_completion.append(other_work_ran.is_set())
+            return {'status': 'Complete', 'results': [[{'field': '@message', 'value': 'final'}]]}
+
+        async def wait_for_other_work(_delay):
+            await other_work_ran.wait()
+
+        with (
+            patch('time.sleep') as blocking_sleep,
+            patch(
+                'awslabs.eks_mcp_server.cloudwatch_handler.sleep',
+                side_effect=wait_for_other_work,
+                create=True,
+            ) as backoff,
+        ):
+            result, _ = await _query_for(mock_context, poll=poll)
+
+        assert work_ran_before_completion == [True], 'polling kept other work off the event loop'
+        assert len(poll_threads) == 2
+        assert loop_thread not in poll_threads
+        blocking_sleep.assert_not_called()
+        backoff.assert_awaited_once_with(1)
+        assert not result.is_error
+        assert json.loads(result.content[1].text)['log_entries'] == [{'message': 'final'}]
+
+    @pytest.mark.asyncio
+    async def test_cancellation_interrupts_polling_backoff(self, mock_context):
+        waiting_for_next_poll = asyncio.Event()
+        poll = MagicMock(
+            side_effect=[{'status': 'Scheduled'}, {'status': 'Complete', 'results': []}]
+        )
+
+        async def pause_polling(_delay):
+            waiting_for_next_poll.set()
+            await asyncio.Future()
+
+        with (
+            patch('time.sleep'),
+            patch(
+                'awslabs.eks_mcp_server.cloudwatch_handler.sleep',
+                side_effect=pause_polling,
+                create=True,
+            ),
+        ):
+            query = asyncio.create_task(_query_for(mock_context, poll=poll))
+            waiting = asyncio.create_task(waiting_for_next_poll.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    (query, waiting), timeout=5, return_when=asyncio.FIRST_COMPLETED
+                )
+                assert waiting in done, 'query did not suspend between polls'
+                assert query.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await query
+            finally:
+                query.cancel()
+                waiting.cancel()
+                await asyncio.gather(query, waiting, return_exceptions=True)
+
+        poll.assert_called_once_with(queryId='q')
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'status, error',
+        [('Timeout', 'timed out in CloudWatch'), ('Unknown', 'unexpected status: Unknown')],
+    )
+    async def test_terminal_statuses_return_an_error_without_polling_again(
+        self, mock_context, status, error
+    ):
+        poll = MagicMock(return_value={'status': status})
+        with patch('time.sleep'):
+            result, _ = await _query_for(mock_context, poll=poll)
+
+        assert result.is_error
+        assert error in result.content[0].text
+        poll.assert_called_once_with(queryId='q')
 
 
 class TestFilterPattern:
