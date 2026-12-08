@@ -189,6 +189,16 @@ async def test_package_refuses_case_duplicate_of_main_file():
     assert 'differ only in letter case' in _error_text(result)
 
 
+@pytest.mark.asyncio
+async def test_package_refuses_additional_file_that_replaces_the_main_file():
+    """An additional_files key equal to main_file_name is refused, not silently merged."""
+    result = await _package(additional_files={'main.wdl': 'workflow B {}'})
+    assert _error_text(result) == (
+        "Error packaging workflow: additional_files key 'main.wdl' is the same as "
+        'main_file_name, so it would replace the main file in the ZIP'
+    )
+
+
 def test_distinct_names_are_kept():
     """Different names, including shared folder prefixes, pass."""
     validate_zip_entry_names(['main.wdl', 'tasks/a.wdl', 'tasks/b.wdl', 'tasks2/a.wdl', 'x.y'])

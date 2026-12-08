@@ -114,6 +114,11 @@ async def package_workflow(
 
         # Create ZIP file (rejects unsafe entry names)
         try:
+            if additional_files and main_file_name in additional_files:
+                raise ValueError(
+                    f'additional_files key {main_file_name[:100]!r} is the same as '
+                    'main_file_name, so it would replace the main file in the ZIP'
+                )
             zip_data = create_zip_file(files)
         except ValueError as e:
             return await handle_tool_error(ctx, e, 'Error packaging workflow')
