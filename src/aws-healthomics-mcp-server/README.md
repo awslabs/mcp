@@ -700,6 +700,13 @@ Over `streamable-http` and `sse`, single- or multi-tenant, tools never read or w
 - **Path attempts are rejected, not probed:** a single-line absolute path, or a single-line relative path without whitespace ending in `.md`, `.wdl`, `.nf`, `.cwl`, `.zip`, `.json`, `.yml`, or `.yaml` (for example `main.wdl` or `docs/README.md`), returns an error. The server does not look at its filesystem to decide. Any other string, including multi-line workflow text and base64, is treated as inline content.
 - **Linting is unavailable:** `LintAHOWorkflowDefinition` and `LintAHOWorkflowBundle` return an error without linting.
 
+### ZIP entry names and timeline SVG text
+
+These checks apply over every transport:
+
+- **ZIP entry names:** `PackageAHOWorkflow` stores `main_file_name` and the keys of `additional_files` as ZIP entry names. Each must be a relative path without `..`, backslashes, `:`, `<`, `>`, control, line-break or Unicode format characters (such as U+202E or U+200B), or characters that normalize to `/`, `\`, `.` or `:` (such as U+FF0F). No folder or file name may be empty or `.` (so no leading `./`, no `//` and no trailing `/`), end in a dot or a space, be a name Windows reserves (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`-`COM9`, `LPT0`-`LPT9` and the superscript `COM¹`-`COM³` and `LPT¹`-`LPT³`, with or without an extension), or be longer than 255 characters, and the whole name may not be longer than 4096 characters. Two names that differ only in letter case or Unicode normalization, and a name used both as a file and as a folder, are refused because they collide when the ZIP is extracted. Spaces inside names are allowed.
+- **Timeline SVG text:** `GenerateAHORunTimeline` writes every line break in task names and other text (`\n`, `\r`, U+0085, U+2028, U+2029) as a character reference, so text from a run cannot start a new line in the file. Viewers still show the line breaks in tooltips.
+
 ### Network bind configuration
 
 When a network transport (`streamable-http` or `sse`) is selected, the bind address, port, and request path are configured with the following flags and environment variables. When both a flag and its environment variable are supplied, the command-line flag wins. These values are ignored when the transport is `stdio`.

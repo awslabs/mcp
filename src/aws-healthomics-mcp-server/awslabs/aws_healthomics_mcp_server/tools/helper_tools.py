@@ -112,8 +112,11 @@ async def package_workflow(
             except (ValueError, FileNotFoundError, PermissionError) as e:
                 return await handle_tool_error(ctx, e, 'Error resolving additional file content')
 
-        # Create ZIP file
-        zip_data = create_zip_file(files)
+        # Create ZIP file (rejects unsafe entry names)
+        try:
+            zip_data = create_zip_file(files)
+        except ValueError as e:
+            return await handle_tool_error(ctx, e, 'Error packaging workflow')
 
         # If output_path is provided, write ZIP to the specified destination
         if output_path is not None:
