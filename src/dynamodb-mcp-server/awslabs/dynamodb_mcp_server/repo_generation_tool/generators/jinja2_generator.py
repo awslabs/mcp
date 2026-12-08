@@ -103,23 +103,27 @@ class Jinja2Generator(BaseGenerator):
         self.env.filters['substitute_self_params'] = substitute_self_params
         self.env.filters['to_snake_case'] = to_snake_case
 
-        # Add filter to render a substituted template as a safe double-quoted
-        # f-string body. The template is literal text interleaved with {field}
-        # placeholders (already rewritten to {self.param} / {entity.param}).
-        # Literal segments are escaped so a quote or backslash in the schema
-        # cannot break out of the surrounding "..." literal; placeholder
-        # segments pass through unchanged so they stay real f-string fields.
-        # This closes the GSI list-element break-out where a single quote in a
-        # list template escaped the generated literal (see PR #5184 review).
+        # Add filter to render a single string template safely inside a
+        # double-quoted literal. The template is literal text interleaved with
+        # {field} placeholders. Literal segments are escaped so a quote or
+        # backslash in the schema cannot break out of the surrounding "..."
+        # literal; {field} placeholders pass through unchanged, so the result
+        # is still correct whether the caller wraps it in an f-string or a
+        # plain string. The two GSI prefix helpers use it on plain "..."
+        # strings. Note: the GSI list-element break-out reported in PR #5184
+        # is NOT closed here; it is closed by the callers' "is not string"
+        # branch, which returns "" for a list template so a list never reaches
+        # a literal. This filter only hardens the single-string prefix path.
         _FSTRING_FIELD = re.compile(r'\{[^{}]*\}')
 
         def fstring_literal(template):
-            """Escape literal parts of a template for a double-quoted f-string.
+            """Escape the literal parts of a string template for a "..." literal.
 
             Splits on {field} placeholders, escapes backslash and double-quote
             in the literal parts (and doubles stray single braces so they are
             printed literally rather than read as a field), and leaves the
-            {field} placeholders intact.
+            {field} placeholders intact. Works for both an f-string and a plain
+            double-quoted string.
             """
             text = template if isinstance(template, str) else str(template)
             out = []
@@ -133,7 +137,7 @@ class Jinja2Generator(BaseGenerator):
             return ''.join(out)
 
         def _escape_fstring_literal(segment):
-            """Escape a literal (non-placeholder) segment for a "..." f-string."""
+            """Escape a literal (non-placeholder) segment for a "..." literal."""
             segment = segment.replace('\\', '\\\\')
             segment = segment.replace('"', '\\"')
             # A lone { or } left in a literal segment would be read as the start

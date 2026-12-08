@@ -305,17 +305,23 @@ class TestJinja2GeneratorGSIKeyBuilders:
     def test_gsi_list_template_elements_cannot_break_out_of_literal(
         self, generator, gsi_entity_config
     ):
-        """Regression: multi-attribute GSI list elements render as safe f-string literals.
+        """Regression: a list GSI template cannot break the prefix helper literal.
 
-        A list-form (multi-attribute) GSI template element carries literal text
-        plus {field} placeholders. Before the fstring_literal render fix, the
-        literal text was emitted raw inside a double-quoted f-string, so a single
-        quote (allowed by the key-template validator) could end the surrounding
-        literal and inject arbitrary following code into the generated module.
+        The GSI prefix helpers get_gsi_pk_prefix_* / get_gsi_sk_prefix_* used to
+        render a multi-attribute (list) template through Jinja's default repr
+        into a double-quoted string literal. A list element with a single quote
+        (allowed by the key-template validator) made repr wrap that element in
+        double quotes, which closed the surrounding literal and could inject
+        following code into the generated module.
+
+        The fix is the "is not string" branch in those helpers: for a list
+        template they now return "", so a list never reaches a string literal.
+        (The fstring_literal filter hardens the single-string prefix path; it is
+        not what closes this list case.)
 
         This test uses only harmless placeholder text. It never executes the
         generated code; it only parses it, and asserts the module stays valid
-        Python with the literal escaped and the {field} placeholder intact.
+        Python and the list repr is not emitted into a literal.
         """
         import ast
 
