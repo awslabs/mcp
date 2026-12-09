@@ -2,6 +2,13 @@
 
 An AWS Labs Model Context Protocol (MCP) server for Aurora Postgres
 
+> **Changed in this version: you must pin a secret for each database.** The server
+> logs in only with a Secrets Manager secret you pin to the cluster or instance with
+> `--secret_arn <target>=<secret ARN>`. It no longer falls back to a default secret
+> or to the database's master user, so a configuration without `--secret_arn` can no
+> longer connect (except to Aurora express clusters over IAM). See
+> [Choosing the database user](#choosing-the-database-user---secret_arn).
+
 ## Features
 
 ### Natural language to Postgres SQL query
@@ -25,8 +32,9 @@ An AWS Labs Model Context Protocol (MCP) server for Aurora Postgres
 | [![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=awslabs.postgres-mcp-server&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22awslabs.postgres-mcp-server%40latest%22%2C%22--connection-string%22%2C%22postgresql%3A//%5Busername%5D%3A%5Bpassword%5D%40%5Bhost%5D%3A%5Bport%5D/%5Bdatabase%5D%22%5D%2C%22env%22%3A%7B%22FASTMCP_LOG_LEVEL%22%3A%22ERROR%22%7D%7D) | [![Install MCP Server](https://cursor.com/deeplink/mcp-install-light.svg)](https://cursor.com/en/install-mcp?name=awslabs.postgres-mcp-server&config=eyJjb21tYW5kIjoidXZ4IGF3c2xhYnMucG9zdGdyZXMtbWNwLXNlcnZlckBsYXRlc3QgLS1jb25uZWN0aW9uLXN0cmluZyBwb3N0Z3Jlc3FsOi8vW3VzZXJuYW1lXTpbcGFzc3dvcmRdQFtob3N0XTpbcG9ydF0vW2RhdGFiYXNlXSIsImVudiI6eyJGQVNUTUNQX0xPR19MRVZFTCI6IkVSUk9SIn0sImRpc2FibGVkIjpmYWxzZSwiYXV0b0FwcHJvdmUiOltdLCJ0cmFuc3BvcnRUeXBlIjoic3RkaW8iLCJhdXRvU3RhcnQiOnRydWV9) | [![Install on VS Code](https://img.shields.io/badge/Install_on-VS_Code-FF9900?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=PostgreSQL%20MCP%20Server&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22awslabs.postgres-mcp-server%40latest%22%2C%22--connection-string%22%2C%22postgresql%3A%2F%2F%5Busername%5D%3A%5Bpassword%5D%40%5Bhost%5D%3A%5Bport%5D%2F%5Bdatabase%5D%22%5D%2C%22env%22%3A%7B%22FASTMCP_LOG_LEVEL%22%3A%22ERROR%22%7D%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%2C%22transportType%22%3A%22stdio%22%2C%22autoStart%22%3Atrue%7D) |
 
 Configure the MCP server in your MCP client configuration (e.g., for Kiro, edit `~/.kiro/settings/mcp.json`).
-Each `--secret_arn` pins the database user the server logs in as for one cluster or
-instance; the server connects only to targets you pin (see
+Add one `--secret_arn <target>=<secret ARN>` per cluster or instance the server should
+reach. This is required: the server refuses targets without a pin. Pins are read at
+startup, so restart the server after changing them (see
 [Choosing the database user](#choosing-the-database-user---secret_arn)):
 
 ```json
@@ -352,6 +360,11 @@ pin to the target with `--secret_arn`.
 
 ### Choosing the database user (`--secret_arn`)
 
+**Upgrading from an earlier version:** a bare `--secret_arn <arn>` used as a default,
+and connecting without any `--secret_arn` (which used the target's master secret),
+no longer work. Pin each target explicitly, preferably to a least-privilege role's
+secret; pinning the master secret still works under `--privilege_check warn`.
+
 The server never picks a database user on its own. You pin a Secrets Manager secret
 to each target in the MCP configuration, and the server logs in as that secret's
 user. The AI only chooses which target to connect to; no tool accepts a secret, a
@@ -393,11 +406,6 @@ Rules:
   generated IAM token), but the secret must still contain a `password` field with
   any value. The user needs `GRANT rds_iam`, and the server's AWS identity needs
   `rds-db:connect` for that user.
-
-**Upgrading from an earlier version:** a bare `--secret_arn <arn>` used as a default,
-and connecting without any `--secret_arn` (which used the target's master secret),
-no longer work. Pin each target explicitly, preferably to a least-privilege role's
-secret; pinning the master secret still works under `--privilege_check warn`.
 ### Security Consideration
 
 #### `--allow_write_query` read-only enforcement is best effort
