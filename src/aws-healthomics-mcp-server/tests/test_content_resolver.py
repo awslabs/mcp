@@ -28,7 +28,10 @@ from awslabs.aws_healthomics_mcp_server.utils.content_resolver import (
     resolve_bundle_content,
     resolve_single_content,
 )
-from awslabs.aws_healthomics_mcp_server.utils.local_file_access import looks_like_local_path
+from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
+    looks_like_local_path,
+    looks_like_relative_file_path,
+)
 from awslabs.aws_healthomics_mcp_server.utils.path_utils import (
     validate_local_path,
     validate_s3_uri_format,
@@ -55,6 +58,7 @@ def _stays_inline(content: str) -> bool:
         not content.startswith('s3://')
         and not os.path.exists(content)
         and not looks_like_local_path(content)
+        and not looks_like_relative_file_path(content)
     )
 
 

@@ -312,8 +312,14 @@ async def test_one_line_inline_content_stays_inline(default_folder, value):
 
 @pytest.mark.asyncio
 async def test_traversal_values_that_look_like_paths_are_refused(default_folder):
-    """A ".." value that looks like a workflow path is an error, not inline text."""
-    for value in (f'{default_folder}/../../x/main.wdl', '../x/main.wdl'):
+    """A ".." value that looks like a file path is an error, not inline text."""
+    for value in (
+        f'{default_folder}/../../x/main.wdl',
+        '../x/main.wdl',
+        '../x/helper.py',
+        'sub/../x.py',
+        '../x',
+    ):
         assert detect_content_input_type(value) == ContentInputType.LOCAL_FILE
         result = await _package(main_file_content=value)
         assert _error_text(result) == (
@@ -321,6 +327,33 @@ async def test_traversal_values_that_look_like_paths_are_refused(default_folder)
         )
     with pytest.raises(ValueError, match='Path contains traversal sequences'):
         await validate_readme_input(AsyncMock(), '../x/README.md')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('value', ['../x/helper.py', 'sub/../x.py', '../x'])
+async def test_traversal_values_are_refused_with_listed_folders(dirs, value):
+    """The ".." rule is the same with HEALTHOMICS_ALLOWED_LOCAL_DIRS set."""
+    result = await _package(additional_files={'f.txt': value})
+    assert 'Path contains traversal sequences' in _error_text(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('value', ['scripts/helper.py', 'bin/run', 'a.b'])
+async def test_missing_file_looking_value_is_not_found_with_listed_folders(dirs, value):
+    """With listed folders, a missing file-looking value is "File not found".
+
+    With only the default folder the same values are refused, so both modes use one rule.
+    """
+    assert detect_content_input_type(value) == ContentInputType.LOCAL_FILE
+    result = await _package(additional_files={'f.txt': value})
+    assert 'File not found' in _error_text(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('value', STAYS_INLINE)
+async def test_one_line_inline_content_stays_inline_with_listed_folders(dirs, value):
+    """Inline content stays inline with HEALTHOMICS_ALLOWED_LOCAL_DIRS set too."""
+    assert detect_content_input_type(value) == ContentInputType.INLINE_CONTENT
 
 
 @pytest.mark.asyncio

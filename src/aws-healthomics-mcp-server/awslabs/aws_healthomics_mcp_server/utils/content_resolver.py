@@ -105,6 +105,18 @@ def _is_strict_base64(value: str) -> bool:
     return True
 
 
+def _looks_like_a_path(value: str) -> bool:
+    """Return whether a value that is not a usable path should be reported as one.
+
+    True for an absolute path, a value with a workflow file suffix, or a
+    single-line relative value with ``/`` or a file name ending (for example
+    ``scripts/helper.py``); never for strict base64 or text with whitespace.
+    """
+    if _is_strict_base64(value):
+        return False
+    return looks_like_local_path(value) or looks_like_relative_file_path(value)
+
+
 def detect_content_input_type(value: str) -> ContentInputType:
     """Detect the type of content input.
 
@@ -155,14 +167,17 @@ def detect_content_input_type(value: str) -> ContentInputType:
         return ContentInputType.INLINE_CONTENT
     except (ValueError, OSError):
         # A refused path that looks like a file path (for example one with a
-        # ".." segment) is reported by the reader, not packaged as text.
-        if looks_like_local_path(value) and not _is_strict_base64(value):
+        # ".." segment, such as ../x/helper.py) is reported by the reader, not
+        # packaged as text: the same rule as a plain relative value.
+        if _looks_like_a_path(value):
             return ContentInputType.LOCAL_FILE
         logger.debug(f'Not a usable local path, treating as inline content: {value[:100]!r}')
         return ContentInputType.INLINE_CONTENT
     if os.path.isfile(resolved) or os.path.isdir(resolved):
         return ContentInputType.LOCAL_FILE
-    if not is_local_file_access_unrestricted() and looks_like_local_path(value):
+    # A missing file-looking value inside the folders is "File not found", with
+    # or without HEALTHOMICS_ALLOWED_LOCAL_DIRS (one rule for both modes).
+    if not is_local_file_access_unrestricted() and _looks_like_a_path(value):
         return ContentInputType.LOCAL_FILE
 
     # 3. Inline content fallback

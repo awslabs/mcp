@@ -534,11 +534,10 @@ class TestResolveBundleContentTraversal:
     async def test_rejects_traversal_in_local_path(self):
         """Property: resolve_bundle_content rejects local paths with traversal.
 
-        The path traversal is caught by detect_content_input_type which classifies
-        the input as inline content (since it fails path validation). The bundle
-        resolver then rejects inline content strings, effectively blocking the attack.
+        detect_content_input_type reports a path-looking value with ".." as a
+        local path, and the reader then refuses the traversal.
         """
-        with pytest.raises(ValueError, match='Cannot resolve bundle from inline content'):
+        with pytest.raises(ValueError, match='Path contains traversal sequences'):
             await resolve_bundle_content('../../../etc')
 
     @pytest.mark.asyncio
