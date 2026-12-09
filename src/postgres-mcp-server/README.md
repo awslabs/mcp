@@ -24,7 +24,10 @@ An AWS Labs Model Context Protocol (MCP) server for Aurora Postgres
 |:----:|:------:|:-------:|
 | [![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=awslabs.postgres-mcp-server&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22awslabs.postgres-mcp-server%40latest%22%2C%22--connection-string%22%2C%22postgresql%3A//%5Busername%5D%3A%5Bpassword%5D%40%5Bhost%5D%3A%5Bport%5D/%5Bdatabase%5D%22%5D%2C%22env%22%3A%7B%22FASTMCP_LOG_LEVEL%22%3A%22ERROR%22%7D%7D) | [![Install MCP Server](https://cursor.com/deeplink/mcp-install-light.svg)](https://cursor.com/en/install-mcp?name=awslabs.postgres-mcp-server&config=eyJjb21tYW5kIjoidXZ4IGF3c2xhYnMucG9zdGdyZXMtbWNwLXNlcnZlckBsYXRlc3QgLS1jb25uZWN0aW9uLXN0cmluZyBwb3N0Z3Jlc3FsOi8vW3VzZXJuYW1lXTpbcGFzc3dvcmRdQFtob3N0XTpbcG9ydF0vW2RhdGFiYXNlXSIsImVudiI6eyJGQVNUTUNQX0xPR19MRVZFTCI6IkVSUk9SIn0sImRpc2FibGVkIjpmYWxzZSwiYXV0b0FwcHJvdmUiOltdLCJ0cmFuc3BvcnRUeXBlIjoic3RkaW8iLCJhdXRvU3RhcnQiOnRydWV9) | [![Install on VS Code](https://img.shields.io/badge/Install_on-VS_Code-FF9900?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=PostgreSQL%20MCP%20Server&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22awslabs.postgres-mcp-server%40latest%22%2C%22--connection-string%22%2C%22postgresql%3A%2F%2F%5Busername%5D%3A%5Bpassword%5D%40%5Bhost%5D%3A%5Bport%5D%2F%5Bdatabase%5D%22%5D%2C%22env%22%3A%7B%22FASTMCP_LOG_LEVEL%22%3A%22ERROR%22%7D%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%2C%22transportType%22%3A%22stdio%22%2C%22autoStart%22%3Atrue%7D) |
 
-Configure the MCP server in your MCP client configuration (e.g., for Kiro, edit `~/.kiro/settings/mcp.json`):
+Configure the MCP server in your MCP client configuration (e.g., for Kiro, edit `~/.kiro/settings/mcp.json`).
+Each `--secret_arn` pins the database user the server logs in as for one cluster or
+instance; the server connects only to targets you pin (see
+[Choosing the database user](#choosing-the-database-user---secret_arn)):
 
 ```json
 {
@@ -33,6 +36,7 @@ Configure the MCP server in your MCP client configuration (e.g., for Kiro, edit 
       "command": "uvx",
       "args": [
         "awslabs.postgres-mcp-server@latest",
+        "--secret_arn", "my-cluster=arn:aws:secretsmanager:<region>:<account-id>:secret:<secret-name>",
         "--allow_write_query"
       ],
       "env": {
@@ -64,7 +68,8 @@ For Windows users, the MCP server configuration format is slightly different:
         "run",
         "--from",
         "awslabs.postgres-mcp-server@latest",
-        "awslabs.postgres-mcp-server.exe"
+        "awslabs.postgres-mcp-server.exe",
+        "--secret_arn", "my-cluster=arn:aws:secretsmanager:<region>:<account-id>:secret:<secret-name>"
       ],
       "env": {
         "FASTMCP_LOG_LEVEL": "ERROR",
@@ -99,6 +104,7 @@ For Windows users, the MCP server configuration format is slightly different:
         "-e", "AWS_SECRET_ACCESS_KEY=[your data]",
         "-e", "AWS_REGION=[your data]",
         "awslabs/postgres-mcp-server:latest",
+        "--secret_arn", "my-cluster=arn:aws:secretsmanager:<region>:<account-id>:secret:<secret-name>",
         "--allow_write_query"
       ]
     }
@@ -114,6 +120,68 @@ You can use the following LLM prompt to create a new Aurora PostgreSQL cluster:
 
 > Create an Aurora PostgreSQL cluster named 'mycluster' in us-west-2 region
 
+`create_cluster` creates the cluster, but the server can only query it through a
+secret you pin to it, so what happens next depends on the kind of cluster.
+
+**Serverless cluster (the default).** Creation runs as a background job; poll it
+with `get_job_status`. When the job succeeds, its result gives the writer endpoint
+and the ARN of the cluster's master secret (`master_secret_arn`), and **no
+connection is saved**. To let the server query the cluster:
+
+1. Log in as the master user (for example with `psql` and the master secret, or the
+   RDS query editor) and create a least-privilege role for the server, such as the
+   [read-only role](#best-practice-run-the-mcp-server-as-a-minimal-privilege-postgres-role)
+   below.
+2. Store that role's credentials in a Secrets Manager secret
+   (`{"username": "...", "password": "..."}`).
+3. Add `--secret_arn <cluster identifier>=<secret ARN>` to the server's arguments in
+   your MCP configuration.
+4. Restart the server (pins are read at startup only).
+5. Ask the AI to connect to the cluster.
+
+You can also pin `master_secret_arn` itself. That logs in as the master user, a
+member of `rds_superuser`, which `--privilege_check enforce` refuses; it is not
+recommended.
+
+**Express cluster** (`with_express_configuration`). Creation is synchronous.
+Express clusters accept only IAM logins and start with only the master user, so
+the server checks the master's IAM connection with the
+[privilege guardrail](#least-privilege-guardrail---privilege_check) and saves it
+only if the check allows it:
+
+- `warn` (default) or `off`: the connection is saved and usable right away. The
+  result includes a warning that it logs in as the master user (superuser
+  privileges).
+- `enforce`: the cluster is created but no connection is saved.
+
+To use a non-master role on an express cluster, create it as the master with
+`CREATE ROLE <name> LOGIN; GRANT rds_iam TO <name>;`, store a secret holding
+`{"username": "<name>", "password": "<any value>"}`, pin it with `--secret_arn`, and
+restart the server. Without a pin, an express cluster is the one target the server
+will still connect to (over `pgwire_iam`, as the master user, subject to
+`--privilege_check`).
+
+If a step fails after the cluster exists (for example missing IAM permissions),
+the result says the cluster was created and is still running, so you can finish
+the setup or delete it.
+
+`create_cluster` also grants your AWS identity IAM database access to the new
+cluster as the master user: it creates or updates the managed policy
+`AuroraIAMAuth-<master user>` (an `rds-db:connect` statement per cluster) and
+attaches it to your IAM user, or to the base role when you run as an assumed role.
+Everyone who can assume that role gets the same access. Each call adds a policy
+version and, at IAM's limit of five, deletes the oldest non-default one.
+
+IAM permissions `create_cluster` needs, in addition to those under
+[AWS Authentication](#aws-authentication):
+
+- `rds:CreateDBCluster`, `rds:CreateDBInstance`, `rds:AddTagsToResource`
+- `sts:GetCallerIdentity`
+- `iam:GetPolicy`, `iam:GetPolicyVersion`, `iam:CreatePolicy`,
+  `iam:CreatePolicyVersion`, `iam:ListPolicyVersions`, `iam:DeletePolicyVersion`
+  on `arn:aws:iam::<account-id>:policy/AuroraIAMAuth-*`
+- `iam:ListAttachedRolePolicies` and `iam:AttachRolePolicy` on your role (or
+  `iam:ListAttachedUserPolicies` and `iam:AttachUserPolicy` on your IAM user)
 ---
 
 ## Connection Methods
@@ -129,11 +197,14 @@ The MCP server supports connecting to multiple database endpoints using differen
 **Connect using RDS Data API:**
 > Connect to database named postgres in Aurora PostgreSQL cluster 'my-cluster' with database_type as APG, using rdsapi as connection method in us-west-2 region
 
-**Connect using pgwire (Aurora PostgreSQL):**
-> Connect to database named postgres with database endpoint as my-apg17-instance-1.ctgfg6yyo9df.us-west-2.rds.amazonaws.com with database_type as APG, using pgwire as connection method in us-west-2 region
+**Connect using pgwire (Aurora PostgreSQL), to a specific instance of the cluster:**
+> Connect to database named postgres in Aurora PostgreSQL cluster 'my-cluster' with database endpoint my-cluster-instance-1.abcdefghijkl.us-west-2.rds.amazonaws.com, database_type APG, using pgwire as connection method in us-west-2 region
 
-**Connect using pgwire (RDS PostgreSQL):**
-> Connect to database named postgres with database endpoint as test-apg17-instance-1.ctgfg6yyo9df.us-west-2.rds.amazonaws.com with database_type as RPG, using pgwire as connection method in us-west-2 region
+**Connect using pgwire (standalone RDS PostgreSQL instance):**
+> Connect to database named postgres with database endpoint my-instance.abcdefghijkl.us-west-2.rds.amazonaws.com, no cluster identifier, database_type RPG, using pgwire as connection method in us-west-2 region
+
+Each target must be pinned with `--secret_arn`; see
+[Choosing the database user](#choosing-the-database-user---secret_arn).
 
 ---
 
@@ -142,8 +213,30 @@ The MCP server supports connecting to multiple database endpoints using differen
 | Method | Description | Supported Database Types |
 |--------|-------------|--------------------------|
 | `pgwire` | Connect to PostgreSQL instance directly using the PostgreSQL wire protocol. Requires proper VPC security group configuration for direct database connectivity. | APG, RPG |
-| `pgwire_iam` | Same as `pgwire`, but uses IAM authentication. Requires IAM authentication to be enabled on the Aurora PostgreSQL cluster. | APG only |
+| `pgwire_iam` | Same as `pgwire`, but uses IAM authentication. Requires IAM authentication to be enabled on the cluster or instance. | APG, RPG |
 | `rdsapi` | Connect to Aurora PostgreSQL using the RDS Data API. Requires the RDS Data API to be enabled on the cluster. | APG only |
+
+### Connection parameters
+
+`connect_to_database` takes different parameters per connection method, and refuses
+a parameter the method does not use rather than ignoring it:
+
+| Parameter | `rdsapi` | `pgwire` / `pgwire_iam` |
+|---|---|---|
+| `cluster_identifier` | Required (an Aurora PostgreSQL cluster) | Required for an Aurora or RDS Multi-AZ DB cluster; empty for a standalone RDS instance |
+| `db_endpoint` | Leave empty: the Data API always runs on the cluster's writer | Cluster: optional, empty means the writer endpoint; any writer, reader, custom or member endpoint of the cluster is accepted. Standalone instance: required |
+| `port` | Omit | Optional; when given it must match the port AWS reports for the endpoint |
+| `rds_proxy` | Omit | Optional; see [RDS Proxy auto-detection](#rds-proxy-auto-detection-opt-in) |
+
+An instance that belongs to a cluster cannot be addressed as a standalone instance:
+pass the cluster's identifier, and the instance endpoint as `db_endpoint` to target
+that instance. Identifiers and endpoints are case-insensitive.
+
+`run_query` and `get_table_schema` find the saved connection by the same
+`connection_method`, `cluster_identifier` and `database`, plus the `db_endpoint`
+that `connect_to_database` returned (empty for `rdsapi`). When no saved connection
+matches, the error lists the saved endpoints for that cluster or says to call
+`connect_to_database` first.
 
 ### Prerequisites by Connection Method
 
@@ -152,8 +245,9 @@ The MCP server supports connecting to multiple database endpoints using differen
 - For `pgwire_iam`: IAM authentication must be enabled on the Aurora PostgreSQL cluster
 
 #### rdsapi
-- RDS Data API must be enabled on the Aurora PostgreSQL cluster
+- RDS Data API must be enabled on the Aurora PostgreSQL cluster; otherwise the connection is refused
 - Appropriate IAM permissions for Data API access
+- Only Aurora PostgreSQL: standalone RDS instances and RDS Multi-AZ DB clusters do not support the Data API
 
 #### RDS Proxy auto-detection (opt-in)
 
@@ -195,7 +289,7 @@ IAM permissions required for `--rds_proxy auto`:
 Routing is transparent: **keep using the instance endpoint**. Detecting a proxy
 changes where the server opens its socket, not how you address the target. The
 instance endpoint remains the target's identity everywhere it matters — it keys
-the per-target `--secret_arn` override map, it keys the internal connection
+the instance's `--secret_arn` pin, it keys the internal connection
 cache, and it is what `connect_to_database` echoes back as `db_endpoint`. So
 subsequent `run_query` calls pass the same endpoint they always did.
 
@@ -233,7 +327,14 @@ its own hostname, which the bundled CA set verifies under the default
 
 ### AWS Authentication
 
-The MCP server needs AWS credential to read database cluster or instance data, and to to create clusters or instances. These are control plane operations that are separate from Postgres operations (i.e. SELECT, CREATE etc). If you choose to use rdsapi connection method, the AWS credential must have the rds-data:ExecuteStatement permission on the Aurora cluster (see https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrdsdataapi.html). The MCP uses the AWS profile specified in the `AWS_PROFILE` environment variable. If not provided, it defaults to the "default" profile in your AWS configuration file.
+The MCP server needs AWS credentials to read database cluster or instance data, and to create clusters. These are control plane operations that are separate from Postgres operations (i.e. SELECT, CREATE etc). To connect, the credentials need:
+
+- `rds:DescribeDBClusters` and `rds:DescribeDBInstances`, to find the target and check the endpoint
+- `secretsmanager:GetSecretValue` on every pinned secret (and `kms:Decrypt` when the secret uses a customer-managed key)
+- for `rdsapi`: `rds-data:ExecuteStatement`, `rds-data:BeginTransaction`, `rds-data:CommitTransaction` and `rds-data:RollbackTransaction` on the cluster (see https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrdsdataapi.html)
+- for `pgwire_iam`: `rds-db:connect` for the pinned database user
+
+`create_cluster` needs more; see [Support for Database Cluster Creation](#support-for-database-cluster-creation). The MCP uses the AWS profile specified in the `AWS_PROFILE` environment variable. If not provided, it defaults to the "default" profile in your AWS configuration file.
 
 ```json
 "env": {
@@ -245,9 +346,58 @@ Make sure the AWS profile has permissions to access the [RDS data API](https://d
 
 ### Postgres Authentication
 
-The MCP server supports IAM and username/password methods for Postgres authentication. You must use AWS secret manager to store the credential and to specify the --secretManagerARN in MCP configuration file.
+The MCP server supports IAM and username/password methods for Postgres
+authentication. Credentials always come from an AWS Secrets Manager secret that you
+pin to the target with `--secret_arn`.
 
+### Choosing the database user (`--secret_arn`)
 
+The server never picks a database user on its own. You pin a Secrets Manager secret
+to each target in the MCP configuration, and the server logs in as that secret's
+user. The AI only chooses which target to connect to; no tool accepts a secret, a
+user name or a password.
+
+Pass `--secret_arn <target>=<secret ARN>`, once per target:
+
+| Target | Key |
+|---|---|
+| Aurora PostgreSQL cluster or RDS Multi-AZ DB cluster | The cluster identifier. Every endpoint of the cluster (writer, reader, custom, member instance) uses this pin, since a cluster's database users are shared by all its instances. |
+| Standalone RDS PostgreSQL instance | The instance endpoint address, host only, without the port. A read replica has its own endpoint and needs its own pin. |
+
+```json
+"args": [
+  "awslabs.postgres-mcp-server@latest",
+  "--privilege_check", "enforce",
+  "--secret_arn", "orders-cluster=arn:aws:secretsmanager:<region>:<account-id>:secret:mcp-orders-ro",
+  "--secret_arn", "reports.abcdefghijkl.us-west-2.rds.amazonaws.com=arn:aws:secretsmanager:<region>:<account-id>:secret:mcp-reports-ro"
+]
+```
+
+Rules:
+
+- **No pin, no connection.** A target without a pin is refused for every
+  connection method. The server never falls back to a default secret or to the
+  target's own master secret. The error names the `--secret_arn` to add.
+- **The one exception is an Aurora express cluster** over `pgwire_iam`: without a
+  pin it connects as the cluster's master user, because express clusters accept
+  only IAM logins and start with only that user. The privilege guardrail still
+  applies, so `--privilege_check enforce` refuses it.
+- **Pins are read at startup only.** To add or change a pin, edit the MCP
+  configuration and restart the server. Many MCP clients restart a server when its
+  configuration changes; otherwise restart it from the client.
+- Targets are case-insensitive. A value without a target (a bare ARN), an empty
+  target or ARN, or the same target given twice stops the server at startup.
+- The server checks at startup that every pinned secret can be read.
+- **Secret format:** JSON with `username` and `password`, the format RDS-managed
+  secrets use. For `pgwire_iam` the server uses only `username` (the password is a
+  generated IAM token), but the secret must still contain a `password` field with
+  any value. The user needs `GRANT rds_iam`, and the server's AWS identity needs
+  `rds-db:connect` for that user.
+
+**Upgrading from an earlier version:** a bare `--secret_arn <arn>` used as a default,
+and connecting without any `--secret_arn` (which used the target's master secret),
+no longer work. Pin each target explicitly, preferably to a least-privilege role's
+secret; pinning the master secret still works under `--privilege_check warn`.
 ### Security Consideration
 
 #### `--allow_write_query` read-only enforcement is best effort
@@ -430,8 +580,9 @@ ALTER ROLE postgres_mcp_server_readonly SET default_transaction_read_only = on;
 #### Least-privilege guardrail (`--privilege_check`)
 
 To make the guidance above hard to get wrong, the server validates the
-connected role when a connection is established (at startup and via the
-`connect_to_database` tool) and can refuse to operate as an over-privileged
+connected role when a connection is established (at startup, via the
+`connect_to_database` tool, and for the connection express `create_cluster`
+saves), before any query can use it, and can refuse to operate as an over-privileged
 role — a superuser, a member of `rds_superuser`, or a role with the
 `BYPASSRLS` attribute (which defeats row-level security without being a
 superuser). This is a guardrail, not the security boundary itself — the
@@ -447,10 +598,9 @@ The behavior is controlled by the `--privilege_check` argument:
 | `enforce` | Reject the connection if the role is over-privileged (superuser, `rds_superuser` member, or `BYPASSRLS`). If the check cannot be performed, the connection is rejected (fail-closed). |
 | `off` | Skip the privilege check entirely (connectivity is still verified). |
 
-The default is `warn` so that upgrades, and the `create_cluster` bootstrap
-(which necessarily connects as the `rds_superuser` master before any
-least-privilege role exists), do not fail — the over-privileged connection is
-allowed but a warning is logged. **For production, set `--privilege_check
+The default is `warn` so that upgrades, and express `create_cluster` (whose only
+role at first is the `rds_superuser` master), do not fail — the over-privileged
+connection is allowed but a warning is logged. **For production, set `--privilege_check
 enforce`** and connect with a dedicated least-privilege role such as the
 read-only role above. Under `enforce`, a violation aborts the server at
 startup and returns a connection failure through `connect_to_database`.

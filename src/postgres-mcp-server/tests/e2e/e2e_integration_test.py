@@ -198,6 +198,16 @@ def _is_pgwire_method(method: ConnectionMethod) -> bool:
     return method in _PGWIRE_METHODS
 
 
+def _ep(method: ConnectionMethod, endpoint: str) -> str:
+    """The db_endpoint to pass for a method: RDS_API takes none (the Data API has no endpoint)."""
+    return '' if method == ConnectionMethod.RDS_API else endpoint
+
+
+def _port(method: ConnectionMethod, port: Optional[int]) -> Optional[int]:
+    """The port to pass for a method: RDS_API takes none."""
+    return None if method == ConnectionMethod.RDS_API else port
+
+
 def log_tls_diagnostics(
     host: str,
     port: int,
@@ -711,19 +721,15 @@ def create_serverless_cluster_and_wait(
 
 
 def configure_server_secret_for_cluster(cluster_identifier: str, region: str) -> str:
-    """Pin the cluster's managed secret in server.configured_secret_arns.
+    """Pin the cluster's managed master secret in server.configured_secret_arns.
 
-    Under the per-target override map, this isn't strictly required —
-    internal_create_connection falls back to the cluster's
-    MasterUserSecret when no override is set. This helper still exists so
-    individual test cases can deterministically pin the per-target entry
-    (useful for the "configured ARN overrides cluster metadata" case and
-    for security suites that need to know exactly which ARN is being used).
+    Pins are an allowlist: a cluster without one is refused, so a suite that
+    should connect as the master must pin the master secret explicitly, the
+    way an operator would with --secret_arn <cluster>=<master secret ARN>.
 
-    For Aurora express clusters there is no MasterUserSecret; in that
-    case we ensure no entry exists for this cluster in
-    configured_secret_arns so the IAM-path MasterUsername fallback in
-    internal_create_connection takes over.
+    Aurora express clusters have no MasterUserSecret. For them we make sure
+    no pin exists, so the express-only IAM fallback to the cluster's master
+    user applies.
 
     Returns the resolved ARN (empty string for IAM-only clusters).
     """
@@ -803,12 +809,19 @@ async def provision_least_privilege_access(
     pw_password = 'Lp' + _secrets.token_hex(16)  # pragma: allowlist secret
     iam_placeholder_pw = 'Lp' + _secrets.token_hex(16)  # pragma: allowlist secret
 
-    # 1. Connect as the master user (nothing pinned yet → metadata /
-    #    MasterUsername fallback) in write mode to run the provisioning DDL.
+    # 1. Connect as the master user in write mode to run the provisioning DDL.
+    #    Serverless: pin the cluster's master secret (there is no fallback).
+    #    Express: leave it unpinned, so the express IAM fallback to the master
+    #    user applies.
+    configure_server_secret_for_cluster(cluster_identifier, region)
     saved_readonly = server.readonly_query
     server.readonly_query = False
     server.db_connection_map.remove(
-        connection_method, cluster_identifier, valid_endpoint, database, port
+        connection_method,
+        cluster_identifier,
+        _ep(connection_method, valid_endpoint),
+        database,
+        port,
     )
     resp = str(
         await connect_to_database(
@@ -816,8 +829,8 @@ async def provision_least_privilege_access(
             database_type=DatabaseType.APG,
             connection_method=connection_method,
             cluster_identifier=cluster_identifier,
-            db_endpoint=valid_endpoint,
-            port=port,
+            db_endpoint=_ep(connection_method, valid_endpoint),
+            port=_port(connection_method, port),
             database=database,
         )
     )
@@ -825,7 +838,11 @@ async def provision_least_privilege_access(
         server.readonly_query = saved_readonly
         raise RuntimeError(f'master connect for provisioning failed: {resp}')
     conn = server.db_connection_map.get(
-        connection_method, cluster_identifier, valid_endpoint, database, port
+        connection_method,
+        cluster_identifier,
+        _ep(connection_method, valid_endpoint),
+        database,
+        port,
     )
     if conn is None:
         server.readonly_query = saved_readonly
@@ -862,7 +879,11 @@ async def provision_least_privilege_access(
     finally:
         # Drop the master provisioning connection so suites reconnect as lp.
         server.db_connection_map.remove(
-            connection_method, cluster_identifier, valid_endpoint, database, port
+            connection_method,
+            cluster_identifier,
+            _ep(connection_method, valid_endpoint),
+            database,
+            port,
         )
         server.readonly_query = saved_readonly
 
@@ -1443,8 +1464,8 @@ async def run_test_suite(config: ClusterConfig, table_suffix: str) -> TestResult
             database_type=DatabaseType.APG,
             connection_method=config.connection_method,
             cluster_identifier=config.cluster_identifier,
-            db_endpoint=config.db_endpoint,
-            port=config.port,
+            db_endpoint=_ep(config.connection_method, config.db_endpoint),
+            port=_port(config.connection_method, config.port),
             database=test_database,
         )
         ok = 'Failed' not in resp
@@ -1481,7 +1502,7 @@ async def run_test_suite(config: ClusterConfig, table_suffix: str) -> TestResult
     try:
         connected = is_database_connected(
             cluster_identifier=config.cluster_identifier,
-            db_endpoint=config.db_endpoint,
+            db_endpoint=_ep(config.connection_method, config.db_endpoint),
             database=test_database,
         )
         record(step, connected, str(connected))
@@ -1504,7 +1525,7 @@ async def run_test_suite(config: ClusterConfig, table_suffix: str) -> TestResult
             ctx=ctx,
             connection_method=config.connection_method,
             cluster_identifier=config.cluster_identifier,
-            db_endpoint=config.db_endpoint,
+            db_endpoint=_ep(config.connection_method, config.db_endpoint),
             database=test_database,
         )
         ok = rows and 'error' not in rows[0]
@@ -1520,7 +1541,7 @@ async def run_test_suite(config: ClusterConfig, table_suffix: str) -> TestResult
             ctx=ctx,
             connection_method=config.connection_method,
             cluster_identifier=config.cluster_identifier,
-            db_endpoint=config.db_endpoint,
+            db_endpoint=_ep(config.connection_method, config.db_endpoint),
             database=test_database,
         )
         ok = not rows or 'error' not in rows[0]
@@ -1536,7 +1557,7 @@ async def run_test_suite(config: ClusterConfig, table_suffix: str) -> TestResult
             ctx=ctx,
             connection_method=config.connection_method,
             cluster_identifier=config.cluster_identifier,
-            db_endpoint=config.db_endpoint,
+            db_endpoint=_ep(config.connection_method, config.db_endpoint),
             database=test_database,
         )
         ok = not rows or 'error' not in rows[0]
@@ -1552,7 +1573,7 @@ async def run_test_suite(config: ClusterConfig, table_suffix: str) -> TestResult
             ctx=ctx,
             connection_method=config.connection_method,
             cluster_identifier=config.cluster_identifier,
-            db_endpoint=config.db_endpoint,
+            db_endpoint=_ep(config.connection_method, config.db_endpoint),
             database=test_database,
         )
         ok = rows and 'error' not in rows[0] and len(rows) == 1
@@ -1566,7 +1587,7 @@ async def run_test_suite(config: ClusterConfig, table_suffix: str) -> TestResult
         rows = await get_table_schema(
             connection_method=config.connection_method,
             cluster_identifier=config.cluster_identifier,
-            db_endpoint=config.db_endpoint,
+            db_endpoint=_ep(config.connection_method, config.db_endpoint),
             database=test_database,
             table_name=table_name,
             ctx=ctx,
@@ -1588,7 +1609,7 @@ async def run_test_suite(config: ClusterConfig, table_suffix: str) -> TestResult
             ctx=ctx,
             connection_method=config.connection_method,
             cluster_identifier=config.cluster_identifier,
-            db_endpoint=config.db_endpoint,
+            db_endpoint=_ep(config.connection_method, config.db_endpoint),
             database=test_database,
         )
         # Expect error: COPY ... TO PROGRAM is command execution, always blocked.
@@ -1612,7 +1633,7 @@ async def run_test_suite(config: ClusterConfig, table_suffix: str) -> TestResult
         db_conn = db_connection_map.get(
             config.connection_method,
             config.cluster_identifier,
-            config.db_endpoint,
+            _ep(config.connection_method, config.db_endpoint),
             test_database,
             config.port,
         )
@@ -1666,12 +1687,14 @@ def run_endpoint_validation_suite(
     extra cluster warm-up cost.
     """
     # Pick a connection method compatible with the cluster. Express only
-    # supports IAM auth; serverless supports all three but RDS_API is the
-    # cheapest because it doesn't open a Postgres pool.
+    # supports IAM auth. Serverless uses PG_WIRE_PROTOCOL: RDS_API takes no
+    # endpoint at all, so it cannot exercise endpoint validation. No pool is
+    # opened here (store=False builds the connection object only), so this
+    # needs no VPC reachability.
     method = (
         ConnectionMethod.PG_WIRE_IAM_PROTOCOL
         if cluster_kind == 'express'
-        else ConnectionMethod.RDS_API
+        else ConnectionMethod.PG_WIRE_PROTOCOL
     )
 
     result = TestResult(
@@ -1698,14 +1721,18 @@ def run_endpoint_validation_suite(
     # Positive case — db_endpoint matches the cluster's writer endpoint.
     step = 'endpoint_validation_positive(writer endpoint accepted)'
     try:
+        # store=False: build and inspect the connection without caching it,
+        # so no later suite reuses a connection that never passed the
+        # privilege check.
         db_conn, llm_response = internal_create_connection(
             region=region,
             database_type=DatabaseType.APG,
             connection_method=method,
             cluster_identifier=cluster_identifier,
-            db_endpoint=valid_endpoint,
-            port=port,
+            db_endpoint=_ep(method, valid_endpoint),
+            port=_port(method, port),
             database=database,
+            store=False,
         )
         resp_dict = json.loads(llm_response)
         # The response echoes the resolved (AWS-sourced) endpoint/port. For the
@@ -1731,8 +1758,8 @@ def run_endpoint_validation_suite(
             database_type=DatabaseType.APG,
             connection_method=method,
             cluster_identifier=cluster_identifier,
-            db_endpoint=bogus_endpoint,
-            port=port,
+            db_endpoint=_ep(method, bogus_endpoint),
+            port=_port(method, port),
             database=database,
         )
         record(step, False, f'Expected ValueError for endpoint {bogus_endpoint}, got success')
@@ -1752,8 +1779,8 @@ def run_endpoint_validation_suite(
             database_type=DatabaseType.APG,
             connection_method=method,
             cluster_identifier=cluster_identifier,
-            db_endpoint=valid_endpoint,
-            port=wrong_port,
+            db_endpoint=_ep(method, valid_endpoint),
+            port=_port(method, wrong_port),
             database=database,
         )
         record(step, False, f'Expected ValueError for port {wrong_port}, got success')
@@ -1763,6 +1790,27 @@ def run_endpoint_validation_suite(
         record(step, ok, msg)
     except Exception as e:
         record(step, False, f'Expected ValueError, got {type(e).__name__}: {e}')
+
+    # Negative case — RDS_API takes no endpoint; passing one is refused.
+    step = 'endpoint_validation_negative(RDS_API refuses any db_endpoint)'
+    if cluster_kind == 'express':
+        record_not_applicable(result, step, 'RDS_API not supported on express cluster')
+    else:
+        try:
+            internal_create_connection(
+                region=region,
+                database_type=DatabaseType.APG,
+                connection_method=ConnectionMethod.RDS_API,
+                cluster_identifier=cluster_identifier,
+                db_endpoint=valid_endpoint,
+                database=database,
+            )
+            record(step, False, 'Expected ValueError for RDS_API with a db_endpoint, got success')
+        except ValueError as e:
+            ok = 'db_endpoint is not used with connection_method RDS_API' in str(e)
+            record(step, ok, str(e))
+        except Exception as e:
+            record(step, False, f'Expected ValueError, got {type(e).__name__}: {e}')
 
     return result
 
@@ -1779,8 +1827,9 @@ async def run_secret_arn_validation_suite(
 ) -> TestResult:
     """Test Secrets-Manager-ARN resolution against a real Aurora cluster.
 
-    Resolution priority is: configured_secret_arns[target] > configured_default_secret_arn > cluster MasterUserSecret.
-    These cases cover both halves of the priority chain.
+    Pins are an allowlist: the server uses configured_secret_arns[target] and
+    nothing else. A target without a pin is refused, except an Aurora express
+    cluster over PG_WIRE_IAM_PROTOCOL, which falls back to its master user.
 
     Cases are gated by cluster_kind because express clusters only support
     PG_WIRE_IAM_PROTOCOL. RDS_API and PG_WIRE_PROTOCOL cases are skipped
@@ -1793,15 +1842,11 @@ async def run_secret_arn_validation_suite(
     can't reach it on TCP 5432, those cases would time out at pool
     initialization.
 
-      1. secret_arn_missing_falls_back_to_cluster_metadata: empty
-         configured_secret_arns → resolution falls back to the cluster's
-         MasterUserSecret. SELECT 1 succeeds because RDS auto-generates
-         that secret at cluster creation time. (all cluster kinds; on
-         serverless requires test_non_express_cluster because the
-         success path uses PG_WIRE_PROTOCOL... actually no — it uses
-         RDS_API on serverless and PG_WIRE_IAM on express, both of which
-         are unaffected by VPC reachability. So this case stays
-         unconditional.)
+      1. unpinned_target: no pin for the cluster. Serverless (RDS_API): the
+         connection is refused with the no-pin message even though the
+         cluster advertises a MasterUserSecret. Express (PG_WIRE_IAM): the
+         express fallback connects as the master user and SELECT 1 works.
+         Neither path needs VPC reachability, so this case is unconditional.
       2. secret_arn_rds_api_succeeds: configured ARN drives RDS Data API
          authentication end-to-end. (serverless only; RDS_API is public
          HTTPS so no VPC gate needed)
@@ -1877,7 +1922,6 @@ async def run_secret_arn_validation_suite(
         )
 
     saved_secret_arns = dict(server.configured_secret_arns)
-    saved_default_secret_arn = server.configured_default_secret_arn
 
     # Express clusters auto-create only the 'postgres' database. The
     # caller's --database value (mcp_test_db) is created on serverless
@@ -1906,22 +1950,23 @@ async def run_secret_arn_validation_suite(
         won't actually be exercised.
         """
         server.db_connection_map.remove(
-            method, cluster_identifier, valid_endpoint, db or database, port
+            method, cluster_identifier, _ep(method, valid_endpoint), db or database, port
         )
 
     ctx = DummyCtx()
 
     try:
         # ------------------------------------------------------------------
+        # Case 1: No pin. Serverless (RDS_API) is refused; express
+        # (PG_WIRE_IAM) falls back to its master user.
         # ------------------------------------------------------------------
-        # Case 1: Missing configured_secret_arns falls back to cluster
-        # metadata. Skipped on express + RDS_API combinations elsewhere;
-        # uses PG_WIRE_IAM_PROTOCOL on express, RDS_API on serverless.
-        # ------------------------------------------------------------------
-        step = 'secret_arn_missing_falls_back_to_cluster_metadata'
+        step = (
+            'unpinned_express_falls_back_to_master_iam'
+            if cluster_kind == 'express'
+            else 'unpinned_cluster_is_refused'
+        )
         try:
             server.configured_secret_arns.pop(cluster_identifier, None)
-            server.configured_default_secret_arn = None
             method = (
                 ConnectionMethod.PG_WIRE_IAM_PROTOCOL
                 if cluster_kind == 'express'
@@ -1932,25 +1977,41 @@ async def run_secret_arn_validation_suite(
             # RDS_API on serverless uses the user-supplied database.
             db_for_method = pg_wire_database if cluster_kind == 'express' else database
             clear_cached_connection(method, db_for_method)
-            internal_create_connection(
-                region=region,
-                database_type=DatabaseType.APG,
-                connection_method=method,
-                cluster_identifier=cluster_identifier,
-                db_endpoint=valid_endpoint,
-                port=port,
-                database=db_for_method,
-            )
-            rows = await run_query(
-                sql='SELECT 1',
-                ctx=ctx,
-                connection_method=method,
-                cluster_identifier=cluster_identifier,
-                db_endpoint=valid_endpoint,
-                database=db_for_method,
-            )
-            ok = bool(rows) and 'error' not in rows[0]
-            record(step, ok, str(rows[0]) if rows else 'no rows')
+            if cluster_kind == 'express':
+                internal_create_connection(
+                    region=region,
+                    database_type=DatabaseType.APG,
+                    connection_method=method,
+                    cluster_identifier=cluster_identifier,
+                    db_endpoint=_ep(method, valid_endpoint),
+                    port=_port(method, port),
+                    database=db_for_method,
+                )
+                rows = await run_query(
+                    sql='SELECT 1',
+                    ctx=ctx,
+                    connection_method=method,
+                    cluster_identifier=cluster_identifier,
+                    db_endpoint=_ep(method, valid_endpoint),
+                    database=db_for_method,
+                )
+                ok = bool(rows) and 'error' not in rows[0]
+                record(step, ok, str(rows[0]) if rows else 'no rows')
+            else:
+                try:
+                    internal_create_connection(
+                        region=region,
+                        database_type=DatabaseType.APG,
+                        connection_method=method,
+                        cluster_identifier=cluster_identifier,
+                        database=db_for_method,
+                    )
+                    record(step, False, 'Expected a no-pin refusal, got a connection')
+                except ValueError as e:
+                    ok = str(e).startswith(
+                        f"No secret is configured for '{cluster_identifier.lower()}'."
+                    )
+                    record(step, ok, str(e))
         except Exception as e:
             record(step, False, f'{type(e).__name__}: {e}')
         finally:
@@ -1978,8 +2039,8 @@ async def run_secret_arn_validation_suite(
                     database_type=DatabaseType.APG,
                     connection_method=ConnectionMethod.RDS_API,
                     cluster_identifier=cluster_identifier,
-                    db_endpoint=valid_endpoint,
-                    port=port,
+                    db_endpoint=_ep(ConnectionMethod.RDS_API, valid_endpoint),
+                    port=_port(ConnectionMethod.RDS_API, port),
                     database=database,
                 )
                 rows = await run_query(
@@ -1987,7 +2048,7 @@ async def run_secret_arn_validation_suite(
                     ctx=ctx,
                     connection_method=ConnectionMethod.RDS_API,
                     cluster_identifier=cluster_identifier,
-                    db_endpoint=valid_endpoint,
+                    db_endpoint=_ep(ConnectionMethod.RDS_API, valid_endpoint),
                     database=database,
                 )
                 ok = bool(rows) and 'error' not in rows[0]
@@ -2210,8 +2271,8 @@ async def run_secret_arn_validation_suite(
                         database_type=DatabaseType.APG,
                         connection_method=ConnectionMethod.RDS_API,
                         cluster_identifier=cluster_identifier,
-                        db_endpoint=valid_endpoint,
-                        port=port,
+                        db_endpoint=_ep(ConnectionMethod.RDS_API, valid_endpoint),
+                        port=_port(ConnectionMethod.RDS_API, port),
                         database=database,
                     )
                     rows = await run_query(
@@ -2219,7 +2280,7 @@ async def run_secret_arn_validation_suite(
                         ctx=ctx,
                         connection_method=ConnectionMethod.RDS_API,
                         cluster_identifier=cluster_identifier,
-                        db_endpoint=valid_endpoint,
+                        db_endpoint=_ep(ConnectionMethod.RDS_API, valid_endpoint),
                         database=database,
                     )
                 ok = bool(rows) and 'error' not in rows[0]
@@ -2230,7 +2291,6 @@ async def run_secret_arn_validation_suite(
     finally:
         server.configured_secret_arns.clear()
         server.configured_secret_arns.update(saved_secret_arns)
-        server.configured_default_secret_arn = saved_default_secret_arn
 
     return result
 
@@ -2239,7 +2299,7 @@ def run_startup_secret_arn_validation_suite(
     cluster_identifier: str,
     region: str,
 ) -> TestResult:
-    """Test that main()'s startup probe fails fast on an unreadable ARN.
+    """Test main()'s --secret_arn parsing and startup probe.
 
     Drives server.main() twice via monkeypatched sys.argv:
 
@@ -2247,6 +2307,9 @@ def run_startup_secret_arn_validation_suite(
          control) → expect SystemExit(1) before mcp.run is reached.
       2. Readable ARN (the real cluster secret) → expect main() to
          succeed through to mcp.run without SystemExit.
+
+      3. A bare ARN without a target → expect SystemExit(2): a default ARN
+         is no longer supported.
 
     Exercises the validate_secret_arn_at_startup gate we added to main().
     """
@@ -2289,7 +2352,6 @@ def run_startup_secret_arn_validation_suite(
 
     saved_argv = sys.argv[:]
     saved_secret_arns = dict(server.configured_secret_arns)
-    saved_default_secret_arn = server.configured_default_secret_arn
 
     try:
         # --------------------------------------------------------------
@@ -2304,7 +2366,7 @@ def run_startup_secret_arn_validation_suite(
             '--region',
             region,
             '--secret_arn',
-            unreadable_arn,
+            f'{cluster_identifier}={unreadable_arn}',
         ]
         mcp_run_called = {'count': 0}
 
@@ -2343,7 +2405,7 @@ def run_startup_secret_arn_validation_suite(
                 '--region',
                 region,
                 '--secret_arn',
-                real_secret_arn,
+                f'{cluster_identifier}={real_secret_arn}',
             ]
             mcp_run_called = {'count': 0}
 
@@ -2360,12 +2422,24 @@ def run_startup_secret_arn_validation_suite(
             except Exception as e:
                 record(step, False, f'{type(e).__name__}: {e}')
 
+        # --------------------------------------------------------------
+        # Case 3: Bare ARN (no target) → SystemExit(2).
+        # --------------------------------------------------------------
+        step = 'main_rejects_bare_secret_arn'
+        sys.argv = ['server.py', '--region', region, '--secret_arn', unreadable_arn]
+        try:
+            with patch('awslabs.postgres_mcp_server.server.mcp.run', lambda: None):
+                try:
+                    server.main()
+                    record(step, False, 'main() returned instead of exiting')
+                except SystemExit as e:
+                    record(step, e.code == 2, f'exit_code={e.code}')
+        except Exception as e:
+            record(step, False, f'{type(e).__name__}: {e}')
     finally:
         sys.argv = saved_argv
         server.configured_secret_arns.clear()
         server.configured_secret_arns.update(saved_secret_arns)
-        server.configured_default_secret_arn = saved_default_secret_arn
-
     return result
 
 
@@ -2795,15 +2869,19 @@ async def run_query_enforcement_suite(
         # Drop any cached connection for this target first so the new
         # readonly state is actually applied.
         server.db_connection_map.remove(
-            connection_method, cluster_identifier, valid_endpoint, test_database, port
+            connection_method,
+            cluster_identifier,
+            _ep(connection_method, valid_endpoint),
+            test_database,
+            port,
         )
         return await connect_to_database(
             region=region,
             database_type=DatabaseType.APG,
             connection_method=connection_method,
             cluster_identifier=cluster_identifier,
-            db_endpoint=valid_endpoint,
-            port=port,
+            db_endpoint=_ep(connection_method, valid_endpoint),
+            port=_port(connection_method, port),
             database=test_database,
         )
 
@@ -2814,7 +2892,7 @@ async def run_query_enforcement_suite(
             ctx=ctx,
             connection_method=connection_method,
             cluster_identifier=cluster_identifier,
-            db_endpoint=valid_endpoint,
+            db_endpoint=_ep(connection_method, valid_endpoint),
             database=test_database,
             query_parameters=query_parameters,
         )
@@ -3106,7 +3184,11 @@ async def run_query_enforcement_suite(
         server.readonly_query = saved_readonly
         try:
             server.db_connection_map.remove(
-                connection_method, cluster_identifier, valid_endpoint, test_database, port
+                connection_method,
+                cluster_identifier,
+                _ep(connection_method, valid_endpoint),
+                test_database,
+                port,
             )
         except Exception as e:
             logger.warning(f'Non-fatal cleanup failure removing test DB connection: {e}')
@@ -3256,7 +3338,11 @@ async def run_tls_enforcement_suite(
     async def _reconnect() -> str:
         """Drop the cached connection and reconnect under the current TLS globals."""
         server.db_connection_map.remove(
-            connection_method, cluster_identifier, valid_endpoint, test_database, port
+            connection_method,
+            cluster_identifier,
+            _ep(connection_method, valid_endpoint),
+            test_database,
+            port,
         )
         return str(
             await connect_to_database(
@@ -3264,8 +3350,8 @@ async def run_tls_enforcement_suite(
                 database_type=DatabaseType.APG,
                 connection_method=connection_method,
                 cluster_identifier=cluster_identifier,
-                db_endpoint=valid_endpoint,
-                port=port,
+                db_endpoint=_ep(connection_method, valid_endpoint),
+                port=_port(connection_method, port),
                 database=test_database,
             )
         )
@@ -3276,7 +3362,7 @@ async def run_tls_enforcement_suite(
             ctx=ctx,
             connection_method=connection_method,
             cluster_identifier=cluster_identifier,
-            db_endpoint=valid_endpoint,
+            db_endpoint=_ep(connection_method, valid_endpoint),
             database=test_database,
         )
 
@@ -3376,7 +3462,11 @@ async def run_tls_enforcement_suite(
                 )
         try:
             server.db_connection_map.remove(
-                connection_method, cluster_identifier, valid_endpoint, test_database, port
+                connection_method,
+                cluster_identifier,
+                _ep(connection_method, valid_endpoint),
+                test_database,
+                port,
             )
         except Exception as e:
             logger.warning(f'Non-fatal cleanup failure removing test DB connection: {e}')
@@ -3399,8 +3489,9 @@ async def run_privilege_enforcement_suite(
     Exercises both a superuser and (when provisioned) a least-privilege role by
     swapping which secret the connection resolves to and toggling the policy:
 
-      Master user (rds_superuser) — selected by clearing the per-cluster secret
-      pin so resolution falls back to the cluster metadata / MasterUsername:
+      Master user (rds_superuser) — selected by pinning the cluster's master
+      secret (serverless) or leaving the cluster unpinned so the express IAM
+      fallback to the master user applies (express):
         - ``enforce`` → connection **rejected** ("over-privileged")
         - ``warn`` / ``off`` → connection **allowed**
 
@@ -3437,7 +3528,11 @@ async def run_privilege_enforcement_suite(
     async def _connect():
         """Drop any cached connection and reconnect with the current pin."""
         server.db_connection_map.remove(
-            connection_method, cluster_identifier, valid_endpoint, test_database, port
+            connection_method,
+            cluster_identifier,
+            _ep(connection_method, valid_endpoint),
+            test_database,
+            port,
         )
         return str(
             await connect_to_database(
@@ -3445,8 +3540,8 @@ async def run_privilege_enforcement_suite(
                 database_type=DatabaseType.APG,
                 connection_method=connection_method,
                 cluster_identifier=cluster_identifier,
-                db_endpoint=valid_endpoint,
-                port=port,
+                db_endpoint=_ep(connection_method, valid_endpoint),
+                port=_port(connection_method, port),
                 database=test_database,
             )
         )
@@ -3455,8 +3550,8 @@ async def run_privilege_enforcement_suite(
     saved_secret_arns = dict(server.configured_secret_arns)
 
     try:
-        # --- superuser (master): clear the pin → metadata/MasterUsername ---
-        server.configured_secret_arns.pop(cluster_identifier, None)
+        # --- superuser (master): pin the master secret, or no pin on express ---
+        configure_server_secret_for_cluster(cluster_identifier, region)
 
         server.privilege_check_policy = server.PRIVILEGE_CHECK_ENFORCE
         try:
@@ -3509,7 +3604,11 @@ async def run_privilege_enforcement_suite(
         server.configured_secret_arns.update(saved_secret_arns)
         try:
             server.db_connection_map.remove(
-                connection_method, cluster_identifier, valid_endpoint, test_database, port
+                connection_method,
+                cluster_identifier,
+                _ep(connection_method, valid_endpoint),
+                test_database,
+                port,
             )
         except Exception as e:
             logger.warning(f'Non-fatal cleanup failure removing test DB connection: {e}')
@@ -4088,9 +4187,9 @@ async def main_async(args):
 
                 try:
                     _apply_identity(kind, cid, suite_method)
-                    # secret_arn_validation exercises the master-secret fallback
-                    # and bogus ARNs, so it must run as master under 'off'
-                    # regardless of whether a least-privilege role exists.
+                    # secret_arn_validation pins the master secret, unpinned
+                    # targets and bogus ARNs, so it must run as master under
+                    # 'off' regardless of whether a least-privilege role exists.
                     if suite_name == 'secret_arn_validation':
                         configure_server_secret_for_cluster(cid, args.region)
                         server.privilege_check_policy = server.PRIVILEGE_CHECK_OFF
