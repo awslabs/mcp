@@ -245,6 +245,7 @@ class TestPackageWorkflowResolution:
             'main_file_name': 'main.wdl',
             'additional_files': None,
             'output_path': 's3://bucket/workflow.zip',
+            'expected_bucket_owner': '__DEFAULT__',
             **overrides,
         }
         with (
