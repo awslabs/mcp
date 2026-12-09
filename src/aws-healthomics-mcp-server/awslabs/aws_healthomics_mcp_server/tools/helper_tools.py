@@ -27,7 +27,6 @@ from awslabs.aws_healthomics_mcp_server.utils.aws_utils import (
 from awslabs.aws_healthomics_mcp_server.utils.content_resolver import resolve_single_content
 from awslabs.aws_healthomics_mcp_server.utils.error_utils import handle_tool_error
 from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
-    LocalFileAccessDisabledError,
     require_local_output_access,
 )
 from awslabs.aws_healthomics_mcp_server.utils.path_utils import write_zip_to_local
@@ -48,7 +47,7 @@ async def package_workflow(
     ctx: Context,
     main_file_content: str = Field(
         ...,
-        description='Content of the main workflow file. Accepts inline content, a local file path, or an S3 URI (s3://bucket/key). Local file paths are supported only when the server runs over stdio.',
+        description='Content of the main workflow file. Accepts inline content, a local file path, or an S3 URI (s3://bucket/key). Local file paths are supported only when the server runs over stdio, inside the allowed folders (HEALTHOMICS_ALLOWED_LOCAL_DIRS).',
     ),
     main_file_name: str = Field(
         'main.wdl',
@@ -56,7 +55,7 @@ async def package_workflow(
     ),
     additional_files: Optional[Dict[str, str]] = Field(
         None,
-        description='Dictionary of additional files (filename: content). Values accept inline content, local file paths, or S3 URIs. Local file paths are supported only when the server runs over stdio.',
+        description='Dictionary of additional files (filename: content). Values accept inline content, local file paths, or S3 URIs. Local file paths are supported only when the server runs over stdio, inside the allowed folders (HEALTHOMICS_ALLOWED_LOCAL_DIRS).',
     ),
     output_path: Optional[str] = Field(
         default=None,
@@ -64,7 +63,7 @@ async def package_workflow(
             'Optional file path or S3 URI (s3://bucket/key) where the ZIP output '
             'will be written. When provided, the response contains only summary '
             'metadata instead of the full base64-encoded ZIP content. Local file paths are '
-            'supported only when the server runs over stdio.'
+            'supported only when the server runs over stdio, inside the allowed folders (HEALTHOMICS_ALLOWED_LOCAL_DIRS).'
         ),
     ),
     expected_bucket_owner: Optional[str] = Field(
@@ -94,8 +93,9 @@ async def package_workflow(
     """
     try:
         try:
-            require_local_output_access(output_path)
-        except LocalFileAccessDisabledError as e:
+            require_local_output_access(output_path, required_suffix='.zip')
+        except ValueError as e:
+            # LocalFileAccessDisabledError, LocalPathNotAllowedError, or a bad path.
             return json.dumps(await handle_tool_error(ctx, e, 'Error writing packaged workflow'))
 
         # Check the ZIP entry names before reading any content or calling S3.

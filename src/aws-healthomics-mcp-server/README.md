@@ -494,6 +494,8 @@ uv run -m awslabs.aws_healthomics_mcp_server.server
 - `AWS_PROFILE` - AWS profile for authentication
 - `FASTMCP_LOG_LEVEL` - Server logging level (default: WARNING)
 - `HEALTHOMICS_DEFAULT_MAX_RESULTS` - Default maximum number of results for paginated API calls (default: 10)
+- `HEALTHOMICS_ALLOWED_LOCAL_DIRS` - Folders (absolute paths separated by `:`, `;` on Windows) that tool arguments may read from or write to over stdio (default: `~/.aws-healthomics-mcp/workdir`). See [Local file paths](#local-file-paths)
+- `HEALTHOMICS_LOCAL_FILE_ACCESS` - `workdir` (default: confine local paths to the allowed folders), `no-access` (refuse local paths), or `unrestricted` (no folder check)
 
 #### Genomics File Search Configuration
 
@@ -691,13 +693,21 @@ MCP_TRANSPORT=sse uv run -m awslabs.aws_healthomics_mcp_server.server
 
 ### Local file paths
 
-Some tool arguments accept a path on the server host: `main_file_content`, `additional_files`, and `output_path` (`PackageAHOWorkflow`), `definition_source` and `readme` (`CreateAHOWorkflow`, `CreateAHOWorkflowVersion`), `output_path` (`GenerateAHORunTimeline`), and the inputs of the lint tools. Local paths are supported only over `stdio`, where the caller is the local user who launched the server; `stdio` behavior is unchanged.
+Some tool arguments accept a path on the server host: `main_file_content`, `additional_files`, and `output_path` (`PackageAHOWorkflow`), `definition_source` and `readme` (`CreateAHOWorkflow`, `CreateAHOWorkflowVersion`), `output_path` (`GenerateAHORunTimeline`), and the inputs of the lint tools. Local paths are supported only over `stdio`, where the caller is the local user who launched the server.
+
+Over `stdio`, local paths must be inside an allowed folder, because the agent that chooses the arguments can be steered by text it reads (prompt injection):
+
+- **Default folder:** `~/.aws-healthomics-mcp/workdir`. It is not the server's working directory, which the MCP client chooses and may be `/` or your home folder. The server does not create the folder at startup; the first local write (for example `output_path='/home/me/.aws-healthomics-mcp/workdir/wf.zip'`) creates it and any missing subfolders, readable only by you (mode `0700`). To read workflow files, put them in this folder or allow another folder. With only the default folder, tool arguments must be absolute paths: a relative path such as `main.wdl` is refused, so it never silently picks up a file another project left in the shared folder. A single-line value with no whitespace that contains `/` or ends in a file name ending of letters (`scripts/helper.py`, `nextflow.config`, `a.b`) counts as a relative path and is refused. Other one-line values (`version 1.0`, one-line JSON or YAML, base64, `1.0`) stay inline content. To send one line of inline text that only looks like a path (`N/A`, `example.com`, `a.b`), end it with a newline; any value with a line break is inline content. An absolute path that is also valid padded base64 (for example `/usr/bin/env`) is kept as inline base64 content, as base64 always has been; nothing is read. A value with a `..` segment that is a path by the same rule (an absolute path, a workflow file suffix, `/`, or a file name ending, for example `../x/helper.py` or `sub/../x.py`) is refused too, in every mode, not used as text.
+- **Allow other folders:** set `HEALTHOMICS_ALLOWED_LOCAL_DIRS` to absolute folder paths separated by `:` (`;` on Windows), for example `HEALTHOMICS_ALLOWED_LOCAL_DIRS=/home/me/workflows:/data/pipelines`. This replaces the default folder, and relative paths in tool arguments then resolve against the first folder listed. A missing value that is a path by the rule above (`scripts/helper.py`, `nextflow.config`) is then `File not found`, not used as text, so both modes treat such values the same way. A file system root (`/`) is ignored with a warning; the home folder (or a folder that contains it) is allowed but logged as a warning, because it holds credentials and shell start-up files, and so is a system folder such as `/proc`, `/sys`, `/dev`, `/etc`, `/boot` or `/run`.
+- **Turn the folder check off:** `HEALTHOMICS_LOCAL_FILE_ACCESS=unrestricted` removes the folder check: tools can read and write any path the user can, and relative paths resolve against the working directory. It does not restore every earlier behavior: outputs must still end in `.zip` or `.svg` and never overwrite a file. `HEALTHOMICS_LOCAL_FILE_ACCESS=no-access` refuses every local path. The default is `workdir`. Any other value (for example `no_access`) refuses every local path with an error that names the bad value.
+- **Checked as written, then on the resolved path:** a value that starts with two slashes or backslashes (a Windows network path such as `\\host\share`) is refused in every mode, before any filesystem call. An absolute path must be inside an allowed folder as written (the folder as configured, or its resolved form, so a symlinked home folder works); a path outside them is refused without being looked up. The path is then resolved, following symlinks, and checked again, so a link inside the folder that points outside is refused, and every file found in a directory is checked. A symlink loop is refused, and so is anything that is not a regular file (a FIFO, socket or device), including inside a folder that is read, so a read can never block on it. `~` is not expanded. A link that leads from outside into an allowed folder is refused, because the path as written is outside. On Windows, a symlink or junction inside an allowed folder that points to a network path is still followed when the path is resolved.
+- **Writes:** `output_path` must end in `.zip` (`PackageAHOWorkflow`) or `.svg` (`GenerateAHORunTimeline`), and an existing file is never overwritten.
 
 Over `streamable-http` and `sse`, single- or multi-tenant, tools never read or write a caller-selected local path:
 
 - **Input:** send inline content (workflow text, base64 ZIP, or markdown) or an S3 URI (`s3://bucket/key`).
 - **Output:** use an S3 `output_path`, or omit `output_path` to receive the result in the response.
-- **Path attempts are rejected, not probed:** a single-line absolute path, or a single-line relative path without whitespace ending in `.md`, `.wdl`, `.nf`, `.cwl`, `.zip`, `.json`, `.yml`, or `.yaml` (for example `main.wdl` or `docs/README.md`), returns an error. The server does not look at its filesystem to decide. Any other string, including multi-line workflow text and base64, is treated as inline content.
+- **Path attempts are rejected, not probed:** a single-line absolute path, or a single-line relative path without whitespace ending in `.md`, `.wdl`, `.nf`, `.cwl`, `.zip`, `.json`, `.yml`, `.yaml`, or `.config` (for example `main.wdl`, `docs/README.md` or `nextflow.config`), returns an error. The server does not look at its filesystem to decide. Any other string, including multi-line workflow text and base64, is treated as inline content.
 - **Linting is unavailable:** `LintAHOWorkflowDefinition` and `LintAHOWorkflowBundle` return an error without linting.
 
 ### ZIP entry names and timeline SVG text
@@ -1026,6 +1036,13 @@ on the network, matching the local single-tenant behavior:
 ```bash
 docker run -e AWS_REGION=us-east-1 aws-healthomics-mcp-server
 ```
+
+The image runs as the `app` user, whose home folder is `/app`, so the default
+allowed folder for local paths is `/app/.aws-healthomics-mcp/workdir`. To let
+the tools read or write files in a mounted volume, list its path in
+`HEALTHOMICS_ALLOWED_LOCAL_DIRS`, for example
+`docker run -v "$PWD/workflows:/workflows" -e HEALTHOMICS_ALLOWED_LOCAL_DIRS=/workflows ...`.
+See [Local file paths](#local-file-paths).
 
 ### Running the container with a network transport
 
