@@ -56,6 +56,9 @@ def _run_linter_module(module: str, args: List[str]) -> subprocess.CompletedProc
     with tempfile.TemporaryDirectory() as run_dir:
         return subprocess.run(  # nosec B603 - safe: hardcoded cmd, no shell, timeout
             [sys.executable, *safe_path_flag, '-m', module, *args],
+            # Over stdio the server's stdin is the client's JSON-RPC stream; the
+            # linter must never read it (for example through /dev/fd/0).
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=LINTER_TIMEOUT_SECONDS,
@@ -253,7 +256,9 @@ def _run_wdl_check(workflow_path: Path, root: Path) -> subprocess.CompletedProce
     The confined runner refuses every import with a URI scheme (``http(s)``
     included) and refuses a local import outside ``root``, the lint temp folder
     that holds the submitted files, before opening it. ``--no-outside-imports``
-    stays as a second check.
+    is still passed, but miniwdl ignores it while the confined reader is in
+    place; it would only matter if miniwdl stopped using that reader, and the
+    runner then refuses to lint instead.
     """
     return _run_linter_module(
         'awslabs.aws_healthomics_mcp_server.wdl_confined_lint',

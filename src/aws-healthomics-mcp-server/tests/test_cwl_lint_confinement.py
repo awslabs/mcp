@@ -436,7 +436,7 @@ async def test_wdl_imports_outside_the_lint_folder_are_refused(outside, tool):
 
 @pytest.mark.asyncio
 async def test_wdl_import_of_an_outside_fifo_is_refused_without_opening(tmp_path):
-    """The import is refused before open(), so an outside FIFO cannot hang lint."""
+    """An outside FIFO is refused by the path check (miniwdl itself skips non-regular files)."""
     fifo = tmp_path / 'pipe.wdl'
     os.mkfifo(fifo)
     result = await _lint_wdl('definition', _wdl_importing(str(fifo)))
@@ -493,6 +493,66 @@ def test_wdl_runner_fails_closed(monkeypatch):
     assert wdl_confined_lint.main(['check', 'x.wdl']) == 2
     monkeypatch.delattr(WDL.CLI, 'make_read_source')
     assert wdl_confined_lint.main(['--confine-root', '/nonexistent', 'check', 'x.wdl']) == 2
+
+
+def test_wdl_runner_fails_closed_if_check_stops_using_the_hook(monkeypatch):
+    """If WDL.CLI.check no longer names make_read_source, the runner refuses to lint."""
+    import WDL.CLI
+
+    def check_without_the_hook(**_kwargs):
+        return None
+
+    monkeypatch.setattr(WDL.CLI, 'check', check_without_the_hook)
+    assert not wdl_confined_lint.install('/nonexistent')
+    assert wdl_confined_lint.main(['--confine-root', '/nonexistent', 'check', 'x.wdl']) == 2
+
+
+def test_wdl_fallback_reader_is_confined_too(monkeypatch, tmp_path):
+    """install() also replaces miniwdl's fallback reader read_source_default."""
+    import asyncio
+    import WDL
+    import WDL.CLI
+    import WDL.Tree
+
+    for module, name in (
+        (WDL.CLI, 'make_read_source'),
+        (WDL.Tree, 'read_source_default'),
+        (WDL, 'read_source_default'),
+    ):
+        monkeypatch.setattr(module, name, getattr(module, name))  # restored after the test
+    root = os.path.realpath(tmp_path)
+    (tmp_path / 'inner.wdl').write_text(WDL_TASK)
+    assert wdl_confined_lint.install(root)
+    for reader in (WDL.Tree.read_source_default, WDL.read_source_default):
+        with pytest.raises(PermissionError, match='not loaded during lint'):
+            asyncio.run(reader('http://127.0.0.1:9/x.wdl', [], None))
+        with pytest.raises(PermissionError, match='not loaded during lint'):
+            asyncio.run(reader('/etc/hostname', [], None))
+        assert asyncio.run(reader('inner.wdl', [], None)).source_text == WDL_TASK
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['definition', 'bundle'])
+async def test_wdl_import_of_dev_fd_0_is_refused(tool):
+    """An import of /dev/fd/0 (stdin, which miniwdl would read) is refused at once."""
+    result = await _lint_wdl(tool, _wdl_importing('/dev/fd/0'))
+    assert 'timed out' not in json.dumps(result)
+    assert wdl_confined_lint.REFUSED_MESSAGE in result['raw_output'], result['raw_output'][-400:]
+
+
+def test_linter_child_never_reads_the_server_stdin(monkeypatch):
+    """The lint subprocess gets /dev/null as stdin, not the client's JSON-RPC stream."""
+    import subprocess
+
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    workflow_linting._run_linter_module('WDL', ['--version'])
+    assert seen['stdin'] is subprocess.DEVNULL
 
 
 def test_wdl_lint_always_runs_the_confined_runner(monkeypatch, tmp_path):

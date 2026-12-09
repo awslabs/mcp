@@ -17,9 +17,11 @@
 ``miniwdl check`` reads every ``import`` through ``WDL.CLI.make_read_source``,
 which downloads ``http(s)`` imports and, with ``--no-outside-imports``, opens a
 local import before it checks where the file is. This module replaces that
-reader with one that refuses every import with a URI scheme, and resolves a
-local import itself, refusing it before any open unless its real path is inside
-the lint folder. Refusals use fixed text that does not repeat the import.
+reader, and miniwdl's fallback reader ``WDL.Tree.read_source_default``, with one
+that refuses every import with a URI scheme, and resolves a local import itself,
+refusing it before any open unless its real path is inside the lint folder.
+Refusals use fixed text that does not repeat the import. It refuses to run if
+``WDL.CLI.check`` no longer calls ``make_read_source``.
 
 Run as ``python -m awslabs.aws_healthomics_mcp_server.wdl_confined_lint
 --confine-root <folder> check <miniwdl args...>``. It lives at the package top
@@ -38,15 +40,20 @@ REFUSED_MESSAGE = 'Imports outside the submitted files, including URLs, are not 
 _URI_SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]+:')
 
 
+def _under(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives on Windows
+        return False
+
+
 def is_inside(path: str, root: str) -> bool:
-    """Return whether ``path`` is inside ``root``, as written and after following symlinks."""
-    for candidate in (os.path.normpath(path), os.path.realpath(path)):
-        try:
-            if os.path.commonpath([candidate, root]) != root:
-                return False
-        except ValueError:  # different drives on Windows
-            return False
-    return True
+    """Return whether ``path`` is inside ``root``, as written and after following symlinks.
+
+    The text check runs first, so an outside path is never resolved (``realpath``
+    stats each component).
+    """
+    return _under(os.path.normpath(path), root) and _under(os.path.realpath(path), root)
 
 
 def read_inside(uri: str, importer: Any, root: str):
@@ -70,16 +77,47 @@ def read_inside(uri: str, importer: Any, root: str):
         return ReadSourceResult(source.read(), real)
 
 
+def make_confined_read_source(root: str):
+    """Return an async reader with miniwdl's ``read_source`` signature, confined to ``root``."""
+
+    async def read_source(uri: str, path: List[str], importer: Any):
+        return read_inside(uri, importer, root)
+
+    return read_source
+
+
 def make_read_source_factory(root: str):
     """Return a replacement for ``WDL.CLI.make_read_source`` confined to ``root``."""
 
     def make_read_source(_no_outside_imports: bool):
-        async def read_source(uri: str, path: List[str], importer: Any):
-            return read_inside(uri, importer, root)
-
-        return read_source
+        return make_confined_read_source(root)
 
     return make_read_source
+
+
+def install(root: str) -> bool:
+    """Confine miniwdl's import readers to ``root``; return False if that is not possible.
+
+    Replaces ``WDL.CLI.make_read_source`` (what ``check`` calls) and
+    ``WDL.Tree.read_source_default`` and ``WDL.read_source_default`` (what
+    miniwdl falls back to when no reader is passed). Returns False, so the caller
+    refuses to lint, unless ``WDL.CLI.check`` still names ``make_read_source``.
+    """
+    import WDL
+    import WDL.CLI
+    import WDL.Tree
+
+    check = getattr(WDL.CLI, 'check', None)
+    code = getattr(check, '__code__', None)
+    if not callable(getattr(WDL.CLI, 'make_read_source', None)) or code is None:
+        return False
+    if 'make_read_source' not in code.co_names:
+        return False
+    setattr(WDL.CLI, 'make_read_source', make_read_source_factory(root))
+    confined = make_confined_read_source(root)
+    setattr(WDL.Tree, 'read_source_default', confined)
+    setattr(WDL, 'read_source_default', confined)
+    return True
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -92,11 +130,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     import WDL.CLI
 
-    if not callable(getattr(WDL.CLI, 'make_read_source', None)):
+    if not install(root):
         # Fail closed if miniwdl no longer reads imports through this hook.
-        print('miniwdl has no make_read_source hook; refusing to lint', file=sys.stderr)
+        print('miniwdl check does not use make_read_source; refusing to lint', file=sys.stderr)
         return 2
-    setattr(WDL.CLI, 'make_read_source', make_read_source_factory(root))
     try:
         WDL.CLI.main(argv[2:])
     except SystemExit as exit_:
