@@ -300,6 +300,34 @@ def test_huge_name_is_refused_before_the_unicode_checks():
     assert calls == []
 
 
+# 2064 characters and exactly 4096 bytes in UTF-8: sixteen 254-byte folder
+# names, a 16-byte file name and 16 slashes. Every folder or file name is under
+# 255 bytes, and the name is under 4096 characters, so adding one byte reaches
+# only the UTF-8 byte limit on the whole name.
+NAME_OF_4096_BYTES = '/'.join(['\u00e9' * 127] * 16 + ['x' * 16])
+NAME_OF_4097_BYTES = NAME_OF_4096_BYTES + 'x'
+
+
+def test_name_limit_counts_utf8_bytes_not_characters():
+    """A name of 4096 UTF-8 bytes is allowed; 4097 bytes is refused at 2065 characters."""
+    assert len(NAME_OF_4096_BYTES.encode('utf-8')) == 4096
+    assert len(NAME_OF_4097_BYTES) == 2065
+    assert len(NAME_OF_4097_BYTES.encode('utf-8')) == 4097
+    validate_zip_entry_name(NAME_OF_4096_BYTES)
+    with pytest.raises(ValueError, match=r'^ZIP entry name is longer than 4096 bytes in UTF-8$'):
+        validate_zip_entry_name(NAME_OF_4097_BYTES)
+
+
+@pytest.mark.asyncio
+async def test_package_applies_the_utf8_byte_limit_to_the_whole_name():
+    """PackageAHOWorkflow stores a 4096-byte name and refuses a 4097-byte one."""
+    entries = _zip_entries(await _package(additional_files={NAME_OF_4096_BYTES: 'x'}))
+    assert entries == {'main.wdl': SAMPLE_WDL, NAME_OF_4096_BYTES: 'x'}
+    expected = 'Error packaging workflow: ZIP entry name is longer than 4096 bytes in UTF-8'
+    assert _error_text(await _package(main_file_name=NAME_OF_4097_BYTES)) == expected
+    assert _error_text(await _package(additional_files={NAME_OF_4097_BYTES: 'x'})) == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'overrides',
