@@ -71,6 +71,11 @@ def validate_zip_entry_name(name: str) -> None:
     if not isinstance(name, str) or name.strip() == '':
         raise ValueError('ZIP entry name must be a non-empty string')
     shown = _shown(name)
+    # Cheap bound first: a name never has more characters than UTF-8 bytes, so a
+    # name over the byte limit in characters is refused before the per-character
+    # Unicode checks below (which would otherwise cost seconds on a huge name).
+    if len(name) > _MAX_ZIP_NAME_LENGTH:
+        raise ValueError(f'ZIP entry name is longer than {_MAX_ZIP_NAME_LENGTH} bytes in UTF-8')
     for char in name:
         normalized = unicodedata.normalize('NFKC', char)
         if (
@@ -123,29 +128,36 @@ def validate_zip_entry_names(names: Iterable[str]) -> None:
 
     Two names that differ only in letter case or Unicode normalization (NFC) are
     the same file on Windows and macOS, and a name that is both a file and a
-    folder (``x`` and ``x/y.wdl``) cannot be extracted anywhere.
+    folder (``x`` and ``x/y.wdl``) cannot be extracted anywhere. Names are
+    compared both case-folded and upper-cased, because NTFS compares by
+    upper-casing (U+0131 ``.wdl`` and ``I.wdl`` collide there, but not after
+    ``casefold()``).
 
     Raises:
         ValueError: If a name is not allowed or two names collide.
     """
-    files: Dict[str, str] = {}
+    names = list(names)
     for name in names:
         validate_zip_entry_name(name)
-        key = unicodedata.normalize('NFC', name).casefold()
-        if key in files:
-            raise ValueError(
-                f'ZIP entries {_shown(files[key])} and {_shown(name)} differ only in letter '
-                'case or Unicode form, so they would overwrite each other when extracted'
-            )
-        files[key] = name
-    folders: Dict[str, str] = {}
-    for key, name in files.items():
-        parts = key.split('/')
-        for depth in range(1, len(parts)):
-            folders.setdefault('/'.join(parts[:depth]), name)
-    for key, name in files.items():
-        if key in folders:
-            raise ValueError(
-                f'ZIP entry {_shown(name)} is a file, but {_shown(folders[key])} uses the '
-                'same name as a folder'
-            )
+    for fold in (str.casefold, str.upper):
+        files: Dict[str, str] = {}
+        for name in names:
+            key = fold(unicodedata.normalize('NFC', name))
+            if key in files:
+                raise ValueError(
+                    f'ZIP entries {_shown(files[key])} and {_shown(name)} differ only in '
+                    'letter case or Unicode form, so they would overwrite each other when '
+                    'extracted'
+                )
+            files[key] = name
+        folders: Dict[str, str] = {}
+        for key, name in files.items():
+            parts = key.split('/')
+            for depth in range(1, len(parts)):
+                folders.setdefault('/'.join(parts[:depth]), name)
+        for key, name in files.items():
+            if key in folders:
+                raise ValueError(
+                    f'ZIP entry {_shown(name)} is a file, but {_shown(folders[key])} uses '
+                    'the same name as a folder'
+                )

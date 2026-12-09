@@ -179,6 +179,7 @@ def test_validate_zip_entry_name_messages():
         ['tasks/a.wdl', 'TASKS/a.wdl'],
         ['caf\u00e9.wdl', 'cafe\u0301.wdl'],  # NFC and NFD forms of the same name
         ['stra\u00dfe.wdl', 'STRASSE.wdl'],  # casefold, not lower()
+        ['\u0131.wdl', 'I.wdl'],  # NTFS upper-cases: dotless i matches I
     ],
 )
 def test_names_that_collide_when_extracted_are_refused(names):
@@ -278,3 +279,40 @@ async def test_timeline_with_injected_task_name_written_safely(tmp_path):
     written = output.read_text(encoding='utf-8')
     assert 'x&#10;import this&#10;y&#8232;import this' in written
     assert not any(line.startswith('import') for line in written.splitlines())
+
+
+def test_huge_name_is_refused_before_the_unicode_checks():
+    """A very long name is refused by length before any per-character work."""
+    from awslabs.aws_healthomics_mcp_server.utils import zip_entry_names
+
+    calls = []
+    real = zip_entry_names.unicodedata.normalize
+
+    def counting_normalize(form, text):
+        calls.append(form)
+        return real(form, text)
+
+    with patch.object(zip_entry_names.unicodedata, 'normalize', counting_normalize):
+        with pytest.raises(ValueError, match='longer than 4096 bytes'):
+            validate_zip_entry_name('x' * 10**6)
+        with pytest.raises(ValueError, match='longer than 4096 bytes'):
+            validate_zip_entry_names(['y' * 10**6, 'main.wdl'])
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'overrides',
+    [
+        {'main_file_name': 'CON.wdl'},
+        {'additional_files': {'a<b>.wdl': 's3://bucket/key.wdl'}},
+        {'additional_files': {'main.wdl': 's3://bucket/key.wdl'}},
+    ],
+)
+async def test_names_are_checked_before_any_content_is_read(overrides):
+    """A bad name is refused before local files are read or S3 is called."""
+    module = 'awslabs.aws_healthomics_mcp_server.tools.helper_tools'
+    with patch(f'{module}.resolve_single_content', new_callable=AsyncMock) as resolve:
+        result = await _package(**overrides)
+    assert _error_text(result).startswith('Error packaging workflow:')
+    resolve.assert_not_awaited()
