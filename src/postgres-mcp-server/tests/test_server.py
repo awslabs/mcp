@@ -14,7 +14,6 @@
 """Tests for the postgres MCP Server."""
 
 import asyncio
-import awslabs.postgres_mcp_server.server as server_module
 import datetime
 import decimal
 import json
@@ -488,8 +487,10 @@ def validate_normal_query_response(column_records):
 
 def setup_mock_connection(mock_db_connection, connection_method=ConnectionMethod.RDS_API):
     """Helper function to set up a mock connection in the global db_connection_map."""
+    # RDS_API connections are keyed without an endpoint (the Data API has none).
+    endpoint = '' if connection_method == ConnectionMethod.RDS_API else 'test-endpoint'
     db_connection_map.set(
-        connection_method, 'test-cluster', 'test-endpoint', 'test-db', mock_db_connection
+        connection_method, 'test-cluster', endpoint, 'test-db', mock_db_connection
     )
 
 
@@ -512,7 +513,7 @@ async def test_run_query_well_formatted_response():
     setup_mock_connection(mock_db_connection)
 
     tool_response = await run_query(
-        sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db'
+        sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-db'
     )
 
     # validate tool_response
@@ -540,7 +541,7 @@ async def test_run_query_safe_read_queries_on_redonly_settings():
         # Response for the query itself
         mock_db_connection.data_client.add_mock_response(get_mock_normal_query_response())
         tool_response = await run_query(
-            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db'
+            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-db'
         )
 
         # validate tool_response
@@ -564,7 +565,7 @@ async def test_run_query_risky_queries_without_parameters():
     for sql_text in RISKY_QUERY_WITHOUT_PARAMETERS:
         ctx = DummyCtx()
         response = await run_query(
-            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db'
+            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-db'
         )
         assert len(response) == 1
         assert len(response[0]) == 1
@@ -577,7 +578,7 @@ async def test_run_query_risky_queries_without_parameters():
     for sql_text in RISKY_QUERY_WITHOUT_PARAMETERS:
         ctx = DummyCtx()
         response = await run_query(
-            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db'
+            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-db'
         )
         assert len(response) == 1
         assert len(response[0]) == 1
@@ -608,7 +609,7 @@ async def test_run_query_rejection_does_not_echo_sql_at_info():
     try:
         ctx = DummyCtx()
         response = await run_query(
-            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db'
+            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-db'
         )
     finally:
         logger.remove(info_sink)
@@ -632,9 +633,7 @@ async def test_run_query_throw_client_error():
     sql_text = r"""SELECT 1"""
 
     ctx = DummyCtx()
-    response = await run_query(
-        sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db'
-    )
+    response = await run_query(sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-db')
 
     assert len(response) == 1
     assert len(response[0]) == 1
@@ -650,9 +649,7 @@ async def test_run_query_throw_unexpected_error():
     sql_text = r"""SELECT 1"""
 
     ctx = DummyCtx()
-    response = await run_query(
-        sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db'
-    )
+    response = await run_query(sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-db')
 
     assert len(response) == 1
     assert len(response[0]) == 1
@@ -670,7 +667,7 @@ async def test_run_query_write_queries_on_readonly_setting():
     for sql_text in MUTATING_QUERIES:
         ctx = DummyCtx()
         response = await run_query(
-            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db'
+            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-db'
         )
 
         # Each query must be rejected *specifically* because it is a write in
@@ -701,7 +698,7 @@ async def test_run_query_write_queries_on_write_allowed_setting():
         mock_db_connection.data_client.add_mock_response(get_mock_normal_query_response())
 
         tool_response = await run_query(
-            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db'
+            sql_text, ctx, ConnectionMethod.RDS_API, 'test-cluster', 'test-db'
         )
 
         # validate tool_response
@@ -724,7 +721,7 @@ async def test_get_table_schema():
 
     ctx = DummyCtx()
     tool_response = await get_table_schema(
-        ConnectionMethod.RDS_API, 'test-cluster', 'test-endpoint', 'test-db', 'table_name', ctx
+        ConnectionMethod.RDS_API, 'test-cluster', 'test-db', 'table_name', ctx
     )
 
     # validate tool_response
@@ -763,7 +760,7 @@ def test_main_with_valid_parameters(monkeypatch, capsys):
             '--region',
             'us-west-2',
             '--secret_arn',  # pragma: allowlist secret
-            'arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
+            'example-cluster-name=arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
         ],
     )
     monkeypatch.setattr('awslabs.postgres_mcp_server.server.mcp.run', lambda: None)
@@ -816,7 +813,7 @@ def test_main_with_invalid_parameters(monkeypatch, capsys):
             '--region',
             'invalid',
             '--secret_arn',  # pragma: allowlist secret
-            'arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
+            'example-cluster-name=arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
         ],
     )
     monkeypatch.setattr('awslabs.postgres_mcp_server.server.mcp.run', lambda: None)
@@ -861,7 +858,7 @@ def test_main_warns_on_reduced_tls_posture(monkeypatch, sslmode, expected_phrase
             '--region',
             'us-west-2',
             '--secret_arn',  # pragma: allowlist secret
-            'arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
+            'example-cluster-name=arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
             '--sslmode',
             sslmode,
         ],
@@ -903,7 +900,7 @@ def test_main_no_reduced_tls_warning_on_default(monkeypatch):
             '--region',
             'us-west-2',
             '--secret_arn',  # pragma: allowlist secret
-            'arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
+            'example-cluster-name=arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
         ],
     )
     monkeypatch.setattr('awslabs.postgres_mcp_server.server.mcp.run', lambda: None)
@@ -944,8 +941,8 @@ async def test_run_query_with_psycopg_connection():
         ctx,
         ConnectionMethod.PG_WIRE_PROTOCOL,
         'test-cluster',
-        'test-endpoint',
         'test-db',
+        'test-endpoint',
     )
 
     # validate tool_response
@@ -977,7 +974,7 @@ def test_main_with_psycopg_parameters(monkeypatch, capsys):
             '--region',
             'us-west-2',
             '--secret_arn',  # pragma: allowlist secret
-            'arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
+            'example-cluster-name=arn:aws:secretsmanager:us-west-2:123456789012:secret:test-secret',
         ],
     )
     monkeypatch.setattr('awslabs.postgres_mcp_server.server.mcp.run', lambda: None)
@@ -1130,7 +1127,7 @@ def test_main_exits_when_secret_arn_unreadable(monkeypatch, capsys):
             '--region',
             'us-west-2',
             '--secret_arn',  # pragma: allowlist secret
-            'arn:aws:secretsmanager:us-west-2:123456789012:secret:unreadable',
+            'cluster-a=arn:aws:secretsmanager:us-west-2:123456789012:secret:unreadable',
         ],
     )
 
@@ -1173,7 +1170,7 @@ def test_main_verifies_secret_before_mcp_run(monkeypatch, capsys):
             '--region',
             'us-west-2',
             '--secret_arn',  # pragma: allowlist secret
-            'arn:aws:secretsmanager:us-west-2:123456789012:secret:readable',
+            'cluster-a=arn:aws:secretsmanager:us-west-2:123456789012:secret:readable',
         ],
     )
 
@@ -1202,8 +1199,8 @@ def test_main_verifies_secret_before_mcp_run(monkeypatch, capsys):
 def test_main_skips_secret_probe_when_arg_omitted(monkeypatch, capsys):
     """When --secret_arn is omitted, no Secrets Manager call is made at startup.
 
-    The cluster's managed secret will be discovered lazily on the first
-    connection attempt; there's nothing to probe at startup.
+    With no pins, the server starts but refuses every target except an
+    unpinned Aurora express cluster over IAM.
     """
     monkeypatch.setattr(
         sys,
@@ -1229,22 +1226,16 @@ def test_main_skips_secret_probe_when_arg_omitted(monkeypatch, capsys):
 
     main()
 
-    # No --secret_arn → no probe.
+    # No --secret_arn → no probe, and no pins.
     assert secret_probe_calls['count'] == 0
-    # And the override map plus default ARN are both empty so the
-    # cluster-metadata fallback kicks in on the first connection attempt.
     assert configured_secret_arns == {}
-    assert server_module.configured_default_secret_arn is None
 
 
-def test_main_parses_per_target_and_default_secret_arn(monkeypatch, capsys):
-    """Multiple --secret_arn flags populate the per-target map plus the default."""
+def test_main_parses_per_target_secret_arns(monkeypatch, capsys):
+    """Multiple --secret_arn flags populate the pin map, with lowercase keys."""
     cluster_a_arn = 'arn:aws:secretsmanager:us-west-2:123456789012:secret:cluster-a'  # pragma: allowlist secret
     cluster_b_arn = 'arn:aws:secretsmanager:us-west-2:123456789012:secret:cluster-b'  # pragma: allowlist secret
     instance_arn = 'arn:aws:secretsmanager:us-west-2:123456789012:secret:instance-x'  # pragma: allowlist secret
-    default_arn = (
-        'arn:aws:secretsmanager:us-west-2:123456789012:secret:default'  # pragma: allowlist secret
-    )
 
     monkeypatch.setattr(
         sys,
@@ -1254,13 +1245,11 @@ def test_main_parses_per_target_and_default_secret_arn(monkeypatch, capsys):
             '--region',
             'us-west-2',
             '--secret_arn',
-            f'cluster-a={cluster_a_arn}',
+            f'Cluster-A={cluster_a_arn}',
             '--secret_arn',
-            f'cluster-b={cluster_b_arn}',
+            f' cluster-b ={cluster_b_arn}',
             '--secret_arn',
-            f'mydb-instance.abc.us-west-2.rds.amazonaws.com={instance_arn}',
-            '--secret_arn',
-            default_arn,
+            f'MyDB-instance.abc.us-west-2.rds.amazonaws.com={instance_arn}',
         ],
     )
 
@@ -1277,11 +1266,10 @@ def test_main_parses_per_target_and_default_secret_arn(monkeypatch, capsys):
         'cluster-b': cluster_b_arn,
         'mydb-instance.abc.us-west-2.rds.amazonaws.com': instance_arn,
     }
-    assert server_module.configured_default_secret_arn == default_arn
 
 
-def test_main_rejects_two_default_secret_arns(monkeypatch, capsys):
-    """Two bare --secret_arn (no '=' separator) → exit 2."""
+def test_main_rejects_bare_secret_arn(monkeypatch, capsys):
+    """A bare --secret_arn (no '=' separator) is no longer a default: exit 2."""
     monkeypatch.setattr(
         sys,
         'argv',
@@ -1291,8 +1279,6 @@ def test_main_rejects_two_default_secret_arns(monkeypatch, capsys):
             'us-west-2',
             '--secret_arn',
             'arn:aws:secretsmanager:us-west-2:1:secret:default-a',
-            '--secret_arn',
-            'arn:aws:secretsmanager:us-west-2:1:secret:default-b',
         ],
     )
 
@@ -1306,7 +1292,7 @@ def test_main_rejects_two_default_secret_arns(monkeypatch, capsys):
 
 
 def test_main_rejects_duplicate_per_target_key(monkeypatch, capsys):
-    """Two --secret_arn entries with the same key → exit 2."""
+    """Two --secret_arn entries with the same key (case-insensitive) → exit 2."""
     monkeypatch.setattr(
         sys,
         'argv',
@@ -1317,7 +1303,7 @@ def test_main_rejects_duplicate_per_target_key(monkeypatch, capsys):
             '--secret_arn',
             'cluster-a=arn:aws:secretsmanager:us-west-2:1:secret:s1',
             '--secret_arn',
-            'cluster-a=arn:aws:secretsmanager:us-west-2:1:secret:s2',
+            'CLUSTER-A=arn:aws:secretsmanager:us-west-2:1:secret:s2',
         ],
     )
 
@@ -1376,12 +1362,8 @@ def test_main_rejects_secret_arn_with_empty_arn(monkeypatch, capsys):
     assert excinfo.value.code == 2
 
 
-def test_main_skips_empty_bare_secret_arn(monkeypatch, capsys):
-    """A bare --secret_arn that is blank/whitespace is ignored, not treated as a default.
-
-    The empty value is skipped (``continue``) so it neither populates the
-    map nor sets the default, and startup proceeds normally.
-    """
+def test_main_rejects_blank_secret_arn(monkeypatch, capsys):
+    """A blank --secret_arn value has no target, so it is rejected: exit 2."""
     monkeypatch.setattr(
         sys,
         'argv',
@@ -1393,25 +1375,11 @@ def test_main_skips_empty_bare_secret_arn(monkeypatch, capsys):
             '   ',
         ],
     )
-
-    secret_probe_calls = {'count': 0}
-
-    def _record_secret(secret_arn, region, is_test=False):
-        secret_probe_calls['count'] += 1
-        return ('test_user', 'test_password')
-
     monkeypatch.setattr('awslabs.postgres_mcp_server.server.mcp.run', lambda: None)
-    monkeypatch.setattr(
-        'awslabs.postgres_mcp_server.server.get_credentials_from_secret',
-        _record_secret,
-    )
 
-    main()
-
-    # Blank bare ARN skipped → nothing probed, nothing configured.
-    assert secret_probe_calls['count'] == 0
-    assert configured_secret_arns == {}
-    assert server_module.configured_default_secret_arn is None
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+    assert excinfo.value.code == 2
 
 
 # =============================================================================
@@ -1597,9 +1565,7 @@ async def test_create_cluster_express():
                     assert result_dict['cluster_identifier'] == 'test-express-cluster'
                     assert 'db_endpoint' in result_dict
 
-                    # Express keeps its existing behavior: it caches the master
-                    # IAM connection directly (no least-privilege bootstrap, which
-                    # is serverless-only because express is IAM/PAM-only).
+                    # Verify the mocks were called
                     mock_create.assert_called_once()
                     mock_get_props.assert_called_once()
                     mock_setup_iam.assert_called_once()
@@ -1745,7 +1711,8 @@ async def test_create_cluster_minimal_parameters():
                         'DbClusterResourceId': 'cluster-MINIMAL123',
                         'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:minimal-cluster',
                     }
-                    mock_connect.return_value = (Mock_DBConnection(readonly=False), 'ok')
+                    mock_conn = Mock_DBConnection(readonly=False)
+                    mock_connect.return_value = (mock_conn, 'Connected successfully')
 
                     result = create_cluster(
                         region='us-east-1',

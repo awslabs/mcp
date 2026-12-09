@@ -574,7 +574,13 @@ def proxy_supports_connection(
 
 
 def internal_get_instance_properties(target_endpoint: str, region: str) -> Dict[str, Any]:
-    """Retrieve RDS instance properties from AWS."""
+    """Retrieve RDS instance properties from AWS.
+
+    The endpoint is matched case-insensitively (DNS hostnames are) against the
+    ``Endpoint.Address`` AWS reports. Callers must take the host from the
+    returned record, never from ``target_endpoint``.
+    """
+    wanted = (target_endpoint or '').strip().lower()
     rds_client = internal_create_rds_client(region=region)
     paginator = rds_client.get_paginator('describe_db_instances')
 
@@ -582,8 +588,8 @@ def internal_get_instance_properties(target_endpoint: str, region: str) -> Dict[
     try:
         for page in paginator.paginate():
             for instance in page['DBInstances']:
-                endpoint = instance.get('Endpoint', {}).get('Address')
-                if endpoint == target_endpoint:
+                endpoint = (instance.get('Endpoint') or {}).get('Address') or ''
+                if wanted and endpoint.lower() == wanted:
                     return instance
     except ClientError as e:
         error_code = e.response['Error']['Code']

@@ -110,20 +110,6 @@ not always obvious from the entries below.
 
 ### Security
 
-- Provision a dedicated least-privilege role in `create_cluster` (serverless),
-  closing a bootstrap gap. Previously `create_cluster` cached the connection as
-  the cluster's `rds_superuser` master and never ran the `--privilege_check`
-  guardrail on it, so under `--privilege_check=enforce` a later `run_query`
-  executed as the master (bypassing row-level security, able to read credential
-  catalogs). `create_cluster` now creates a non-superuser read/write role
-  (`mcp_app`) during bootstrap, stores its credentials in a Secrets Manager
-  secret (`mcp/<cluster_identifier>/app`), validates it, and caches only that
-  connection; the master is used transiently and never cached. The `mcp_app`
-  secret is not auto-deleted when the cluster is deleted out of band — operators
-  should remove it. The **express** create path is excluded: express clusters
-  are IAM/PAM-only (no native password auth), so they keep caching the master
-  IAM connection; for least privilege on express, connect with a dedicated role
-  via `connect_to_database`.
 - Block dynamic SQL-string executors in the parser-based SQL guard, closing a
   denylist bypass. Functions that take a SQL statement as a text argument and
   run it through SPI — `query_to_xml`, `query_to_xmlschema`,

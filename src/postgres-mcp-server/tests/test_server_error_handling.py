@@ -62,7 +62,6 @@ class TestRunQueryErrorHandling:
                 ctx=ctx,
                 connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='test-cluster',
-                db_endpoint='test.endpoint.com',
                 database='testdb',
             )
 
@@ -91,7 +90,6 @@ class TestRunQueryErrorHandling:
                 ctx=ctx,
                 connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='test-cluster',
-                db_endpoint='test.endpoint.com',
                 database='testdb',
                 query_parameters=parameters,
             )
@@ -304,6 +302,7 @@ class TestConnectToDatabaseErrorHandling:
             # validation actually runs (was_cached is decided by object identity
             # against the pre-call snapshot).
             mock_map.list_connections.return_value = []
+            mock_map.get.return_value = None
 
             result = await connect_to_database(
                 region='us-east-1',
@@ -318,12 +317,11 @@ class TestConnectToDatabaseErrorHandling:
             result_dict = json.loads(result)
             assert result_dict['status'] == 'Failed'
             assert 'over-privileged' in result_dict['error']
-            # The rejected connection must be evicted by object identity (not
-            # by a key rebuilt from the caller-supplied args, which can diverge
-            # from the resolved key the connection was stored under). See
-            # test_rejected_superuser_evicted_despite_key_mismatch for the
-            # behavioral (real-map) proof.
-            mock_map.remove_connection.assert_called_once_with(mock_connection)
+            # The rejected connection was never cached: connect_to_database
+            # caches a new connection only after the guardrail passes, so a
+            # concurrent tool call can never reach it.
+            mock_map.get_or_set.assert_not_called()
+            mock_map.set.assert_not_called()
             # And the rejected connection is closed, not just unmapped.
             mock_connection.close.assert_awaited_once()
 
@@ -331,14 +329,11 @@ class TestConnectToDatabaseErrorHandling:
     async def test_rejected_superuser_evicted_despite_key_mismatch(self):
         """Behavioral guardrail-bypass regression, exercised against a REAL map.
 
-        internal_create_connection stores the connection under the AWS-resolved
-        endpoint/port, which can differ from the caller-supplied db_endpoint/port
-        (e.g. an empty db_endpoint that the resolver fills in, or a non-5432
-        port). If eviction rebuilt the map key from the caller args, the rejected
-        superuser connection would survive under its resolved key and stay
-        reachable via run_query — defeating the 'enforce' guardrail. This test
-        deliberately stores the connection under a resolved key that does NOT
-        match the caller args, then asserts it is gone after rejection.
+        The connection resolves to an AWS key that differs from the
+        caller-supplied db_endpoint (an empty db_endpoint the resolver fills
+        in). A rejected superuser connection must not be reachable under that
+        resolved key afterwards; connect_to_database never caches it at all,
+        because it caches only after the guardrail passes.
         """
         from awslabs.postgres_mcp_server.server import db_connection_map
 
@@ -380,7 +375,16 @@ class TestConnectToDatabaseErrorHandling:
         def fake_create(**kwargs):
             # Mimic internal_create_connection: store under the RESOLVED key,
             # which differs from the caller-supplied (empty) endpoint.
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            # Mimic the real target identity; connect_to_database asks for an
+            # uncached connection (store=False) and caches it only after the
+            # guardrail passes.
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, mock_response)
 
         # Ensure a clean slate in the shared real map.
@@ -451,6 +455,7 @@ class TestConnectToDatabaseErrorHandling:
         ):
             mock_connect.return_value = (mock_connection, mock_response)
             mock_map.list_connections.return_value = []  # fresh path (identity snapshot)
+            mock_map.get.return_value = None
 
             result = await connect_to_database(
                 region='us-east-1',
@@ -465,8 +470,8 @@ class TestConnectToDatabaseErrorHandling:
         result_dict = json.loads(result)
         assert result_dict['status'] == 'Failed'
         assert 'over-privileged' in result_dict['error']
-        # Eviction and the (failing) close were both attempted.
-        mock_map.remove_connection.assert_called_once_with(mock_connection)
+        # It was never cached, and the (failing) close was attempted.
+        mock_map.get_or_set.assert_not_called()
         mock_connection.close.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -629,7 +634,13 @@ class TestConnectToDatabaseErrorHandling:
         mock_connection.close = AsyncMock()
 
         def fake_create(**kwargs):
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, '{"cluster_identifier": "test-cluster-warn"}')
 
         db_connection_map.remove_connection(mock_connection)
@@ -695,7 +706,13 @@ class TestConnectToDatabaseErrorHandling:
         mock_connection.close = AsyncMock()
 
         def fake_create(**kwargs):
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, '{"cluster_identifier": "test-cluster-clean"}')
 
         db_connection_map.remove_connection(mock_connection)
@@ -766,7 +783,13 @@ class TestConnectToDatabaseErrorHandling:
         mock_connection.close = AsyncMock()
 
         def fake_create(**kwargs):
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, '{"cluster_identifier": "test-cluster-advisory"}')
 
         db_connection_map.remove_connection(mock_connection)
@@ -834,7 +857,13 @@ class TestConnectToDatabaseErrorHandling:
         mock_connection.close = AsyncMock()
 
         def fake_create(**kwargs):
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, '{"cluster_identifier": "test-cluster-noadvisory"}')
 
         db_connection_map.remove_connection(mock_connection)
@@ -999,7 +1028,6 @@ class TestPsycopgStartupLifespan:
             configured_ca_bundle=server_module.configured_ca_bundle,
             configured_sslmode=server_module.configured_sslmode,
             configured_secret_arns=server_module.configured_secret_arns.copy(),
-            configured_default_secret_arn=server_module.configured_default_secret_arn,
             startup_pg_wire_connection=server_module.startup_pg_wire_connection,
         ):
             yield
@@ -1407,22 +1435,19 @@ class TestPsycopgStartupLifespan:
         assert caught.value is failure
 
 
-class TestCreateClusterLeastPrivilegeBootstrap:
-    """Serverless create_cluster provisions a low-privilege role; express does not.
+class TestCreateClusterNoUnvalidatedCache:
+    """create_cluster never caches a connection that skipped the guardrail.
 
-    A freshly created serverless cluster only has the rds_superuser master, so the
-    worker bootstraps a dedicated non-superuser role (mcp_app) and caches ONLY that
-    validated connection; the master is used transiently and never stored in
-    db_connection_map. Express is excluded on purpose: express clusters are
-    IAM/PAM-only (no native password auth), so the Secrets Manager credential model
-    cannot authenticate a provisioned role there, and express keeps its existing
-    behavior of caching the master IAM connection. The bootstrap's own behavior
-    (grants, validation, fail-closed cleanup) is covered by
-    tests/test_create_cluster_bootstrap.py.
+    Express: the master IAM connection is probed with validate_connection
+    first and cached only if the probe passes. Serverless: nothing is cached.
+    (The previous behavior cached the master connection unvalidated, which let
+    create_cluster bypass --privilege_check=enforce.)
     """
 
-    def test_create_cluster_express_uses_master_without_bootstrap(self):
-        """Express keeps existing behavior: cache the master, no bootstrap (IAM-only)."""
+    def test_create_cluster_express_under_enforce_validates_and_caches_nothing(self):
+        """A rejected express probe leaves the cluster created and nothing cached."""
+        probe = MagicMock()
+        probe.close = AsyncMock()
         properties = {
             'MasterUsername': 'postgres',
             'DbClusterResourceId': 'cluster-BOOTSTRAP',
@@ -1438,12 +1463,12 @@ class TestCreateClusterLeastPrivilegeBootstrap:
             patch('awslabs.postgres_mcp_server.server.setup_aurora_iam_policy_for_current_user'),
             patch(
                 'awslabs.postgres_mcp_server.server.internal_create_connection',
-                return_value=(MagicMock(), '{}'),
+                return_value=(probe, '{}'),
             ) as mock_icc,
             patch(
-                'awslabs.postgres_mcp_server.server.bootstrap_low_privilege_connection',
-                new=AsyncMock(),
-            ) as mock_bootstrap,
+                'awslabs.postgres_mcp_server.server.validate_connection',
+                new=AsyncMock(side_effect=ConnectionValidationError('over-privileged')),
+            ) as mock_validate,
             patch('awslabs.postgres_mcp_server.server.privilege_check_policy', 'enforce'),
         ):
             result = create_cluster(
@@ -1454,24 +1479,21 @@ class TestCreateClusterLeastPrivilegeBootstrap:
 
         result_dict = json.loads(result)
         assert result_dict['status'] == 'Completed'
-        # Express is excluded from the bootstrap and caches the master IAM
-        # connection via internal_create_connection, even under enforce.
-        mock_bootstrap.assert_not_called()
+        assert result_dict['connection'] == 'not_saved'
+        assert 'over-privileged' in result_dict['reason']
+        # Only the uncached probe was built, and it was validated and closed.
         mock_icc.assert_called_once()
+        assert mock_icc.call_args.kwargs['store'] is False
+        mock_validate.assert_awaited_once()
+        probe.close.assert_awaited_once()
 
-    def test_create_cluster_worker_bootstraps_low_priv_role(self):
-        """Serverless worker routes through the bootstrap and never caches the master."""
+    def test_create_cluster_worker_caches_nothing(self):
+        """The serverless worker builds no connection at all."""
         job_id = 'job-bootstrap-guard'
         cluster_result = {
             'MasterUsername': 'postgres',
             'DbClusterResourceId': 'cluster-BOOTSTRAP',
             'Endpoint': 'writer.bootstrap.example.com',
-        }
-        cluster_props = {
-            'DBClusterArn': 'arn:aws:rds:us-west-2:1:cluster:mcp-serverless-bootstrap',
-            'MasterUserSecret': {
-                'SecretArn': 'arn:aws:secretsmanager:us-west-2:1:secret:m',  # pragma: allowlist secret
-            },
         }
         async_job_status[job_id] = {'state': 'pending', 'result': None}
         try:
@@ -1484,31 +1506,24 @@ class TestCreateClusterLeastPrivilegeBootstrap:
                     'awslabs.postgres_mcp_server.server.setup_aurora_iam_policy_for_current_user'
                 ),
                 patch(
-                    'awslabs.postgres_mcp_server.server.internal_get_cluster_properties',
-                    return_value=cluster_props,
-                ),
-                patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection'),
+                    'awslabs.postgres_mcp_server.server.internal_create_connection',
+                ) as mock_icc,
                 patch(
-                    'awslabs.postgres_mcp_server.server.bootstrap_low_privilege_connection',
-                    new=AsyncMock(),
-                ) as mock_bootstrap,
+                    'awslabs.postgres_mcp_server.server.validate_connection', new=AsyncMock()
+                ) as mock_validate,
                 patch('awslabs.postgres_mcp_server.server.privilege_check_policy', 'enforce'),
             ):
                 create_cluster_worker(
                     job_id=job_id,
                     region='us-west-2',
-                    database_type=DatabaseType.APG,
-                    connection_method=ConnectionMethod.RDS_API,
                     cluster_identifier='mcp-serverless-bootstrap',
                     engine_version='16.9',
                     database='postgres',
                 )
 
             assert async_job_status[job_id]['state'] == 'succeeded'
-            mock_bootstrap.assert_called_once()
-            kwargs = mock_bootstrap.call_args.kwargs
-            assert kwargs['low_priv_connection_method'] == ConnectionMethod.RDS_API
-            master = kwargs['master_connection']
-            assert master not in server_module.db_connection_map.list_connections()
+            assert async_job_status[job_id]['result']['connection'] == 'not_saved'
+            mock_icc.assert_not_called()
+            mock_validate.assert_not_called()
         finally:
             async_job_status.pop(job_id, None)

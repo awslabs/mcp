@@ -44,8 +44,23 @@ class ConnectionMethod(str, Enum):
     PG_WIRE_IAM_PROTOCOL = 'pgwire_iam'
 
 
+def _normalize_key_part(value: str) -> str:
+    """Normalize a cluster identifier or endpoint for use in a map key.
+
+    AWS treats DB cluster identifiers and endpoint hostnames as
+    case-insensitive and reports them in lowercase. Lowercasing every key part
+    here means a caller's ``ClusterA`` and AWS's ``clustera`` name the same
+    connection, on every path (``get``, ``set``, ``remove``).
+    """
+    return (value or '').strip().lower()
+
+
 class DBConnectionMap:
-    """Manages Postgres DB connection map."""
+    """Manages Postgres DB connection map.
+
+    Keys are ``(method, cluster_identifier, db_endpoint, database, port)``.
+    ``cluster_identifier`` and ``db_endpoint`` are compared case-insensitively.
+    """
 
     def __init__(self):
         """Initialize the connection map."""
@@ -68,7 +83,7 @@ class DBConnectionMap:
             raise ValueError('database cannot be None or empty')
 
         with self._lock:
-            return self.map.get((method, cluster_identifier, db_endpoint, database, port))
+            return self.map.get(self._key(method, cluster_identifier, db_endpoint, database, port))
 
     def set(
         self,
@@ -87,7 +102,53 @@ class DBConnectionMap:
             raise ValueError('conn cannot be None')
 
         with self._lock:
-            self.map[(method, cluster_identifier, db_endpoint, database, port)] = conn
+            self.map[self._key(method, cluster_identifier, db_endpoint, database, port)] = conn
+
+    def get_or_set(
+        self,
+        method: ConnectionMethod,
+        cluster_identifier: str,
+        db_endpoint: str,
+        database: str,
+        conn: AbstractDBConnection,
+        port: int = 5432,
+    ) -> AbstractDBConnection:
+        """Cache ``conn`` unless a connection is already cached under the same key.
+
+        Returns the connection that is cached after the call: the existing one
+        when the key was taken (``conn`` is then left unused and must not be
+        opened), otherwise ``conn``. Never overwrites, so a live connection is
+        never orphaned without being closed.
+        """
+        if not database:
+            raise ValueError('database cannot be None or empty')
+
+        if not conn:
+            raise ValueError('conn cannot be None')
+
+        key = self._key(method, cluster_identifier, db_endpoint, database, port)
+        with self._lock:
+            existing = self.map.get(key)
+            if existing is not None:
+                return existing
+            self.map[key] = conn
+            return conn
+
+    @staticmethod
+    def _key(
+        method: ConnectionMethod,
+        cluster_identifier: str,
+        db_endpoint: str,
+        database: str,
+        port: int,
+    ) -> tuple:
+        return (
+            method,
+            _normalize_key_part(cluster_identifier),
+            _normalize_key_part(db_endpoint),
+            database,
+            port,
+        )
 
     def remove(
         self,
@@ -103,7 +164,7 @@ class DBConnectionMap:
 
         with self._lock:
             try:
-                self.map.pop((method, cluster_identifier, db_endpoint, database, port))
+                self.map.pop(self._key(method, cluster_identifier, db_endpoint, database, port))
             except KeyError:
                 logger.info(
                     f'Try to remove a non-existing connection. {method} {cluster_identifier} {db_endpoint} {database} {port}'
@@ -147,6 +208,11 @@ class DBConnectionMap:
         """
         with self._lock:
             return list(self.map.values())
+
+    def list_keys(self) -> List[tuple]:
+        """Return a snapshot of the cache keys (normalized, as stored)."""
+        with self._lock:
+            return list(self.map.keys())
 
     def get_keys_json(self) -> str:
         """Get all connection keys as JSON string.

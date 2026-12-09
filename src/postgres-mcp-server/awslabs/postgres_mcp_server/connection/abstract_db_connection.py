@@ -26,6 +26,15 @@ class AbstractDBConnection(ABC):
     # the synchronous startup path.
     requires_serving_loop: bool = False
 
+    # The target a connection was resolved to, as AWS reports it; set per
+    # instance by server.internal_create_connection (see __init__). Declared
+    # on the class so a spec'd test double exposes them too.
+    target_cluster_identifier: str = ''
+    target_endpoint: str = ''
+    target_port: Optional[int] = None
+    target_database: str = ''
+    target_rds_proxy_mode: Optional[str] = None
+
     def __init__(self, readonly: bool):
         """Initialize the database connection.
 
@@ -53,6 +62,16 @@ class AbstractDBConnection(ABC):
         # re-run the proxy lookup (a connection-map cache hit, or
         # get_database_connection_info).
         self._proxy_endpoint: Optional[str] = None
+        # The target this connection was resolved to, as AWS reports it, set
+        # by server.internal_create_connection. Used to answer a cache hit
+        # (response fields, port check) without re-resolving the target.
+        # target_endpoint is '' for RDS_API, which has no endpoint.
+        self.target_cluster_identifier: str = ''
+        self.target_endpoint: str = ''
+        self.target_port: Optional[int] = None
+        self.target_database: str = ''
+        # The rds_proxy mode the connection was built with; None for RDS_API.
+        self.target_rds_proxy_mode: Optional[str] = None
 
     @property
     def readonly_query(self) -> bool:
