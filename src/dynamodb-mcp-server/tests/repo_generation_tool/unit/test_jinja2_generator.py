@@ -302,6 +302,56 @@ class TestJinja2GeneratorGSIKeyBuilders:
         assert 'get_gsi_pk_prefix_score_index' in result
         assert 'get_gsi_sk_prefix_score_index' in result
 
+    def test_gsi_list_template_elements_cannot_break_out_of_literal(
+        self, generator, gsi_entity_config
+    ):
+        """Regression: a list GSI template cannot break the prefix helper literal.
+
+        The GSI prefix helpers get_gsi_pk_prefix_* / get_gsi_sk_prefix_* used to
+        render a multi-attribute (list) template through Jinja's default repr
+        into a double-quoted string literal. A list element with a single quote
+        (allowed by the key-template validator) made repr wrap that element in
+        double quotes, which closed the surrounding literal and could inject
+        following code into the generated module.
+
+        The fix is the "is not string" branch in those helpers: for a list
+        template they now return "", so a list never reaches a string literal.
+        (The fstring_literal filter hardens the single-string prefix path; it is
+        not what closes this list case.)
+
+        This test uses only harmless placeholder text. It never executes the
+        generated code; it only parses it, and asserts the module stays valid
+        Python and the list repr is not emitted into a literal.
+        """
+        import ast
+
+        # Harmless placeholder: a single quote and a stray brace in the literal
+        # part, next to a real {sort_key} field. No payload, no exec.
+        config = dict(gsi_entity_config)
+        config['fields'] = gsi_entity_config['fields'] + [
+            {'name': 'sort_key', 'type': 'string', 'required': True}
+        ]
+        config['gsi_mappings'] = [
+            {
+                'name': 'MultiAttrIndex',
+                'pk_template': ['STATUS#{status}'],
+                'sk_template': ["LIT'ERAL{sort_key}", 'PLAIN#{created_at}'],
+            }
+        ]
+
+        result = generator.generate_entity('UserAnalytics', config)
+
+        # The whole generated entity module must parse. Before the fix, the GSI
+        # prefix helper rendered the whole list via repr into a "..." literal,
+        # so the element's quotes ended the literal and broke the module.
+        ast.parse(result)
+
+        # The list repr must NOT be emitted inside the prefix helper literal.
+        assert '"[' not in result
+        # For a multi-attribute (list) template, the prefix helper has no
+        # static prefix, so it returns an empty string.
+        assert 'def get_gsi_sk_prefix_multi_attr_index' in result
+
     def test_generate_entity_without_gsi_mappings(self, generator):
         """Test that entities without GSI mappings don't generate GSI methods."""
         sample_entity_config = {
