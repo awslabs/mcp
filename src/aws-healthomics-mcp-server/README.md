@@ -240,6 +240,13 @@ The MCP server includes built-in workflow linting capabilities for validating WD
 4. **stdio only**:
    Linting is available only when the server runs over `stdio`. Over `streamable-http` or `sse` both lint tools return `{"status": "error", "format": ..., "message": ...}` without linting, because the linters resolve workflow imports from the local filesystem or the network. See [Local file paths](#local-file-paths).
 
+### What lint loads
+
+Over `stdio`, the lint tools load only the files submitted for linting:
+
+- **CWL:** `$include`, `$import`, `$mixin` and `run:` references load only files inside the lint tool's own temporary folder, which holds the submitted workflow or bundle. Any other reference (an outside path, a `../` path, a `file://` URI with a host, or a URL of any scheme, `http(s)` included) is not read or requested and is reported as a validation error. The fetcher's refusal does not repeat the reference; cwltool's own "undefined reference" message for a `run:` target does. `$schemas` documents are skipped (`--skip-schemas`). A multi-file CWL workflow is linted with `LintAHOWorkflowBundle`.
+- **WDL:** miniwdl runs with a reader that refuses every import with a URI scheme (`http(s)`, `file:` and the rest) without a request, and opens a local import only if its real path is inside the lint tool's temporary folder (single-file lint now has its own). The refusal text does not repeat the import; miniwdl's own "Failed to import" line does. `--no-outside-imports` is still passed, but miniwdl ignores it while the confined reader is in place; the runner refuses to lint if miniwdl's `check` stops using that reader, and it also confines miniwdl's fallback reader. The lint subprocess gets no stdin, so an import of `/dev/fd/0` cannot read the client's stream.
+
 ### Genomics File Discovery
 
 The MCP server includes a powerful genomics file search tool that helps users locate and discover genomics files across multiple storage systems:
@@ -699,13 +706,6 @@ Over `streamable-http` and `sse`, single- or multi-tenant, tools never read or w
 - **Output:** use an S3 `output_path`, or omit `output_path` to receive the result in the response.
 - **Path attempts are rejected, not probed:** a single-line absolute path, or a single-line relative path without whitespace ending in `.md`, `.wdl`, `.nf`, `.cwl`, `.zip`, `.json`, `.yml`, or `.yaml` (for example `main.wdl` or `docs/README.md`), returns an error. The server does not look at its filesystem to decide. Any other string, including multi-line workflow text and base64, is treated as inline content.
 - **Linting is unavailable:** `LintAHOWorkflowDefinition` and `LintAHOWorkflowBundle` return an error without linting.
-
-### What lint loads
-
-Over `stdio`, the lint tools load only the files submitted for linting:
-
-- **CWL:** `$include`, `$import`, `$mixin` and `run:` references load only files inside the lint tool's own temporary folder, which holds the submitted workflow or bundle. Any other reference (an outside path, a `../` path, a `file://` URI with a host, or a URL of any scheme, `http(s)` included) is not read or requested and is reported as a validation error. The fetcher's refusal does not repeat the reference; cwltool's own "undefined reference" message for a `run:` target does. `$schemas` documents are skipped (`--skip-schemas`). A multi-file CWL workflow is linted with `LintAHOWorkflowBundle`.
-- **WDL:** miniwdl runs with a reader that refuses every import with a URI scheme (`http(s)`, `file:` and the rest) without a request, and opens a local import only if its real path is inside the lint tool's temporary folder (single-file lint now has its own). The refusal text does not repeat the import; miniwdl's own "Failed to import" line does. `--no-outside-imports` is still passed, but miniwdl ignores it while the confined reader is in place; the runner refuses to lint if miniwdl's `check` stops using that reader, and it also confines miniwdl's fallback reader. The lint subprocess gets no stdin, so an import of `/dev/fd/0` cannot read the client's stream.
 
 ### Network bind configuration
 
