@@ -87,10 +87,18 @@ See [AWS documentation](https://docs.aws.amazon.com/securityagent/latest/usergui
 | Tool | Description |
 |------|-------------|
 | `start_security_scan` | Zip code, upload to S3, create review, start scan. Returns scan_id. |
+| `start_diff_scan` | Scan only the changes between `base_ref` and the working tree, with the full repository as context. Returns scan_id. |
 | `get_scan_status` | Poll scan progress |
 | `get_scan_findings` | Get findings from completed scan |
 | `list_scans` | List tracked scans |
 | `stop_scan` | Cancel a running scan |
+
+`start_diff_scan` runs `git diff` and `git archive` in the scanned repository and needs git 2.38 or
+later. It refuses a repository whose own config (`.git/config` or files it includes) defines filter
+drivers or a promisor remote, because those can run programs during the scan. Tools such as
+`git lfs install --local` and git-crypt write repository filter drivers. Filter drivers in your global
+or system config, such as a standard Git LFS install, are allowed. For a refused repository, use
+`start_security_scan` instead.
 
 ### Remediation
 
