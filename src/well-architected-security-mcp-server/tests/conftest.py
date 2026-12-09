@@ -44,15 +44,12 @@ def mock_resource_explorer_client(mock_boto3_session):
     mock_boto3_session.client.return_value = resource_explorer
 
     # Set up default responses
-    views_response = {
-        "Views": [
-            {
-                "ViewArn": "arn:aws:resource-explorer-2:us-east-1:123456789012:view/default-view",
-                "Filters": {"FilterString": ""},
-            }
-        ]
+    # list_views returns view ARNs; get_view returns the view details
+    view_arn = "arn:aws:resource-explorer-2:us-east-1:123456789012:view/default-view"
+    resource_explorer.list_views.return_value = {"Views": [view_arn]}
+    resource_explorer.get_view.return_value = {
+        "View": {"ViewArn": view_arn, "Filters": {"FilterString": ""}}
     }
-    resource_explorer.list_views.return_value = views_response
 
     # Set up paginator for list_resources
     paginator = mock.MagicMock()

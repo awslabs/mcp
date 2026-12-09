@@ -210,10 +210,12 @@ async def find_storage_resources(
 
         default_view = None
         # Find the default view
-        for view in views.get("Views", []):
-            print(f"[DEBUG:StorageSecurity] View: {view.get('ViewArn')}")
+        # list_views returns view ARNs (strings); get_view returns the filters
+        for view_arn in views.get("Views", []):
+            print(f"[DEBUG:StorageSecurity] View: {view_arn}")
+            view = resource_explorer.get_view(ViewArn=view_arn).get("View", {})
             if view.get("Filters", {}).get("FilterString", "") == "":
-                default_view = view.get("ViewArn")
+                default_view = view_arn
                 print(f"[DEBUG:StorageSecurity] Found default view: {default_view}")
                 break
 
