@@ -355,6 +355,9 @@ def _read_local_directory(path: str, max_size_bytes: Optional[int]) -> Dict[str,
         for filename in filenames:
             rel_path = os.path.relpath(os.path.join(root, filename), path)
             full_path = str(resolve_allowed_path(os.path.join(root, filename)))
+            if not os.path.isfile(full_path):
+                # A FIFO, socket or device in the folder: open() could block.
+                raise ValueError(f'Path is not a regular file: {full_path}')
 
             file_size = os.path.getsize(full_path)
             total_size += file_size

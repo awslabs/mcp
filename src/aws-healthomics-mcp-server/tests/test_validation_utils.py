@@ -402,7 +402,7 @@ class TestDetectReadmeInputType:
         finally:
             os.unlink(temp_path)
 
-    def test_detect_nonexistent_md_file_as_markdown(self, monkeypatch):
+    def test_detect_nonexistent_md_file_is_local_file_unless_unrestricted(self, monkeypatch):
         """A non-existent .md path is markdown only with unrestricted local access.
 
         Confined (the default) it is LOCAL_FILE without a filesystem probe, so
@@ -462,7 +462,7 @@ Run with default parameters.
         result = detect_readme_input_type('s3://bucket/readme.md')
         assert result == ReadmeInputType.S3_URI
 
-    def test_detect_markdown_content_looks_like_path_but_not_exists(self, monkeypatch):
+    def test_detect_missing_md_path_is_local_file_unless_unrestricted(self, monkeypatch):
         """A missing path-like .md is markdown only with unrestricted local access."""
         from awslabs.aws_healthomics_mcp_server.utils import local_file_access
 

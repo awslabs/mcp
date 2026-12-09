@@ -438,7 +438,9 @@ ERROR_LOCAL_PATH_NOT_ALLOWED = (
 ERROR_LOCAL_PATH_RELATIVE = (
     'Relative local paths are not accepted while only the default folder is allowed. '
     'Pass an absolute path inside {}. If the user sets '
-    f'{ALLOWED_LOCAL_DIRS_ENV}, relative paths resolve against its first folder.'
+    f'{ALLOWED_LOCAL_DIRS_ENV}, relative paths resolve against its first folder. '
+    'If the value is one line of inline text that only looks like a path, end it with '
+    'a newline to send it as inline content.'
 )
 ERROR_LOCAL_PATH_NETWORK = (
     'Network paths (values that start with two slashes or backslashes) are not read or '

@@ -76,6 +76,9 @@ _RELATIVE_PATH_PATTERN = re.compile(r'[A-Za-z0-9._~/\\-]+')
 # A file name ending such as ".py" or ".config" (letters only, so "1.0" is not one).
 _FILE_NAME_ENDING = re.compile(r'\.[A-Za-z]+$')
 
+# Folders whose files are system state, not workflow files; allowed, but logged.
+_SYSTEM_FOLDERS = tuple(Path(p) for p in ('/proc', '/sys', '/dev', '/etc', '/boot', '/run'))
+
 # Fail closed: disabled until server startup enables it for stdio.
 _local_file_access_allowed = False
 
@@ -175,6 +178,11 @@ def _usable_folder(configured: Path) -> Optional[Tuple[Path, Path]]:
             'List the folders that hold workflow files instead.'
         )
         return None
+    if any(resolved.is_relative_to(folder) for folder in _SYSTEM_FOLDERS):
+        logger.warning(
+            f'The allowed folder {str(resolved)!r} is a system folder, so tools may read '
+            'system files in it. Prefer a folder that holds only workflow files.'
+        )
     try:
         if Path.home().resolve().is_relative_to(resolved):
             logger.warning(

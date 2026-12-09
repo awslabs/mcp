@@ -25,12 +25,14 @@ holds a dummy canary file the server must never read (it is not a real secret).
 """
 
 import ast
+import asyncio
 import base64
 import io
 import json
 import os
 import pathlib
 import pytest
+import threading
 import zipfile
 from awslabs.aws_healthomics_mcp_server import consts
 from awslabs.aws_healthomics_mcp_server.tools import workflow_linting
@@ -1012,3 +1014,69 @@ def test_guarded_writer_checks_before_touching_disk(dirs, monkeypatch):
         write_svg_to_local('x', str(workdir / 'b' / 'x.svg'))
     assert not (workdir / 'a').exists()
     assert not (workdir / 'b').exists()
+
+
+# ---------------------------------------------------------------------------
+# Non-regular files (FIFOs) inside an allowed folder are refused, not opened
+# ---------------------------------------------------------------------------
+
+
+def _call_with_fifo_guard(fn, fifo, timeout=5.0):
+    """Run ``fn`` in a thread; if it is still blocked after ``timeout``, release and fail.
+
+    A reader blocked in open() on a FIFO is released by opening the FIFO for
+    writing, so a regression fails this test instead of hanging the suite.
+    """
+    outcome = {}
+
+    def target():
+        try:
+            outcome['value'] = fn()
+        except BaseException as e:  # noqa: BLE001 - reported to the test below
+            outcome['error'] = e
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        thread.join(timeout)
+        pytest.fail(f'blocked opening a FIFO: {fifo}')
+    return outcome
+
+
+def test_readme_that_is_a_fifo_is_refused_without_opening(dirs):
+    """A README path that is a FIFO inside an allowed folder is refused, not opened."""
+    workdir, _ = dirs
+    fifo = workdir / 'r.md'
+    os.mkfifo(fifo)
+    outcome = _call_with_fifo_guard(
+        lambda: asyncio.run(validate_readme_input(AsyncMock(), str(fifo))), fifo
+    )
+    assert isinstance(outcome.get('error'), ValueError), outcome
+    assert 'Path is not a regular file' in str(outcome['error'])
+
+
+def test_bundle_folder_with_a_fifo_is_refused_without_opening(dirs):
+    """A FIFO inside a workflow folder is refused; the folder walk does not open it."""
+    workdir, _ = dirs
+    bundle = workdir / 'bundle'
+    bundle.mkdir()
+    (bundle / 'main.wdl').write_text(SAMPLE_WDL)
+    fifo = bundle / 'pipe.wdl'
+    os.mkfifo(fifo)
+    outcome = _call_with_fifo_guard(lambda: _read_local_directory(str(bundle), None), fifo)
+    assert isinstance(outcome.get('error'), ValueError), outcome
+    assert 'Path is not a regular file' in str(outcome['error'])
+
+
+@pytest.mark.parametrize('folder', ['/proc', '/etc'])
+def test_system_folder_as_allowed_folder_logs_a_warning(monkeypatch, folder):
+    """Allowing a system folder such as /proc or /etc works but is logged."""
+    monkeypatch.delenv(consts.LOCAL_FILE_ACCESS_ENV, raising=False)
+    monkeypatch.setenv(consts.ALLOWED_LOCAL_DIRS_ENV, folder)
+    with patch.object(local_file_access, 'logger') as mock_logger:
+        configure_local_file_access('stdio')
+    assert local_file_access.get_allowed_local_dirs() == (pathlib.Path(folder).resolve(),)
+    warnings = ' '.join(call.args[0] for call in mock_logger.warning.call_args_list)
+    assert 'is a system folder' in warnings

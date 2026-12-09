@@ -14,6 +14,7 @@
 
 """Validation utilities for workflow management."""
 
+import os
 import posixpath
 from awslabs.aws_healthomics_mcp_server.consts import (
     ERROR_INVALID_SESSION_POLICY,
@@ -594,6 +595,12 @@ async def validate_readme_input(
             logger.error(str(e))
             await ctx.error(str(e))
             raise
+        if os.path.exists(resolved) and not os.path.isfile(resolved):
+            # A FIFO, device or folder: open() could block the server.
+            error_message = f'Path is not a regular file: {resolved}'
+            logger.error(error_message)
+            await ctx.error(error_message)
+            raise ValueError(error_message)
         logger.info(f'Reading README file: {resolved}')
         # Read file contents with proper error handling
         try:
