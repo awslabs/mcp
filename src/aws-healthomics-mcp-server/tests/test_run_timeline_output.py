@@ -497,9 +497,10 @@ class TestContentResolverRefactorRegression:
             detect_content_input_type,
         )
 
-        # Traversal paths should fall through to inline content, not raise
+        # A path-looking traversal value is reported as a path, so the reader
+        # refuses it (it is never used as inline text).
         result = detect_content_input_type('../../../etc/passwd')
-        assert result == ContentInputType.INLINE_CONTENT
+        assert result == ContentInputType.LOCAL_FILE
 
     def test_s3_uri_validation_via_shared_import(self):
         """S3 URI format validation still works through path_utils.validate_s3_uri_format."""
