@@ -14,8 +14,12 @@
 # ruff: noqa: D101, D102, D103
 """Tests for path validation."""
 
+import importlib
+import ntpath
 import os
 import pytest
+import types
+from awslabs.sagemaker_ai_mcp_server import path_validation
 from awslabs.sagemaker_ai_mcp_server.path_validation import validate_file_read_path
 
 
@@ -137,3 +141,123 @@ class TestValidateFileReadPath:
         """Test that ~ paths are rejected as non-absolute."""
         with pytest.raises(ValueError, match='Path must be absolute'):
             validate_file_read_path('~/.aws/credentials')
+
+
+class TestWindowsPathForms:
+    r"""Windows spellings that os.path.realpath keeps, and that bypassed the blocklist.
+
+    The tests run on any OS: the check is a pure string check on the resolved path.
+    """
+
+    @pytest.mark.parametrize(
+        'path',
+        [
+            'C:\\Users\\me\\params.json',
+            'c:\\work\\my-cluster-params.json',
+            'Z:\\share\\params.json',
+        ],
+    )
+    def test_plain_drive_paths_accepted(self, path):
+        assert path_validation._is_plain_windows_drive_path(path)
+
+    @pytest.mark.parametrize(
+        'path',
+        [
+            # Extended-length prefix: any user can open the file this way.
+            '\\\\?\\C:\\Users\\me\\.aws\\sso\\cache\\token.json',
+            '//?/C:/Users/me/.aws/sso/cache/token.json',
+            '\\\\?\\UNC\\localhost\\C$\\Users\\me\\.aws\\sso\\cache\\token.json',
+            # Device prefix.
+            '\\\\.\\C:\\Users\\me\\.aws\\sso\\cache\\token.json',
+            # UNC admin shares.
+            '\\\\localhost\\C$\\Users\\me\\.aws\\sso\\cache\\token.json',
+            '\\\\127.0.0.1\\C$\\Users\\me\\.aws\\sso\\cache\\token.json',
+            '\\\\server\\share\\params.json',
+            # NT object namespace.
+            '\\??\\C:\\Users\\me\\.aws\\sso\\cache\\token.json',
+            # NTFS alternate data streams.
+            'C:\\Users\\me\\params.json:hidden',
+            'C:\\Users\\me\\.aws::$INDEX_ALLOCATION\\sso\\cache\\token.json',
+            # Drive-relative and rooted forms.
+            'C:params.json',
+            '\\Users\\me\\params.json',
+        ],
+    )
+    def test_prefixed_or_non_local_paths_rejected(self, path):
+        assert not path_validation._is_plain_windows_drive_path(path)
+
+    @pytest.mark.parametrize(
+        'path, error',
+        [
+            ('C:\\Users\\me\\.aws\\sso\\cache\\token.json', 'sensitive directory'),
+            ('C:\\USERS\\ME\\.AWS\\sso\\cache\\token.json', 'sensitive directory'),
+            ('\\\\?\\C:\\Users\\me\\.aws\\sso\\cache\\token.json', 'local drive path'),
+            ('\\\\localhost\\C$\\Users\\me\\.aws\\sso\\cache\\token.json', 'local drive path'),
+            ('\\\\127.0.0.1\\C$\\Users\\me\\.ssh\\config', 'local drive path'),
+            ('\\\\.\\C:\\Users\\me\\.aws\\sso\\cache\\token.json', 'local drive path'),
+        ],
+    )
+    def test_reported_variants_blocked_with_windows_path_rules(self, monkeypatch, path, error):
+        """Run the reported bypass paths through ntpath, as on Windows."""
+        fake_os = types.SimpleNamespace(path=ntpath, sep='\\', name='nt')
+        monkeypatch.setattr(path_validation, 'os', fake_os)
+        monkeypatch.setattr(path_validation, '_IS_WINDOWS', True)
+        monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
+        monkeypatch.setattr(
+            path_validation,
+            'BLOCKED_READ_DIRS',
+            ('C:\\Users\\me\\.aws', 'C:\\Users\\me\\.ssh'),
+        )
+        with pytest.raises(ValueError, match=error):
+            validate_file_read_path(path)
+
+    def test_plain_windows_path_allowed_with_windows_path_rules(self, monkeypatch):
+        fake_os = types.SimpleNamespace(path=ntpath, sep='\\', name='nt')
+        monkeypatch.setattr(path_validation, 'os', fake_os)
+        monkeypatch.setattr(path_validation, '_IS_WINDOWS', True)
+        monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
+        monkeypatch.setattr(path_validation, 'BLOCKED_READ_DIRS', ('C:\\Users\\me\\.aws',))
+        path = 'C:\\Users\\me\\work\\my-cluster-params.json'
+        assert validate_file_read_path(path) == path
+
+    def test_windows_rejects_non_drive_resolved_path(self, monkeypatch):
+        """On Windows, a resolved path without a drive letter is refused."""
+        monkeypatch.setattr(path_validation, '_IS_WINDOWS', True)
+        with pytest.raises(ValueError, match='local drive path'):
+            validate_file_read_path('/tmp/params.json')
+
+
+class TestCaseInsensitiveFileSystems:
+    """macOS and Windows file systems ignore case, so ~/.AWS is ~/.aws."""
+
+    def test_upper_case_sensitive_dir_blocked(self, monkeypatch):
+        monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
+        home = os.path.expanduser('~')
+        with pytest.raises(ValueError, match='sensitive directory'):
+            validate_file_read_path(os.path.join(home, '.AWS', 'sso', 'cache', 'token.json'))
+
+    def test_upper_case_sensitive_file_blocked(self, monkeypatch):
+        monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
+        with pytest.raises(ValueError, match='sensitive'):
+            validate_file_read_path(os.path.realpath('/etc/passwd').upper())
+
+
+class TestSymlinkedSensitiveDir:
+    """A blocked directory that is itself a symlink blocks its target too."""
+
+    def test_target_of_symlinked_aws_dir_blocked(self, tmp_path, monkeypatch):
+        real_aws = tmp_path / 'dotfiles' / 'aws'
+        (real_aws / 'sso' / 'cache').mkdir(parents=True)
+        home = tmp_path / 'home'
+        home.mkdir()
+        (home / '.aws').symlink_to(real_aws)
+        monkeypatch.setenv('HOME', str(home))
+        try:
+            importlib.reload(path_validation)
+            with pytest.raises(ValueError, match='sensitive directory'):
+                path_validation.validate_file_read_path(
+                    str(real_aws / 'sso' / 'cache' / 'token.json')
+                )
+        finally:
+            monkeypatch.undo()
+            importlib.reload(path_validation)

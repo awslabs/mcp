@@ -28,6 +28,7 @@ from awslabs.sagemaker_ai_mcp_server.consts import (
 )
 from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.hyperpod_stack_handler import (
     HyperPodStackHandler,
+    validate_template_params,
 )
 from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.models import (
     DeleteStackResponse,
@@ -1261,3 +1262,79 @@ class TestHyperPodStackHandler:
             )
             assert result.isError
             assert 'Failed to delete stack' in result.content[0].text
+
+
+CANARY = 'CANARY-FAKE-TOKEN'
+
+
+class TestValidateTemplateParams:
+    """Tests for validate_template_params."""
+
+    def test_valid_params_accepted(self):
+        params = [
+            {'ParameterKey': 'HyperPodClusterName', 'ParameterValue': 'test-cluster'},
+            {'ParameterKey': 'Stage', 'UsePreviousValue': True},
+        ]
+        assert validate_template_params(params) == params
+
+    def test_empty_list_accepted(self):
+        assert validate_template_params([]) == []
+
+    @pytest.mark.parametrize(
+        'content',
+        [
+            {'startUrl': 'https://example.awsapps.com/start', 'accessToken': CANARY},
+            CANARY,
+            [CANARY],
+            [{'accessToken': CANARY}],
+            [{'ParameterKey': 'A', 'ParameterValue': {'nested': CANARY}}],
+            [{'ParameterKey': 'A', 'ParameterValue': 'x', 'Extra': CANARY}],
+            [{'ParameterKey': 'A', 'UsePreviousValue': CANARY}],
+            [{'ParameterKey': 1, 'ParameterValue': CANARY}],
+        ],
+    )
+    def test_invalid_params_rejected_without_echo(self, content):
+        with pytest.raises(ValueError) as exc_info:
+            validate_template_params(content)
+        assert CANARY not in str(exc_info.value)
+        assert 'params_file must contain' in str(exc_info.value)
+
+
+class TestDeployParamsFileContentNotEchoed:
+    """A params_file that is not a parameters file must not reach boto3 or the tool result."""
+
+    @pytest.mark.asyncio
+    async def test_json_object_params_file_rejected_without_echo(self, tmp_path):
+        params_file = tmp_path / 'not-params.json'
+        params_file.write_text(json.dumps({'accessToken': CANARY}))
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            with pytest.raises(ValueError) as exc_info:
+                await handler.manage_hyperpod_stacks(
+                    ctx=MagicMock(spec=Context),
+                    operation='deploy',
+                    stack_name='repro',
+                    region_name='us-east-1',
+                    params_file=str(params_file),
+                )
+        mock_deploy.assert_not_called()
+        assert CANARY not in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_non_json_params_file_rejected_without_echo(self, tmp_path):
+        params_file = tmp_path / 'not-json.json'
+        params_file.write_text(f'[default]\naws_secret_access_key = {CANARY}\n')
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            with pytest.raises(ValueError) as exc_info:
+                await handler.manage_hyperpod_stacks(
+                    ctx=MagicMock(spec=Context),
+                    operation='deploy',
+                    stack_name='repro',
+                    region_name='us-east-1',
+                    params_file=str(params_file),
+                )
+        mock_deploy.assert_not_called()
+        assert CANARY not in str(exc_info.value)

@@ -44,8 +44,44 @@ from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.models import (
 from mcp.server.mcpserver import Context
 from mcp.types import TextContent
 from pydantic import Field, validate_call
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from yaml.loader import SafeLoader  # type: ignore
+
+
+# Members of the CloudFormation Parameter shape and their JSON types.
+_CFN_PARAMETER_MEMBER_TYPES: Dict[str, type] = {
+    'ParameterKey': str,
+    'ParameterValue': str,
+    'UsePreviousValue': bool,
+    'ResolvedValue': str,
+}
+
+
+def _is_cfn_parameter(item: Any) -> bool:
+    """Return True if item is a CloudFormation Parameter object."""
+    if not isinstance(item, dict) or not isinstance(item.get('ParameterKey'), str):
+        return False
+    return all(
+        key in _CFN_PARAMETER_MEMBER_TYPES and isinstance(value, _CFN_PARAMETER_MEMBER_TYPES[key])
+        for key, value in item.items()
+    )
+
+
+def validate_template_params(template_params: Any) -> List[dict]:
+    """Check that the params_file content is a list of CloudFormation parameters.
+
+    The error never quotes the file content. botocore's ParamValidationError
+    quotes the value it rejects, so passing any other JSON through to
+    create_stack would return that file's content in the tool result.
+    """
+    if not isinstance(template_params, list) or not all(
+        _is_cfn_parameter(item) for item in template_params
+    ):
+        raise ValueError(
+            'params_file must contain a JSON list of objects with a string "ParameterKey" '
+            'and a string "ParameterValue"'
+        )
+    return template_params
 
 
 # Custom YAML loader for CloudFormation templates
@@ -358,7 +394,7 @@ class HyperPodStackHandler:
 
                 validated_path = validate_file_read_path(params_file)
                 with open(validated_path, 'r') as f:
-                    template_params = json.load(f)
+                    template_params = validate_template_params(json.load(f))
 
                 return await self._deploy_stack(
                     ctx=ctx,

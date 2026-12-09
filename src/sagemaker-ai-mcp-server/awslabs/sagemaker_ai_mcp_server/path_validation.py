@@ -12,9 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Path validation to prevent reading sensitive files."""
+"""Path validation to prevent reading sensitive files.
+
+This is a best-effort guard against accidental misuse, such as a model
+mistakenly pointing ``params_file`` at ``~/.aws``. It is not an access control:
+the path comes from the tool call, so it cannot stop a model that has been
+steered. Restrict what the server can reach by how it is run (omit
+``--allow-write``, scope its credentials, keep tool approval on in the MCP host,
+or run it in a sandbox).
+"""
 
 import os
+import re
+import sys
 from loguru import logger
 
 
@@ -45,14 +55,21 @@ BLOCKED_FILENAMES: frozenset[str] = frozenset(
     }
 )
 
-# Directory prefixes (resolved) that must never be read from.
+# Directory prefixes that must never be read from. Every entry is resolved with
+# os.path.realpath so it compares equal to the resolved path under test, also
+# when the directory itself is a symlink (for example ~/.aws linked elsewhere).
 _HOME = os.path.realpath(os.path.expanduser('~'))
-BLOCKED_READ_DIRS: tuple[str, ...] = (
-    os.path.join(_HOME, '.aws'),
-    os.path.join(_HOME, '.ssh'),
-    os.path.join(_HOME, '.gnupg'),
-    os.path.join(_HOME, '.docker'),
-    '/proc',
+BLOCKED_READ_DIRS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        os.path.realpath(d)
+        for d in (
+            os.path.join(_HOME, '.aws'),
+            os.path.join(_HOME, '.ssh'),
+            os.path.join(_HOME, '.gnupg'),
+            os.path.join(_HOME, '.docker'),
+            '/proc',
+        )
+    )
 )
 
 # Exact file paths that must never be read.
@@ -61,12 +78,41 @@ BLOCKED_READ_FILES: tuple[str, ...] = (
     os.path.realpath('/etc/passwd'),
 )
 
+_IS_WINDOWS: bool = os.name == 'nt'
+
+# macOS and Windows file systems are case-insensitive by default, so "~/.AWS"
+# and "~/.aws" name the same directory there. os.path.normcase only folds case
+# on Windows, so fold explicitly on macOS as well.
+_CASE_INSENSITIVE_FS: bool = sys.platform in ('darwin', 'win32')
+
+# A plain local drive path such as C:\Users\me\params.json. A colon after the
+# drive would name an NTFS alternate data stream, so none is allowed.
+_WINDOWS_DRIVE_PATH = re.compile(r'[A-Za-z]:\\[^:]*')
+
+
+def _normalize(path: str) -> str:
+    normalized = os.path.normcase(path)
+    return normalized.casefold() if _CASE_INSENSITIVE_FS else normalized
+
+
+def _is_plain_windows_drive_path(path: str) -> bool:
+    r"""Return True if path is a plain drive-letter path such as C:\dir\file.json.
+
+    Windows has other spellings for the same file: the extended-length prefix
+    (\\?\C:\...), the device prefix (\\.\C:\...) and UNC paths, including admin
+    shares (\\localhost\C$\...). os.path.realpath keeps such a prefix when the
+    input has one, so the resolved path would not start with any blocked
+    directory even when it names a file inside one.
+    """
+    return _WINDOWS_DRIVE_PATH.fullmatch(path) is not None
+
 
 def validate_file_read_path(file_path: str) -> str:
     """Validate a file path before reading.
 
     Ensures the path is absolute, resolves symlinks and traversals,
-    and blocks access to sensitive directories and filenames.
+    and blocks access to sensitive directories and filenames. On Windows,
+    only plain local drive paths are accepted (no UNC or extended-length prefixes).
 
     Args:
         file_path: The path to validate.
@@ -82,15 +128,25 @@ def validate_file_read_path(file_path: str) -> str:
 
     resolved = os.path.realpath(os.path.expanduser(file_path))
 
+    # On Windows, accept only plain local drive paths; see _is_plain_windows_drive_path.
+    if _IS_WINDOWS and not _is_plain_windows_drive_path(resolved):
+        logger.warning('[security] Blocked read of non-local Windows path: {}', file_path)
+        raise ValueError(
+            f'Path must be a local drive path such as C:\\dir\\params.json, got: {file_path}'
+        )
+
+    candidate = _normalize(resolved)
+
     # Check blocked directories
     for blocked_dir in BLOCKED_READ_DIRS:
-        if resolved == blocked_dir or resolved.startswith(blocked_dir + os.sep):
+        blocked = _normalize(blocked_dir)
+        if candidate == blocked or candidate.startswith(blocked + os.sep):
             logger.warning('[security] Blocked read from sensitive directory: {}', file_path)
             raise ValueError(f'Reading from sensitive directory is not allowed: {file_path}')
 
     # Check blocked exact file paths
     for blocked_file in BLOCKED_READ_FILES:
-        if resolved == blocked_file:
+        if candidate == _normalize(blocked_file):
             logger.warning('[security] Blocked read of sensitive system file: {}', file_path)
             raise ValueError(f'Reading sensitive system file is not allowed: {file_path}')
 
