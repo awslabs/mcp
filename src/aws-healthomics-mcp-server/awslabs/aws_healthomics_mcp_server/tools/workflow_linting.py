@@ -37,6 +37,8 @@ from typing import Any, Dict, List, Optional, Union
 
 
 LINTER_TIMEOUT_SECONDS = 30
+# Line width for the linters' own message wrapping (schema-salad's default).
+LINTER_OUTPUT_COLUMNS = 100
 
 
 def _run_linter_module(module: str, args: List[str]) -> subprocess.CompletedProcess:
@@ -53,6 +55,11 @@ def _run_linter_module(module: str, args: List[str]) -> subprocess.CompletedProc
         The completed process, with captured text output
     """
     safe_path_flag = ['-P'] if sys.version_info >= (3, 11) else []
+    # schema-salad wraps cwltool's messages at $COLUMNS. Once the process has
+    # imported GNU readline, its C environment holds COLUMNS=<terminal width>,
+    # which a child inherits without os.environ showing it. Pass an explicit
+    # environment with a fixed width, so the same input gives the same text.
+    env = {**os.environ, 'COLUMNS': str(LINTER_OUTPUT_COLUMNS)}
     with tempfile.TemporaryDirectory() as run_dir:
         return subprocess.run(  # nosec B603 - safe: hardcoded cmd, no shell, timeout
             [sys.executable, *safe_path_flag, '-m', module, *args],
@@ -63,6 +70,7 @@ def _run_linter_module(module: str, args: List[str]) -> subprocess.CompletedProc
             text=True,
             timeout=LINTER_TIMEOUT_SECONDS,
             cwd=run_dir,
+            env=env,
         )
 
 

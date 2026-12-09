@@ -220,6 +220,20 @@ async def test_other_schemes_are_refused(url):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('columns', ['40', '80'])
+async def test_refusal_text_does_not_depend_on_columns(monkeypatch, columns):
+    """The lint text wraps at a fixed width, whatever $COLUMNS the server has.
+
+    GNU readline sets COLUMNS to the terminal width once imported (pdb imports
+    it under pytest), and a narrower width used to split "undefined reference
+    to" across lines.
+    """
+    monkeypatch.setenv('COLUMNS', columns)
+    result = await _lint('definition', _document('run', 'https://127.0.0.1:9/x.cwl'))
+    assert 'undefined reference to' in result['raw_output'], result['raw_output'][-400:]
+
+
+@pytest.mark.asyncio
 async def test_references_inside_the_bundle_still_work():
     """A run: reference between files of the same bundle still validates."""
     result = await workflow_linting.lint_workflow_bundle(
