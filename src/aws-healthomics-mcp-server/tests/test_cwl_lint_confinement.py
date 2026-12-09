@@ -293,6 +293,46 @@ def test_fetcher_serves_cached_text(tmp_path):
     assert fetcher.check_exists('file:///elsewhere/cached.yml')
 
 
+def test_fetcher_checks_four_slash_file_urls_as_opened(tmp_path, outside):
+    """A file://// URL is checked as the absolute path DefaultFetcher opens for it."""
+    from schema_salad.exceptions import ValidationException
+    from schema_salad.fetcher import DefaultFetcher
+
+    root = tmp_path / 'root'
+    root.mkdir()
+    (root / 'inner.yml').write_text('ok: 1\n')
+    fetcher = cwl_confined_lint.make_fetcher_class(os.path.realpath(root))({}, None)
+    inside_url = 'file:///' + os.path.realpath(root / 'inner.yml')
+    outside_url = 'file:///' + os.path.realpath(outside / 'hint.yml')
+    assert inside_url.startswith('file:////') and outside_url.startswith('file:////')
+    assert fetcher.fetch_text(inside_url) == 'ok: 1\n'
+    assert fetcher.check_exists(inside_url)
+    # DefaultFetcher reads the outside file at this URL; the confined one refuses it.
+    assert MARK in DefaultFetcher({}, None).fetch_text(outside_url)
+    with pytest.raises(ValidationException) as excinfo:
+        fetcher.fetch_text(outside_url)
+    assert str(excinfo.value) == cwl_confined_lint.REFUSED_MESSAGE
+    assert not fetcher.check_exists(outside_url)
+
+
+def test_fetcher_refuses_relative_file_urls(tmp_path, outside, monkeypatch):
+    """A file: URL with a relative path is refused, not resolved against the working folder."""
+    from schema_salad.exceptions import ValidationException
+    from schema_salad.fetcher import DefaultFetcher
+
+    root = tmp_path / 'root'
+    root.mkdir()
+    fetcher = cwl_confined_lint.make_fetcher_class(os.path.realpath(root))({}, None)
+    monkeypatch.chdir(outside)
+    for url in ('file:hint.yml', 'file:../outside/hint.yml'):
+        # DefaultFetcher opens these relative to the working folder.
+        assert MARK in DefaultFetcher({}, None).fetch_text(url)
+        with pytest.raises(ValidationException) as excinfo:
+            fetcher.fetch_text(url)
+        assert str(excinfo.value) == cwl_confined_lint.REFUSED_MESSAGE
+        assert not fetcher.check_exists(url)
+
+
 def test_runner_usage_error():
     """The runner refuses to start without --confine-root."""
     assert cwl_confined_lint.main(['--validate', 'x.cwl']) == 2
