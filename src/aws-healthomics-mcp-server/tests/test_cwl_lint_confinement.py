@@ -516,6 +516,7 @@ def test_wdl_fallback_reader_is_confined_too(monkeypatch, tmp_path):
 
     for module, name in (
         (WDL.CLI, 'make_read_source'),
+        (WDL.CLI, 'read_source_default'),
         (WDL.Tree, 'read_source_default'),
         (WDL, 'read_source_default'),
     ):
@@ -523,7 +524,12 @@ def test_wdl_fallback_reader_is_confined_too(monkeypatch, tmp_path):
     root = os.path.realpath(tmp_path)
     (tmp_path / 'inner.wdl').write_text(WDL_TASK)
     assert wdl_confined_lint.install(root)
-    for reader in (WDL.Tree.read_source_default, WDL.read_source_default):
+    assert WDL.CLI.read_source_default is WDL.Tree.read_source_default
+    for reader in (
+        WDL.Tree.read_source_default,
+        WDL.read_source_default,
+        WDL.CLI.read_source_default,
+    ):
         with pytest.raises(PermissionError, match='not loaded during lint'):
             asyncio.run(reader('http://127.0.0.1:9/x.wdl', [], None))
         with pytest.raises(PermissionError, match='not loaded during lint'):
@@ -574,3 +580,24 @@ def test_wdl_lint_always_runs_the_confined_runner(monkeypatch, tmp_path):
             ],
         )
     ]
+
+
+def test_cwl_fetcher_does_not_resolve_an_outside_path(tmp_path, outside, monkeypatch):
+    """The CWL fetcher refuses an outside file: URL before calling realpath on it."""
+    from schema_salad.exceptions import ValidationException
+
+    (tmp_path / 'root').mkdir()
+    root = os.path.realpath(tmp_path / 'root')
+    fetcher = cwl_confined_lint.make_fetcher_class(root)({}, None)
+    resolved = []
+    real_realpath = os.path.realpath
+
+    def recording_realpath(path, *args, **kwargs):
+        resolved.append(path)
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(cwl_confined_lint.os.path, 'realpath', recording_realpath)
+    with pytest.raises(ValidationException):
+        fetcher.fetch_text((outside / 'hint.yml').as_uri())
+    assert not fetcher.check_exists((outside / 'hint.yml').as_uri())
+    assert not any(str(outside) in path for path in resolved), resolved

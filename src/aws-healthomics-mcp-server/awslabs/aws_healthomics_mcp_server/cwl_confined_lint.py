@@ -50,13 +50,20 @@ def file_url_path(url: str) -> str:
     return urllib.request.url2pathname(path)
 
 
-def is_inside(path: str, root: str) -> bool:
-    """Return whether ``path`` resolves (following symlinks) inside ``root``."""
-    resolved = os.path.realpath(path)
+def _under(path: str, root: str) -> bool:
     try:
-        return os.path.commonpath([resolved, root]) == root
+        return os.path.commonpath([path, root]) == root
     except ValueError:  # different drives on Windows
         return False
+
+
+def is_inside(path: str, root: str) -> bool:
+    """Return whether ``path`` is inside ``root``, as written and after following symlinks.
+
+    The text check runs first, so an outside path is never resolved (``realpath``
+    stats each component, and on Windows could open a network share).
+    """
+    return _under(os.path.normpath(path), root) and _under(os.path.realpath(path), root)
 
 
 def is_allowed_url(url: str, root: str) -> bool:

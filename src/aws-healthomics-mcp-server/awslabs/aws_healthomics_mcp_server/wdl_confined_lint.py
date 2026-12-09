@@ -99,8 +99,8 @@ def install(root: str) -> bool:
     """Confine miniwdl's import readers to ``root``; return False if that is not possible.
 
     Replaces ``WDL.CLI.make_read_source`` (what ``check`` calls) and
-    ``WDL.Tree.read_source_default`` and ``WDL.read_source_default`` (what
-    miniwdl falls back to when no reader is passed). Returns False, so the caller
+    ``WDL.Tree.read_source_default``, ``WDL.read_source_default`` and the copy
+    ``WDL.CLI`` imports (what miniwdl falls back to when no reader is passed). Returns False, so the caller
     refuses to lint, unless ``WDL.CLI.check`` still names ``make_read_source``.
     """
     import WDL
@@ -117,6 +117,8 @@ def install(root: str) -> bool:
     confined = make_confined_read_source(root)
     setattr(WDL.Tree, 'read_source_default', confined)
     setattr(WDL, 'read_source_default', confined)
+    # WDL.CLI imports read_source_default by name; confine that copy too.
+    setattr(WDL.CLI, 'read_source_default', confined)
     return True
 
 
