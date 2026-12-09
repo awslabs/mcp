@@ -1113,16 +1113,38 @@ def create_cluster(
 
         internal_create_express_cluster(cluster_identifier, region)
 
-        properties = internal_get_cluster_properties(
-            cluster_identifier=cluster_identifier, region=region
-        )
-
-        setup_aurora_iam_policy_for_current_user(
-            db_user=properties['MasterUsername'],
-            cluster_resource_id=properties['DbClusterResourceId'],
-            cluster_region=region,
-        )
-
+        # From here on the cluster exists and is billing. Any failure must
+        # still say so, rather than surface as a bare tool error.
+        created_id = cluster_identifier.lower()
+        try:
+            properties = internal_get_cluster_properties(
+                cluster_identifier=cluster_identifier, region=region
+            )
+            created_id = str(properties.get('DBClusterIdentifier') or created_id).lower()
+            setup_aurora_iam_policy_for_current_user(
+                db_user=properties['MasterUsername'],
+                cluster_resource_id=properties['DbClusterResourceId'],
+                cluster_region=region,
+            )
+        except Exception as e:
+            logger.exception(f'create_cluster: express cluster created but setup failed: {e}')
+            return json.dumps(
+                {
+                    'status': 'Completed',
+                    'cluster_identifier': created_id,
+                    'message': 'Express cluster creation completed, but setup failed',
+                    'connection': 'not_saved',
+                    'reason': f'{type(e).__name__}: {e}',
+                    'next_steps': (
+                        f"Cluster '{created_id}' was created and is running, but setting up "
+                        'IAM database access failed. Grant the server identity the IAM '
+                        'permissions create_cluster needs (see README), or delete the '
+                        'cluster if it is not needed.'
+                    ),
+                },
+                indent=2,
+                default=str,
+            )
         result: Dict[str, Any] = {
             'status': 'Completed',
             'cluster_identifier': str(
@@ -1227,6 +1249,7 @@ def create_cluster_worker(
     global async_job_status
     global async_job_status_lock
 
+    created_id = ''
     try:
         cluster_result = internal_create_serverless_cluster(
             region=region,
@@ -1235,13 +1258,14 @@ def create_cluster_worker(
             database_name=database,
             enable_iam_auth=enable_iam_auth,
         )
+        # The cluster exists from here on; a later failure must say so.
+        created_id = str(cluster_result.get('DBClusterIdentifier') or cluster_identifier).lower()
 
         setup_aurora_iam_policy_for_current_user(
             db_user=cluster_result['MasterUsername'],
             cluster_resource_id=cluster_result['DbClusterResourceId'],
             cluster_region=region,
         )
-
         resolved_cluster_id = str(
             cluster_result.get('DBClusterIdentifier') or cluster_identifier
         ).lower()
@@ -1270,10 +1294,16 @@ def create_cluster_worker(
             async_job_status_lock.release()
     except Exception as e:
         logger.exception(f'create_cluster_worker failed with {e}')
+        message = str(e)
+        if created_id:
+            message = (
+                f"Cluster '{created_id}' was created and is still running (delete it if it "
+                f'is not needed), but a later step failed: {type(e).__name__}: {e}'
+            )
         try:
             async_job_status_lock.acquire()
             async_job_status[job_id]['state'] = 'failed'
-            async_job_status[job_id]['result'] = str(e)
+            async_job_status[job_id]['result'] = message
         finally:
             async_job_status_lock.release()
 

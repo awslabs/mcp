@@ -1171,12 +1171,22 @@ def setup_aurora_iam_policy_for_current_user(
                     marker = '  → ' if policy['PolicyArn'] == policy_arn else '    '
                     logger.debug(f'{marker}{policy["PolicyName"]}')
 
-            except iam.exceptions.AccessDeniedException:
-                # 🔵 MODIFIED: Graceful handling of permission denied
+            except iam.exceptions.NoSuchEntityException:
+                logger.exception(f"\n❌ Role '{current_role}' not found")
+                raise
+            except ClientError as e:
+                # The IAM client models no AccessDeniedException: access denied
+                # arrives as a plain ClientError. Tolerate only that; anything
+                # else (throttling, service errors) surfaces unchanged.
+                if e.response.get('Error', {}).get('Code') not in _ACCESS_DENIED_CODES:
+                    raise
                 logger.exception(
                     f"\n❌ Access Denied: Cannot attach policy to role '{current_role}'"
                 )
-                logger.error("   Your session does not have 'iam:AttachRolePolicy' permission")
+                logger.error(
+                    "   Your session lacks 'iam:ListAttachedRolePolicies' or "
+                    "'iam:AttachRolePolicy' on this role"
+                )
                 logger.info(f'\n✓ Policy created successfully: {policy_arn}')
                 logger.info('   But could not be attached automatically.')
                 logger.info('\n📋 MANUAL STEPS REQUIRED:')
@@ -1195,10 +1205,6 @@ def setup_aurora_iam_policy_for_current_user(
 
                 # Return policy ARN even though not attached
                 return policy_arn
-
-            except iam.exceptions.NoSuchEntityException:
-                logger.exception(f"\n❌ Role '{current_role}' not found")
-                raise
 
         return policy_arn
 

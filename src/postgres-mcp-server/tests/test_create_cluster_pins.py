@@ -257,3 +257,56 @@ def test_failure_while_saving_still_reports_the_created_cluster(fake_aws):
     assert result['connection'] == 'not_saved'
     assert 'ThrottlingException' in result['reason']
     assert server.db_connection_map.list_connections() == []
+
+
+class TestFailureAfterTheClusterExists:
+    """Bug 2: a failure after the cluster was created still says it exists."""
+
+    def test_express_setup_failure_reports_the_created_cluster(self, fake_aws):
+        """An IAM error after the express cluster exists returns Completed, not a tool error."""
+        fake_aws.rds.add_express_cluster('Exp1')
+        denied = client_error('AccessDenied', 'GetPolicy')
+        with (
+            patch.object(server, 'internal_create_express_cluster'),
+            patch.object(server, 'setup_aurora_iam_policy_for_current_user', side_effect=denied),
+        ):
+            result = json.loads(
+                server.create_cluster(
+                    region=REGION, cluster_identifier='Exp1', with_express_configuration=True
+                )
+            )
+        assert result['status'] == 'Completed'
+        assert result['cluster_identifier'] == 'exp1'
+        assert result['connection'] == 'not_saved'
+        assert 'AccessDenied' in result['reason']
+        assert result['next_steps'].startswith(
+            "Cluster 'exp1' was created and is running, but setting up IAM database access failed."
+        )
+        assert server.db_connection_map.list_connections() == []
+
+    def test_serverless_setup_failure_says_the_cluster_is_running(self, fake_aws):
+        """The job fails, and its result says the cluster exists and is billing."""
+        props = fake_aws.rds.add_aurora_cluster('NewCluster')
+        server.async_job_status['job-3'] = {'state': 'pending', 'result': None}
+        with (
+            patch.object(server, 'internal_create_serverless_cluster', return_value=props),
+            patch.object(
+                server,
+                'setup_aurora_iam_policy_for_current_user',
+                side_effect=client_error('AccessDenied', 'GetPolicy'),
+            ),
+        ):
+            server.create_cluster_worker(
+                job_id='job-3',
+                region=REGION,
+                cluster_identifier='NewCluster',
+                engine_version='17.5',
+                database='postgres',
+            )
+        status = server.get_job_status('job-3')
+        assert status['state'] == 'failed'
+        assert status['result'].startswith(
+            "Cluster 'newcluster' was created and is still running (delete it if it is not "
+            'needed), but a later step failed: '
+        )
+        assert 'AccessDenied' in status['result']
