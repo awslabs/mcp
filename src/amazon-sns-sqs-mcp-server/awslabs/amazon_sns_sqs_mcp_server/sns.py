@@ -40,10 +40,11 @@ def create_topic_override(mcp: MCPServer, sns_client_getter: BOTO3_CLIENT_GETTER
             'Attributes': attributes.copy(),  # Create a copy to avoid modifying the original
         }
 
-        # Set FIFO topic attributes if name ends with .fifo
+        # Set FIFO topic attributes if name ends with .fifo, keeping a caller-supplied
+        # FifoThroughputScope
         if name.endswith('.fifo'):
             create_params['Attributes']['FifoTopic'] = 'true'
-            create_params['Attributes']['FifoThroughputScope'] = 'MessageGroup'
+            create_params['Attributes'].setdefault('FifoThroughputScope', 'MessageGroup')
 
         # Add MCP server version tag
         tags_copy = tags.copy()
