@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `read_document` now says when a PDF needs a password to open. It used to
+  return `Error reading PDF file <path>: ` with nothing after the colon.
+  PDFs that only restrict copying or printing are read as before.
 - `extract_slides_as_images` now writes slide images only inside the resolved
   output directory under `DOCUMENT_BASE_DIR`. Each slide is written to a new
   temporary file in that directory and then moved into place.
