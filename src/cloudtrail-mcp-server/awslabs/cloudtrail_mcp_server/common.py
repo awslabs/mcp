@@ -117,7 +117,7 @@ def parse_time_input(time_input: str) -> datetime:
     # Try parsing with dateutil if available, otherwise try isoformat
     try:
         parsed = datetime.fromisoformat(time_input.replace('Z', '+00:00'))
-        return parsed
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
     except ValueError as e:
         iso_parsing_errors.append(f'ISO format parsing: {str(e)}')
 
