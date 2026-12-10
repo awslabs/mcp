@@ -411,12 +411,13 @@ Rules:
   with only that user. The privilege guardrail still applies, so
   `--privilege_check enforce` refuses it. The exception lasts until the server
   restarts and does not cover express clusters created any other way.
-- **The secret must be in the target's region.** A pin whose secret ARN names a
-  different region than the target is refused. Pin keys have no region, so a
-  cluster or instance name means the same pin in every region, and one server
-  session can use a given name in only one region: once a connection to a target
-  is saved, a target with the same name in another region is refused until the
-  server restarts.
+- **The secret must be in the target's region.** Pin keys have no region, so a
+  pin applies to a cluster or instance name in every region. Because the secret
+  is in one region, the pin works only for the target in that region; a target
+  with the same name in another region is refused. Also, an `rdsapi` connection
+  is saved under the cluster name alone, so once one is saved, an `rdsapi`
+  connection to a cluster with the same name in another region is refused until
+  the server restarts.
 - **Pins are read at startup only.** To add or change a pin, edit the MCP
   configuration and restart the server. Many MCP clients restart a server when its
   configuration changes; otherwise restart it from the client.

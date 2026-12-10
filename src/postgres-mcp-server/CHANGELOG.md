@@ -31,13 +31,12 @@ not always obvious from the entries below.
   (the master secret still works under `--privilege_check warn`). Pins are read
   at startup, so a change needs a restart. See "Choosing the database user" in
   the README.
-- **A pin's secret must be in the target's region, and a name can be used in one
-  region per session.** A pin whose secret ARN names another region than the
-  target is refused. Connection names (cluster identifier or instance endpoint)
-  carry no region, so once a connection to a target is saved, a target with the
-  same name in a different region is refused until the server restarts. Remedy:
-  pin a secret from the target's region, and run one server per region when the
-  same names exist in several.
+- **A pin's secret must be in the target's region.** A pin whose secret ARN
+  names another region than the target is refused. An `rdsapi` connection is
+  saved under the cluster name alone, so once one is saved, an `rdsapi`
+  connection to a same-named cluster in another region is refused until the
+  server restarts. Remedy: pin a secret from the target's region, and run one
+  server per region when the same cluster names exist in several.
 - **Serverless `create_cluster` no longer saves a connection.** The job result
   gives the writer endpoint, the master secret ARN and the steps to pin a secret
   and restart. Express `create_cluster` saves its master IAM connection only
