@@ -103,6 +103,50 @@ class Jinja2Generator(BaseGenerator):
         self.env.filters['substitute_self_params'] = substitute_self_params
         self.env.filters['to_snake_case'] = to_snake_case
 
+        # Add filter to render a single string template safely inside a
+        # double-quoted literal. The template is literal text interleaved with
+        # {field} placeholders. Literal segments are escaped so a quote or
+        # backslash in the schema cannot break out of the surrounding "..."
+        # literal; {field} placeholders pass through unchanged, so the result
+        # is still correct whether the caller wraps it in an f-string or a
+        # plain string. The two GSI prefix helpers use it on plain "..."
+        # strings. Note: the GSI list-element break-out reported in PR #5184
+        # is NOT closed here; it is closed by the callers' "is not string"
+        # branch, which returns "" for a list template so a list never reaches
+        # a literal. This filter only hardens the single-string prefix path.
+        _FSTRING_FIELD = re.compile(r'\{[^{}]*\}')
+
+        def fstring_literal(template):
+            """Escape the literal parts of a string template for a "..." literal.
+
+            Splits on {field} placeholders, escapes backslash and double-quote
+            in the literal parts (and doubles stray single braces so they are
+            printed literally rather than read as a field), and leaves the
+            {field} placeholders intact. Works for both an f-string and a plain
+            double-quoted string.
+            """
+            text = template if isinstance(template, str) else str(template)
+            out = []
+            pos = 0
+            for match in _FSTRING_FIELD.finditer(text):
+                literal = text[pos : match.start()]
+                out.append(_escape_fstring_literal(literal))
+                out.append(match.group(0))
+                pos = match.end()
+            out.append(_escape_fstring_literal(text[pos:]))
+            return ''.join(out)
+
+        def _escape_fstring_literal(segment):
+            """Escape a literal (non-placeholder) segment for a "..." literal."""
+            segment = segment.replace('\\', '\\\\')
+            segment = segment.replace('"', '\\"')
+            # A lone { or } left in a literal segment would be read as the start
+            # of an f-string field; double it so it prints literally.
+            segment = segment.replace('{', '{{').replace('}', '}}')
+            return segment
+
+        self.env.filters['fstring_literal'] = fstring_literal
+
         # Add regex_findall filter for template parameter extraction
         def regex_findall(text, pattern):
             """Extract all matches of a regex pattern from text."""

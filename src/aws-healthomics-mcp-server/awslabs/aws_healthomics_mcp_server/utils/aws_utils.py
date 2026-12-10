@@ -502,7 +502,17 @@ def create_zip_file(files: Dict[str, str]) -> bytes:
 
     Returns:
         bytes: ZIP file content as bytes
+
+    Raises:
+        ValueError: If a filename is not a safe relative ZIP entry name, or two
+            filenames would collide when the archive is extracted.
     """
+    from awslabs.aws_healthomics_mcp_server.utils.zip_entry_names import (
+        validate_zip_entry_names,
+    )
+
+    validate_zip_entry_names(files)
+
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
         for filename, content in files.items():
