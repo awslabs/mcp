@@ -40,6 +40,11 @@ not always obvious from the entries below.
 
 ### Fixed
 
+- `--help` now describes `--allow_write_query` correctly. It said
+  "Enforce readonly SQL statements", the opposite of what the flag does: it
+  allows write statements. Without it the server rejects SQL that it detects
+  as a write, on a best-effort basis (see the README's security section).
+
 - A query using both an array slice and `query_parameters` no longer fails at
   execution on the direct (psycopg / PG Wire) path. The SQL policy guard and the
   psycopg executor each carried their own rule for deciding which `:name`
