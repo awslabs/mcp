@@ -494,6 +494,20 @@ class TestHelperFunctions(TestGuidanceBase):
         assert repo == "repo"
         assert tag == "tag"
 
+        # Nested repository in ARN form keeps the full resource id
+        repo, tag = parse_ecr_image_uri(
+            "arn:aws:ecr:us-west-2:123456789012:repository/team/app:tag"
+        )
+        assert repo == "team/app"
+        assert tag == "tag"
+
+        # https-scheme form strips scheme and registry host like the bare form
+        repo, tag = parse_ecr_image_uri(
+            "https://123456789012.dkr.ecr.us-west-2.amazonaws.com/team/app:v1"
+        )
+        assert repo == "team/app"
+        assert tag == "v1"
+
 
 class TestComprehensiveSystem(TestGuidanceBase):
     """Test the end-to-end functionality of get_ecs_troubleshooting_guidance."""

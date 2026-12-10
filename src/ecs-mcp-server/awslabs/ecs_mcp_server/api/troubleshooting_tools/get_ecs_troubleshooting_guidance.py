@@ -119,14 +119,19 @@ def parse_ecr_image_uri(image_uri: str) -> Tuple[str, str]:
         if repo_uri.startswith("arn:"):
             parsed_arn = parse_arn(repo_uri)
             if parsed_arn:
-                repo_name = parsed_arn.resource_name
+                # resource_name is only the last segment; nested ECR repository
+                # names (team/app) live in resource_id.
+                repo_name = (
+                    parsed_arn.resource_id
+                    if parsed_arn.resource_type == "repository"
+                    else parsed_arn.resource_name
+                )
             else:
                 repo_name = repo_uri.split("/")[-1]
-        elif "/" in repo_uri:
-            # Drop the registry host; keep nested repository paths intact.
-            repo_name = repo_uri.split("/", 1)[1]
         else:
-            repo_name = repo_uri
+            # Drop scheme and registry host; keep nested repository paths intact.
+            rest = repo_uri.split("://", 1)[-1]
+            repo_name = rest.split("/", 1)[1] if "/" in rest else rest
 
         return repo_name, digest or tag
     except Exception as e:
@@ -173,7 +178,8 @@ async def validate_image(image_uri: str) -> Dict[str, Any]:
             # Check if image with tag/digest exists
             try:
                 # Just check if the image exists
-                image_id = {"imageDigest": tag} if tag.startswith("sha256:") else {"imageTag": tag}
+                # Tags cannot contain ':', so a ':'-bearing reference is a digest.
+                image_id = {"imageDigest": tag} if ":" in tag else {"imageTag": tag}
                 ecr_client.describe_images(repositoryName=repo_name, imageIds=[image_id])
                 result["exists"] = "true"
             except ClientError as e:

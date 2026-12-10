@@ -398,7 +398,9 @@ async def check_ecr_image_exists(image_uri: str) -> Dict[str, Any]:
                 "error": "Invalid repository URI format",
             }
 
-        repository_name = repository_uri.split("/", 1)[1]
+        # Drop scheme and registry host; keep nested repository paths intact.
+        rest = repository_uri.split("://", 1)[-1]
+        repository_name = rest.split("/", 1)[1] if "/" in rest else rest
         reference_desc = f"digest '{digest}'" if digest else f"tag '{tag}'"
         not_found_error = f"Image with {reference_desc} not found in repository '{repository_name}'"
 
