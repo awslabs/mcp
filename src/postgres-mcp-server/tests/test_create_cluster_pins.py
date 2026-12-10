@@ -239,18 +239,18 @@ class TestExpress:
 
 
 def test_failure_while_saving_still_reports_the_created_cluster(fake_aws):
-    """M2 / CE-3: a failure after the probe passes still says the cluster exists."""
+    """M2 / CE-3: a failure resolving the connection still says the cluster exists."""
     real = fake_aws.rds.describe_db_clusters
     calls = {'n': 0}
 
-    def throttled_on_third_call(**kwargs):
-        # 1: create_cluster reads the new cluster, 2: probe, 3: the saved connection.
+    def throttled_on_second_call(**kwargs):
+        # 1: create_cluster reads the new cluster, 2: resolving the connection.
         calls['n'] += 1
-        if calls['n'] == 3:
+        if calls['n'] == 2:
             raise client_error('ThrottlingException', 'DescribeDBClusters')
         return real(**kwargs)
 
-    fake_aws.rds.describe_db_clusters = throttled_on_third_call
+    fake_aws.rds.describe_db_clusters = throttled_on_second_call
     _, result, _ = create_express(fake_aws)
     assert result['status'] == 'Completed'
     assert result['cluster_identifier'] == 'exp1'

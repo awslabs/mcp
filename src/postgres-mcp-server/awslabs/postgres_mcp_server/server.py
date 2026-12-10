@@ -19,10 +19,12 @@ import asyncio
 import json
 import sys
 import threading
+import time
 from awslabs.postgres_mcp_server.connection.abstract_db_connection import AbstractDBConnection
 from awslabs.postgres_mcp_server.connection.cp_api_connection import (
     DEFAULT_POSTGRES_PORT,
     PROXY_LISTEN_PORT,
+    ClusterCreatedError,
     find_proxy_for_cluster,
     find_proxy_for_instance,
     internal_create_express_cluster,
@@ -47,9 +49,10 @@ from awslabs.postgres_mcp_server.connection.psycopg_pool_connection import (
 )
 from awslabs.postgres_mcp_server.connection.rds_api_connection import RDSDataAPIConnection
 from awslabs.postgres_mcp_server.sql_guard import SqlPolicyError, assert_executable
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import partial
 from loguru import logger
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.shared.exceptions import MCPError
@@ -129,7 +132,8 @@ configured_rds_proxy_mode: str = RDS_PROXY_OFF
 # Secrets Manager ARNs pinned to targets at server startup via repeatable
 # --secret_arn <key>=<arn> flags. This map is an allowlist: a target with no
 # entry is refused (the one exception is the IAM fallback for Aurora express
-# clusters, see is_express_cluster). There is no default ARN and no fallback to
+# clusters this process created, see express_clusters_created). There is no
+# default ARN and no fallback to
 # the cluster's or instance's master secret. Keys are lowercase and are
 # compared against identities AWS reports, never against caller strings:
 #   - DBClusterIdentifier for Aurora and RDS Multi-AZ DB clusters. Every
@@ -139,6 +143,20 @@ configured_rds_proxy_mode: str = RDS_PROXY_OFF
 #     own endpoint and so its own pin).
 # Pins are read once at startup; changing them requires a server restart.
 configured_secret_arns: Dict[str, str] = {}
+# Aurora express clusters created by this server process through create_cluster,
+# keyed by (region, DBClusterIdentifier) and mapped to the cluster's
+# DbClusterResourceId. Only these may connect without a pin (as their master
+# user, over PG_WIRE_IAM_PROTOCOL). AWS-reported express markers are not enough
+# on their own: RestoreDBClusterFromSnapshot and RestoreDBClusterToPointInTime
+# can set them, so a restored copy of another database would look express. The
+# resource ID changes when a cluster is deleted and its name reused, so a
+# replacement with the same name does not inherit the entry. Not persisted: after
+# a restart, an express cluster needs a pin like any other target.
+express_clusters_created: Dict[Tuple[str, str], str] = {}
+# The express login probe in create_cluster retries while new IAM access takes
+# effect. A privilege rejection is not retried.
+EXPRESS_PROBE_ATTEMPTS = 4
+EXPRESS_PROBE_RETRY_DELAY_SECONDS = 10.0
 # A configured PG-wire connection is constructed and cached synchronously in
 # main(), but its pool must not be initialized until MCP starts serving on its
 # own event loop. The lifespan validates it on that loop before tool calls are
@@ -191,9 +209,14 @@ def is_express_cluster(cluster_properties: Dict[str, Any]) -> bool:
 
     describe_db_clusters has no explicit express flag. Express clusters are
     the only Aurora PostgreSQL clusters with an internet access gateway and
-    without VPC networking; both fields are read-only after creation. Only
-    AWS-reported fields are consulted, so a caller cannot make a cluster count
-    as express. A missing field means "not express" (fail closed).
+    without VPC networking. Only AWS-reported fields are consulted, so a caller
+    cannot make a cluster count as express. A missing field means "not express"
+    (fail closed).
+
+    This does not show where a cluster came from: a cluster restored from a
+    snapshot or to a point in time can carry the same fields. The unpinned
+    master fallback therefore also requires the cluster to be in
+    ``express_clusters_created``.
     """
     return (
         cluster_properties.get('Engine') == 'aurora-postgresql'
@@ -868,8 +891,10 @@ async def connect_to_database(
 
         The secret, and so the database user, is the one the operator pinned
         to the target with --secret_arn; the caller never chooses it. A target
-        without a pin is refused (except an Aurora express cluster over
-        PG_WIRE_IAM_PROTOCOL, which connects as its master user).
+        without a pin is refused (except an Aurora express cluster this server
+        process created with create_cluster, which connects over
+        PG_WIRE_IAM_PROTOCOL as its master user). A target with the same name
+        as a saved connection in another region is refused.
 
         Supported scenarios:
         1. Aurora cluster with RDS_API (Data API): cluster_identifier set;
@@ -921,28 +946,13 @@ async def connect_to_database(
         )
 
         # Detect a cache hit by object identity: a returned connection that is
-        # already in the map was validated when it was cached.
+        # already in the map was validated when it was cached, and
+        # internal_create_connection has checked it against this call's region,
+        # port and rds_proxy.
         if any(existing is db_connection for existing in db_connection_map.list_connections()):
             # A previously-validated over-privileged connection keeps its
             # diagnostic flag, so re-surface the advisory on reconnect too.
             return attach_privilege_advisory(str(llm_response), db_connection)
-
-        # The caller-string lookup can miss a target that is cached under its
-        # AWS identity (for example db_endpoint='' resolving to the writer).
-        # Reuse that connection and never open the new one.
-        cached = db_connection_map.get(
-            connection_method,
-            db_connection.target_cluster_identifier,
-            db_connection.target_endpoint,
-            db_connection.target_database,
-        )
-        if cached is not None:
-            _check_cached_connection(
-                cached, port, rds_proxy, db_connection.target_rds_proxy_mode or ''
-            )
-            return attach_privilege_advisory(
-                _connection_response(connection_method, cached), cached
-            )
 
         # New connection: eagerly initialize the pool (so it's ready for
         # queries and created_time is set at connect time) and run the
@@ -969,8 +979,21 @@ async def connect_to_database(
             db_connection,
         )
         if cached is not db_connection:
-            # A concurrent call cached the same target first; keep that one.
-            await db_connection.close()
+            # A concurrent call cached the same target first; keep that one,
+            # and close this call's connection whatever the outcome.
+            try:
+                await db_connection.close()
+            except Exception as close_err:
+                logger.warning(f'Error closing unused connection after a race: {close_err}')
+            # The winner was built for the other call's parameters, so check
+            # this call's region, port and rds_proxy against it.
+            _check_cached_connection(
+                cached,
+                region,
+                port,
+                rds_proxy,
+                db_connection.target_rds_proxy_mode or configured_rds_proxy_mode,
+            )
             return attach_privilege_advisory(
                 _connection_response(connection_method, cached), cached
             )
@@ -1087,6 +1110,9 @@ def create_cluster(
     and start with only the master user, so the master's IAM connection is
     checked by the --privilege_check guardrail and saved only if it passes
     (warn/off: saved, with a warning that it is the master; enforce: not saved).
+    The login is retried for a short while as the new IAM access takes effect.
+    Until the server restarts, connect_to_database may also connect to the
+    cluster as its master without a pin; after a restart it needs a pin.
 
     Returns:
         result
@@ -1111,7 +1137,19 @@ def create_cluster(
                 'IAM-enabled (PG_WIRE_IAM_PROTOCOL). Proceeding with IAM auth enabled.'
             )
 
-        internal_create_express_cluster(cluster_identifier, region)
+        try:
+            internal_create_express_cluster(cluster_identifier, region)
+        except ClusterCreatedError as e:
+            # AWS accepted the create, so the cluster exists even though the
+            # helper did not finish.
+            logger.warning(f'create_cluster: express cluster created but not ready: {e}')
+            return _express_not_saved(
+                e.cluster_identifier.lower(),
+                e.cause,
+                f"Cluster '{e.cluster_identifier.lower()}' was created and is running or "
+                'still starting, but waiting for it to become available failed. Check its '
+                'status in the RDS console, and delete it if it is not needed.',
+            )
 
         # From here on the cluster exists and is billing. Any failure must
         # still say so, rather than surface as a bare tool error.
@@ -1121,6 +1159,12 @@ def create_cluster(
                 cluster_identifier=cluster_identifier, region=region
             )
             created_id = str(properties.get('DBClusterIdentifier') or created_id).lower()
+            # Created by this process, so its master may be used without a pin.
+            # Recorded with the resource ID so a later cluster reusing the name
+            # does not inherit it.
+            express_clusters_created[(region.strip().lower(), created_id)] = str(
+                properties.get('DbClusterResourceId') or ''
+            )
             setup_aurora_iam_policy_for_current_user(
                 db_user=properties['MasterUsername'],
                 cluster_resource_id=properties['DbClusterResourceId'],
@@ -1128,22 +1172,13 @@ def create_cluster(
             )
         except Exception as e:
             logger.exception(f'create_cluster: express cluster created but setup failed: {e}')
-            return json.dumps(
-                {
-                    'status': 'Completed',
-                    'cluster_identifier': created_id,
-                    'message': 'Express cluster creation completed, but setup failed',
-                    'connection': 'not_saved',
-                    'reason': f'{type(e).__name__}: {e}',
-                    'next_steps': (
-                        f"Cluster '{created_id}' was created and is running, but setting up "
-                        'IAM database access failed. Grant the server identity the IAM '
-                        'permissions create_cluster needs (see README), or delete the '
-                        'cluster if it is not needed.'
-                    ),
-                },
-                indent=2,
-                default=str,
+            return _express_not_saved(
+                created_id,
+                e,
+                f"Cluster '{created_id}' was created and is running, but setting up "
+                'IAM database access failed. Grant the server identity the IAM '
+                'permissions create_cluster needs (see README), or delete the '
+                'cluster if it is not needed.',
             )
         result: Dict[str, Any] = {
             'status': 'Completed',
@@ -1204,6 +1239,22 @@ def create_cluster(
     }
 
     return json.dumps(result, indent=2)
+
+
+def _express_not_saved(created_id: str, error: BaseException, next_steps: str) -> str:
+    """Build the create_cluster result for an express cluster that exists but was not set up."""
+    return json.dumps(
+        {
+            'status': 'Completed',
+            'cluster_identifier': created_id,
+            'message': 'Express cluster creation completed, but setup failed',
+            'connection': 'not_saved',
+            'reason': f'{type(error).__name__}: {error}',
+            'next_steps': next_steps,
+        },
+        indent=2,
+        default=str,
+    )
 
 
 @mcp.tool(name='get_job_status', description='get background job status')
@@ -1295,10 +1346,15 @@ def create_cluster_worker(
     except Exception as e:
         logger.exception(f'create_cluster_worker failed with {e}')
         message = str(e)
+        cause: BaseException = e
+        if isinstance(e, ClusterCreatedError):
+            # AWS accepted the create; a later step inside the helper failed.
+            created_id = e.cluster_identifier.lower()
+            cause = e.cause
         if created_id:
             message = (
                 f"Cluster '{created_id}' was created and is still running (delete it if it "
-                f'is not needed), but a later step failed: {type(e).__name__}: {e}'
+                f'is not needed), but a later step failed: {type(cause).__name__}: {cause}'
             )
         try:
             async_job_status_lock.acquire()
@@ -1349,10 +1405,11 @@ def _save_express_connection(
 ) -> Dict[str, Any]:
     """Validate, then cache, the IAM connection to a freshly created express cluster.
 
-    The guardrail runs over a throwaway connection on its own event loop. Only
-    if it passes is a second, unopened connection cached; that one opens its
-    pool lazily on MCP's serving loop at first use, so nothing is bound to the
-    probe's temporary loop.
+    The target is resolved once. The guardrail runs over a throwaway copy of
+    that connection on its own event loop, retried while new IAM access takes
+    effect. Only if it passes is the resolved connection, never opened, cached;
+    it opens its pool lazily on MCP's serving loop at first use, so nothing is
+    bound to the probe's temporary loop.
 
     Returns:
         Fields to merge into the create_cluster result.
@@ -1364,44 +1421,69 @@ def _save_express_connection(
         f'operator add --secret_arn {cluster_identifier}=<secret ARN> to the MCP server '
         'configuration, and restart the server.'
     )
-    connect_args: Dict[str, Any] = {
-        'region': region,
-        'database_type': DatabaseType.APG,
-        'connection_method': ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
-        'cluster_identifier': cluster_identifier,
-        'db_endpoint': db_endpoint,
-        'database': database,
-    }
+    not_saved_steps = (
+        'The cluster was created, but no connection was saved. ' + pin_hint
+        if not pinned
+        else 'The cluster was created, but no connection was saved.'
+    )
     try:
-        probe, _ = internal_create_connection(**connect_args, reuse=False, store=False)
-        _run_in_fresh_event_loop(lambda: _probe_connection(probe))
-        # A second, unopened connection to the same target. Built before it is
-        # cached and given the probe's verdict, so it is never visible to other
-        # tool calls before the guardrail has passed. Inside the try: the
-        # cluster already exists, and any failure here must still say so.
-        db_connection, response = internal_create_connection(
-            **connect_args, reuse=False, store=False
+        db_connection, _ = internal_create_connection(
+            region=region,
+            database_type=DatabaseType.APG,
+            connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
+            cluster_identifier=cluster_identifier,
+            db_endpoint=db_endpoint,
+            database=database,
+            reuse=False,
+            store=False,
         )
-        db_connection.effective_is_over_privileged = probe.effective_is_over_privileged
+        if not isinstance(
+            db_connection, PsycopgPoolConnection
+        ):  # pragma: no cover - defensive; PG_WIRE_IAM_PROTOCOL always builds one
+            raise TypeError('An express connection must be a PsycopgPoolConnection.')
+        template = db_connection
+
+        attempt = 1
+        while True:
+            probe = template.unopened_copy()
+            try:
+                _run_in_fresh_event_loop(partial(_probe_connection, probe))
+                break
+            except ConnectionValidationError:
+                # A privilege rejection does not change on retry.
+                raise
+            except Exception as e:
+                # Most often the login, while the new IAM policy takes effect.
+                if attempt >= EXPRESS_PROBE_ATTEMPTS:
+                    logger.warning(f'create_cluster: express login still failing: {e}')
+                    return {
+                        'connection': 'not_saved',
+                        'reason': str(e),
+                        'next_steps': (
+                            'The cluster was created, but logging in to it failed, '
+                            'possibly because its IAM access has not taken effect yet. '
+                            'Try connect_to_database for this cluster again in a minute.'
+                        ),
+                    }
+                logger.info(
+                    f'create_cluster: express login attempt {attempt} failed ({e}); '
+                    f'retrying in {EXPRESS_PROBE_RETRY_DELAY_SECONDS} seconds'
+                )
+                attempt += 1
+                time.sleep(EXPRESS_PROBE_RETRY_DELAY_SECONDS)
+
+        template.effective_is_over_privileged = probe.effective_is_over_privileged
         db_connection = db_connection_map.get_or_set(
             ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
-            db_connection.target_cluster_identifier,
-            db_connection.target_endpoint,
-            db_connection.target_database,
-            db_connection,
+            template.target_cluster_identifier,
+            template.target_endpoint,
+            template.target_database,
+            template,
         )
         response = _connection_response(ConnectionMethod.PG_WIRE_IAM_PROTOCOL, db_connection)
     except Exception as e:
         logger.warning(f'create_cluster: express connection not saved: {e}')
-        return {
-            'connection': 'not_saved',
-            'reason': str(e),
-            'next_steps': (
-                'The cluster was created, but no connection was saved. ' + pin_hint
-                if not pinned
-                else 'The cluster was created, but no connection was saved.'
-            ),
-        }
+        return {'connection': 'not_saved', 'reason': str(e), 'next_steps': not_saved_steps}
 
     saved: Dict[str, Any] = {'connection': 'saved', 'connection_info': json.loads(response)}
     if not pinned:
@@ -1437,12 +1519,17 @@ def internal_create_connection(
         ``Endpoint.Address``. An instance that belongs to a cluster is refused;
         it must be reached through its cluster.
       - No pin: refused, for every connection method. The one exception is an
-        Aurora express cluster (see ``is_express_cluster``) over
-        PG_WIRE_IAM_PROTOCOL, which falls back to the cluster's master user.
+        Aurora express cluster this process created (see
+        ``express_clusters_created``) over PG_WIRE_IAM_PROTOCOL, which falls
+        back to the cluster's master user.
+      - A pin whose secret is in another region than the target is refused.
 
     Keys always come from AWS, never from caller strings. There is no default
     ARN and no fallback to a cluster's or instance's master secret.
 
+    The connection map key has no region, because run_query and the other
+    query tools take none. A saved connection records its region instead, and
+    a target with the same key in a different region is refused.
     RDS_API takes no ``db_endpoint``, ``port`` or ``rds_proxy``: the Data API
     always runs on the cluster's writer and never through a proxy, so passing
     any of them is an error rather than silently ignored.
@@ -1460,7 +1547,9 @@ def internal_create_connection(
         rds_proxy: Per-call RDS Proxy mode ('off' or 'auto'), overriding the
             startup --rds_proxy setting. None means use the startup setting.
             Must be omitted for RDS_API.
-        reuse: return a connection already cached for this target, if any.
+        reuse: return a connection already cached for this target, if any. The
+            lookup happens once the target's AWS identity is known and before
+            any secret is read, proxy looked up, or connection built.
         store: cache a newly built connection in ``db_connection_map``. Callers
             that must validate a connection before anything else can use it
             pass False, validate, and then cache it with ``get_or_set``.
@@ -1486,6 +1575,8 @@ def internal_create_connection(
 
     if not region:
         raise ValueError("region can't be none or empty")
+    # The caller's port, before it is replaced by the one AWS reports.
+    requested_port = port
 
     if not connection_method:
         raise ValueError("connection_method can't be none or empty")
@@ -1542,15 +1633,18 @@ def internal_create_connection(
         effective_rds_proxy_mode = configured_rds_proxy_mode
 
     if reuse:
-        # RDS_API connections are keyed without an endpoint. For the other
-        # methods this lookup uses the caller's strings and can miss even when
-        # the target is cached (for example db_endpoint='' on the cluster path,
-        # which resolves to the writer); get_or_set catches that case.
+        # A fast path before any AWS call. RDS_API connections are keyed without
+        # an endpoint. For the other methods this lookup uses the caller's
+        # strings and can miss even when the target is cached (for example
+        # db_endpoint='' on the cluster path, which resolves to the writer); the
+        # lookup on the AWS identity below catches that case.
         existing_conn = db_connection_map.get(
             connection_method, cluster_identifier, '' if is_rds_api else db_endpoint, database
         )
         if existing_conn:
-            _check_cached_connection(existing_conn, port, rds_proxy, effective_rds_proxy_mode)
+            _check_cached_connection(
+                existing_conn, region, requested_port, rds_proxy, effective_rds_proxy_mode
+            )
             return (existing_conn, _connection_response(connection_method, existing_conn))
 
     # The RDS Proxy endpoint fronting this target, when there is one.
@@ -1569,6 +1663,7 @@ def internal_create_connection(
     cluster_arn: str = ''
     express = False
     master_username = ''
+    cluster_resource_id = ''
 
     if cluster_identifier:
         # Aurora, or an RDS Multi-AZ DB cluster. database_type does not matter
@@ -1585,6 +1680,7 @@ def internal_create_connection(
         cluster_arn = cluster_properties.get('DBClusterArn', '')
         express = is_express_cluster(cluster_properties)
         master_username = cluster_properties.get('MasterUsername', '') or ''
+        cluster_resource_id = cluster_properties.get('DbClusterResourceId', '') or ''
 
         cluster_writer_endpoint = cluster_properties.get('Endpoint', '')
         cluster_reader_endpoint = cluster_properties.get('ReaderEndpoint', '') or ''
@@ -1712,15 +1808,43 @@ def internal_create_connection(
         # The AWS-resolved instance host. Never the RDS Proxy endpoint.
         target_key = resolved_host.lower()
 
+    if reuse:
+        # The target's AWS identity is known; reuse a connection saved under it
+        # before reading a secret, looking up a proxy, or building anything.
+        existing_conn = db_connection_map.get(
+            connection_method, cluster_identifier, db_endpoint, database
+        )
+        if existing_conn:
+            _check_cached_connection(
+                existing_conn, region, requested_port, rds_proxy, effective_rds_proxy_mode
+            )
+            return (existing_conn, _connection_response(connection_method, existing_conn))
+
     # Pick the pinned secret. Refuse before any secret is read, any proxy is
     # looked up, or any connection is built.
     effective_secret_arn = configured_secret_arns.get(target_key, '')
     use_express_master = False
-    if not effective_secret_arn:
-        if express and connection_method == ConnectionMethod.PG_WIRE_IAM_PROTOCOL:
+    if effective_secret_arn:
+        pin_region = _secret_arn_region(effective_secret_arn)
+        if pin_region and pin_region != region.strip().lower():
+            # Pin keys carry no region, so the same name can exist in two
+            # regions. A secret from another region was not meant for this one.
+            message = (
+                f"The secret pinned for '{target_key}' is in region {pin_region}, but the "
+                f"target is in {region}. Pin a secret from the target's region."
+            )
+            raise TargetArgumentError(message, message)
+    else:
+        created_resource_id = express_clusters_created.get((region.strip().lower(), target_key))
+        if (
+            express
+            and connection_method == ConnectionMethod.PG_WIRE_IAM_PROTOCOL
+            and created_resource_id
+            and created_resource_id == cluster_resource_id
+        ):
             # Aurora express clusters only accept IAM logins, and a new one has
-            # only its master user. Allow it without a pin; the privilege
-            # check still applies to the new connection.
+            # only its master user. Allow one this process created without a
+            # pin; the privilege check still applies to the new connection.
             if not master_username:
                 raise ValueError(
                     f"AWS reports no master username for express cluster '{target_key}'."
@@ -1893,29 +2017,60 @@ def internal_create_connection(
     db_connection.target_port = port
     db_connection.target_database = database
     db_connection.target_rds_proxy_mode = None if is_rds_api else effective_rds_proxy_mode
+    db_connection.target_region = region
 
     if store:
-        # Never overwrite: if this AWS-derived key is already cached (the
-        # caller-string lookup above can miss it), return the cached
-        # connection and drop the new one, which has not been opened.
-        db_connection = db_connection_map.get_or_set(
+        # Never overwrite: if this key was cached since the lookup above,
+        # return the cached connection and drop the new one, which has not
+        # been opened.
+        stored = db_connection_map.get_or_set(
             connection_method, cluster_identifier, db_endpoint, database, db_connection
         )
+        if stored is not db_connection:
+            _check_cached_connection(
+                stored, region, requested_port, rds_proxy, effective_rds_proxy_mode
+            )
+        db_connection = stored
 
     return (db_connection, _connection_response(connection_method, db_connection))
 
 
+def _secret_arn_region(secret_arn: str) -> str:
+    """Return the region field of an ARN, lowercased, or '' if it has none."""
+    parts = secret_arn.split(':')
+    return parts[3].strip().lower() if len(parts) > 3 and parts[0] == 'arn' else ''
+
+
 def _check_cached_connection(
     db_connection: AbstractDBConnection,
+    region: str,
     port: Optional[int],
     rds_proxy: Optional[str],
     effective_rds_proxy_mode: str,
 ) -> None:
-    """Refuse a cache hit whose explicit port or rds_proxy differs from the saved connection.
+    """Refuse a saved connection that does not match what the caller asked for.
 
     The saved connection is returned as is, so a caller asking for something
-    else must be told rather than silently given it.
+    else must be told rather than silently given it. Checked: the region (the
+    map key has none), an explicit port, and an explicit rds_proxy. For
+    rds_proxy the check is whether a proxy is actually in use: 'off' is
+    refused only by a proxied connection, and 'auto' only by a connection made
+    without proxy detection, which might have missed a proxy.
     """
+    saved_region = getattr(db_connection, 'target_region', '')
+    if (
+        isinstance(saved_region, str)
+        and saved_region
+        and saved_region.strip().lower() != region.strip().lower()
+    ):
+        name = getattr(db_connection, 'target_cluster_identifier', '') or getattr(
+            db_connection, 'target_endpoint', ''
+        )
+        raise ValueError(
+            f"A connection to '{name}' in region {saved_region} already exists. Targets "
+            'with the same name in different regions cannot be used in one server '
+            f'session; restart the server to switch to region {region}.'
+        )
     target_port = getattr(db_connection, 'target_port', None)
     if port is not None and isinstance(target_port, int) and port != target_port:
         raise ValueError(
@@ -1923,12 +2078,19 @@ def _check_cached_connection(
             f'Omit port, or pass {target_port}.'
         )
     saved_mode = getattr(db_connection, 'target_rds_proxy_mode', None)
-    if rds_proxy is not None and isinstance(saved_mode, str):
-        if effective_rds_proxy_mode != saved_mode:
-            raise ValueError(
-                f"A connection to this target already exists with rds_proxy='{saved_mode}'. "
-                f"Omit rds_proxy, or pass '{saved_mode}'."
-            )
+    if rds_proxy is None or not isinstance(saved_mode, str):
+        return
+    proxy = getattr(db_connection, 'proxy_endpoint', None)
+    if effective_rds_proxy_mode == RDS_PROXY_OFF and isinstance(proxy, str) and proxy:
+        raise ValueError(
+            f"A connection to this target already exists through RDS Proxy '{proxy}'. "
+            "Omit rds_proxy, or pass 'auto'."
+        )
+    if effective_rds_proxy_mode == RDS_PROXY_AUTO and saved_mode == RDS_PROXY_OFF:
+        raise ValueError(
+            'A connection to this target already exists without RDS Proxy detection '
+            "(rds_proxy='off'). Omit rds_proxy, or pass 'off'."
+        )
 
 
 def _connection_response(
@@ -2118,6 +2280,17 @@ def validate_secret_arn_at_startup(secret_arn: str, region: str) -> None:
     logger.success(f'Verified Secrets Manager access for {secret_arn} in region {region}')
 
 
+def _parse_enum_flag(enum_type: Any, value: str, flag: str) -> Any:
+    """Look up a startup flag value by enum member name, or exit 2 naming the flag."""
+    try:
+        return enum_type[value]
+    except KeyError:
+        names = [member.name for member in enum_type]
+        accepted = ', '.join(names[:-1]) + ' or ' + names[-1]
+        logger.error(f"Invalid {flag} '{value}': use {accepted}.")
+        sys.exit(2)
+
+
 def main():
     """Main entry point for the MCP server application.
 
@@ -2239,8 +2412,10 @@ def main():
             'instance (a read replica has its own endpoint and needs its own pin). '
             'Targets are case-insensitive. The server connects only to pinned targets '
             "and never falls back to a default or to the target's master secret; the "
-            'one exception is an Aurora express cluster over PG_WIRE_IAM_PROTOCOL, which '
-            'connects as its master user when unpinned. For PG_WIRE_IAM_PROTOCOL the '
+            'one exception is an Aurora express cluster this server process created '
+            'with create_cluster, which connects over PG_WIRE_IAM_PROTOCOL as its master '
+            "user when unpinned. The secret must be in the target's region. For "
+            'PG_WIRE_IAM_PROTOCOL the '
             'secret supplies the username (it must still contain a password field). '
             'Pins are read at startup only: adding or changing one requires a restart. '
             'The LLM cannot choose a secret.'
@@ -2254,6 +2429,17 @@ def main():
         logger.error(str(e))
         sys.exit(2)
 
+    # Flag values are checked like argparse checks its own: exit 2, naming the flag.
+    startup_db_type: Optional[DatabaseType] = None
+    startup_connection_method: Optional[ConnectionMethod] = None
+    if args.db_type:
+        startup_db_type = _parse_enum_flag(DatabaseType, args.db_type, '--db_type')
+        if not args.connection_method:
+            logger.error('--connection_method is required with --db_type.')
+            sys.exit(2)
+        startup_connection_method = _parse_enum_flag(
+            ConnectionMethod, args.connection_method, '--connection_method'
+        )
     logger.info(
         f'MCP configuration:\n'
         f'db_type:{args.db_type}\n'
@@ -2292,16 +2478,17 @@ def main():
     configured_secret_arns.update(secret_arn_map)
 
     # Probe every pinned ARN at startup so misconfiguration surfaces before
-    # any query is attempted.
+    # any query is attempted. Each secret is read in its own region: a pin is
+    # only used for a target in the secret's region, which need not be --region.
     for target, arn in configured_secret_arns.items():
         try:
-            validate_secret_arn_at_startup(arn, args.region)
+            validate_secret_arn_at_startup(arn, _secret_arn_region(arn) or args.region)
         except SystemExit:
             logger.error(f'Configured --secret_arn entry for target {target!r} is unreadable.')
             raise
 
     try:
-        if args.db_type:
+        if startup_db_type and startup_connection_method:
             # Create the appropriate database connection based on the provided parameters
             db_connection: Optional[AbstractDBConnection] = None
 
@@ -2310,8 +2497,8 @@ def main():
             try:
                 db_connection, llm_response = internal_create_connection(
                     region=args.region,
-                    database_type=DatabaseType[args.db_type],
-                    connection_method=ConnectionMethod[args.connection_method],
+                    database_type=startup_db_type,
+                    connection_method=startup_connection_method,
                     cluster_identifier=cluster_identifier,
                     db_endpoint=args.db_endpoint or '',
                     port=args.port,
@@ -2323,10 +2510,14 @@ def main():
                 # which flag to change.
                 logger.error(f'Refusing to start: {e.cli_message}')
                 sys.exit(1)
-            except Exception as e:
-                # Anything else (an unknown cluster, an AWS error): report it
-                # plainly instead of a traceback.
+            except (ValueError, ClientError, BotoCoreError) as e:
+                # An unknown cluster, an AWS error, missing credentials: report
+                # it plainly instead of a traceback.
                 logger.error(f'Refusing to start: {e}')
+                sys.exit(1)
+            except Exception as e:
+                # Anything else is unexpected; keep the traceback to debug it.
+                logger.exception(f'Refusing to start: unexpected error: {e}')
                 sys.exit(1)
 
             # Validate the database connection: connectivity plus the

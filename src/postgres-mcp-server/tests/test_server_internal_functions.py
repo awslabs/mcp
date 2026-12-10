@@ -253,19 +253,24 @@ class TestInternalCreateConnection:
         'HttpEndpointEnabled': False,
         'DBClusterIdentifier': 'express-cluster',
         'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:express',
+        'DbClusterResourceId': 'cluster-EXPRESS',
         'MasterUsername': 'postgres',
         'Endpoint': 'express.endpoint.com',
         'Port': 5432,
     }
 
+    # As create_cluster records an express cluster this process created.
+    _CREATED_HERE = {('us-east-1', 'express-cluster'): 'cluster-EXPRESS'}
+
     def test_unpinned_express_cluster_iam_uses_master_username(self):
-        """An unpinned express cluster over IAM connects as its master user.
+        """An unpinned express cluster this process created connects over IAM as its master.
 
         Express clusters only accept IAM logins and start with only the master
         user, so they are the one exception to the no-pin refusal.
         """
         server_module.configured_secret_arns.clear()
         with (
+            patch.dict(server_module.express_clusters_created, self._CREATED_HERE, clear=True),
             _patched_map(),
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties',
@@ -289,6 +294,34 @@ class TestInternalCreateConnection:
             assert call_kwargs['is_iam_auth'] is True
             assert call_kwargs['db_user'] == 'postgres'
             mock_creds.assert_not_called()
+
+    def test_express_cluster_whose_name_was_reused_is_refused(self):
+        """A cluster with a recorded name but a different resource ID gets no fallback.
+
+        For example, the cluster this process created was deleted and another
+        one (such as a restored snapshot) now has its name.
+        """
+        server_module.configured_secret_arns.clear()
+        props = dict(self._EXPRESS_PROPS, DbClusterResourceId='cluster-RESTORED')
+        with (
+            patch.dict(server_module.express_clusters_created, self._CREATED_HERE, clear=True),
+            _patched_map(),
+            patch(
+                'awslabs.postgres_mcp_server.server.internal_get_cluster_properties',
+                return_value=props,
+            ),
+            patch('awslabs.postgres_mcp_server.server.PsycopgPoolConnection') as mock_pg_conn,
+        ):
+            with pytest.raises(ValueError, match="No secret is configured for 'express-cluster'"):
+                server_module.internal_create_connection(
+                    region='us-east-1',
+                    database_type=DatabaseType.APG,
+                    connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
+                    cluster_identifier='express-cluster',
+                    db_endpoint='express.endpoint.com',
+                    database='testdb',
+                )
+            mock_pg_conn.assert_not_called()
 
     def test_unpinned_regular_cluster_iam_is_refused(self):
         """Without the express markers, an unpinned cluster never falls back to MasterUsername."""
@@ -322,6 +355,7 @@ class TestInternalCreateConnection:
         props = dict(self._EXPRESS_PROPS)
         props.pop('MasterUsername')
         with (
+            patch.dict(server_module.express_clusters_created, self._CREATED_HERE, clear=True),
             _patched_map(),
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties',

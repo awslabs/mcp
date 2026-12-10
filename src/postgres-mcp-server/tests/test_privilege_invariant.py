@@ -28,7 +28,7 @@ from awslabs.postgres_mcp_server.connection.db_connection_map import (
     DatabaseType,
 )
 from conftest import DummyCtx
-from pin_fakes import REGION, secret_arn
+from pin_fakes import REGION, mark_created_here, secret_arn
 from unittest.mock import AsyncMock, patch
 
 
@@ -37,9 +37,10 @@ ARN = secret_arn('app')
 
 @pytest.fixture
 def env(fake_aws):
-    """A pinned Aurora cluster and an unpinned express cluster."""
+    """A pinned Aurora cluster and an unpinned express cluster this process created."""
     fake_aws.rds.add_aurora_cluster('clustera')
     fake_aws.rds.add_express_cluster('exp1')
+    mark_created_here(fake_aws.rds, 'exp1')
     fake_aws.secrets.add(ARN, 'app')
     server.configured_secret_arns['clustera'] = ARN
     return fake_aws

@@ -2,6 +2,7 @@
 
 import pytest
 from awslabs.postgres_mcp_server.connection.cp_api_connection import (
+    ClusterCreatedError,
     find_proxy_for_cluster,
     find_proxy_for_instance,
     internal_create_express_cluster,
@@ -339,8 +340,11 @@ class TestInternalCreateExpressCluster:
         )
         mock_rds_client.get_waiter.return_value = mock_waiter
 
-        with pytest.raises(WaiterError):
+        # The create call succeeded, so the error says the cluster exists.
+        with pytest.raises(ClusterCreatedError) as exc_info:
             internal_create_express_cluster('express-cluster', 'us-east-2')
+        assert isinstance(exc_info.value.cause, WaiterError)
+        assert exc_info.value.cluster_identifier == 'express-cluster'
 
     @patch('awslabs.postgres_mcp_server.connection.cp_api_connection.internal_create_rds_client')
     def test_create_express_cluster_unexpected_error(self, mock_create_client):
@@ -557,8 +561,7 @@ class TestInternalCreateServerlessCluster:
             return mock_waiter
 
         mock_rds_client.get_waiter.side_effect = get_waiter_side_effect
-
-        with pytest.raises(WaiterError):
+        with pytest.raises(ClusterCreatedError) as exc_info:
             internal_create_serverless_cluster(
                 region='us-east-1',
                 cluster_identifier='test-cluster',
@@ -568,6 +571,7 @@ class TestInternalCreateServerlessCluster:
                 min_capacity=0.5,
                 max_capacity=1.0,
             )
+        assert isinstance(exc_info.value.cause, WaiterError)
 
         # Verify instance creation was not attempted
         mock_rds_client.create_db_instance.assert_not_called()
@@ -579,7 +583,7 @@ class TestInternalCreateServerlessCluster:
             'InvalidParameterCombination', 'Invalid instance configuration'
         )
 
-        with pytest.raises(ClientError) as exc_info:
+        with pytest.raises(ClusterCreatedError) as exc_info:
             internal_create_serverless_cluster(
                 region='us-east-1',
                 cluster_identifier='test-cluster',
@@ -589,8 +593,9 @@ class TestInternalCreateServerlessCluster:
                 min_capacity=0.5,
                 max_capacity=1.0,
             )
-
-        assert exc_info.value.response['Error']['Code'] == 'InvalidParameterCombination'
+        cause = exc_info.value.cause
+        assert isinstance(cause, ClientError)
+        assert cause.response['Error']['Code'] == 'InvalidParameterCombination'
 
         # Verify cluster was created but instance failed
         mock_rds_client.create_db_cluster.assert_called_once()
@@ -611,8 +616,7 @@ class TestInternalCreateServerlessCluster:
             return mock_waiter
 
         mock_rds_client.get_waiter.side_effect = get_waiter_side_effect
-
-        with pytest.raises(WaiterError):
+        with pytest.raises(ClusterCreatedError) as exc_info:
             internal_create_serverless_cluster(
                 region='us-east-1',
                 cluster_identifier='test-cluster',
@@ -622,6 +626,7 @@ class TestInternalCreateServerlessCluster:
                 min_capacity=0.5,
                 max_capacity=1.0,
             )
+        assert isinstance(exc_info.value.cause, WaiterError)
 
         # Verify both cluster and instance were created
         mock_rds_client.create_db_cluster.assert_called_once()

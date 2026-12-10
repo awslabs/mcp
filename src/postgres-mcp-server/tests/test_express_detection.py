@@ -22,7 +22,7 @@ from awslabs.postgres_mcp_server.connection.db_connection_map import (
     ConnectionMethod,
     DatabaseType,
 )
-from pin_fakes import REGION, cached_connections, secret_arn
+from pin_fakes import REGION, cached_connections, mark_created_here, secret_arn
 
 
 _MISSING = object()
@@ -91,6 +91,8 @@ async def test_unpinned_express_iam_connects_as_master_through_the_guardrail(
     express, policy, connected
 ):
     """EX-3: master username from AWS, and the new connection passes the check."""
+    # The fallback applies only to express clusters this process created.
+    mark_created_here(express.rds, 'exp1')
     server.privilege_check_policy = policy
     result = await connect(
         connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL, cluster_identifier='EXP1'
@@ -122,6 +124,7 @@ async def test_pin_overrides_the_express_fallback(express):
 
 async def test_unpinned_express_pgwire_is_refused(express):
     """EX-5: the fallback only supplies an IAM username."""
+    mark_created_here(express.rds, 'exp1')
     result = await connect(
         connection_method=ConnectionMethod.PG_WIRE_PROTOCOL, cluster_identifier='exp1'
     )
@@ -141,6 +144,9 @@ async def test_express_rds_api_is_refused(express):
 @pytest.mark.parametrize('endpoint', ['', 'writer'])
 async def test_caller_input_cannot_make_a_cluster_express(express, database_type, endpoint):
     """EX-7: the regular cluster is refused however the call is shaped."""
+    # Even recorded as created here, a cluster AWS does not report as express
+    # gets no fallback.
+    mark_created_here(express.rds, 'regular1')
     host = express.rds.clusters['regular1']['Endpoint'] if endpoint else ''
     result = await connect(
         connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL,

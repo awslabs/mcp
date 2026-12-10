@@ -429,10 +429,19 @@ def cached_connections() -> List[Any]:
     return list(server_module.db_connection_map.list_connections())
 
 
+def mark_created_here(rds: 'FakeRDS', cluster_id: str, region: str = REGION) -> None:
+    """Record a fake cluster as created by this server process, as create_cluster does."""
+    cid = cluster_id.lower()
+    server_module.express_clusters_created[(region, cid)] = rds.clusters[cid][
+        'DbClusterResourceId'
+    ]
+
+
 def reset_server_state() -> None:
     """Put the server's module-level state back to a clean default."""
     server_module.db_connection_map.map.clear()
     server_module.configured_secret_arns.clear()
+    server_module.express_clusters_created.clear()
     server_module.privilege_check_policy = server_module.PRIVILEGE_CHECK_WARN
     server_module.readonly_query = True
     server_module.configured_rds_proxy_mode = server_module.RDS_PROXY_OFF

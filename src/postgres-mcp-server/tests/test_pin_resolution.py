@@ -418,9 +418,9 @@ class TestCachedConnectionContract:
         }
 
     async def test_rds_proxy_differing_from_the_saved_connection_is_refused(self, env):
-        """An explicit rds_proxy that differs from the saved connection's is refused."""
+        """rds_proxy='off' is refused when the saved connection goes through a proxy."""
         host = env.rds.endpoint_of('db1')
-        env.rds.add_instance_proxy('p1', 'db1', secret=APP_SECRET)
+        proxy = env.rds.add_instance_proxy('p1', 'db1', secret=APP_SECRET)
         pin(host, APP_SECRET)
         server.configured_rds_proxy_mode = server.RDS_PROXY_AUTO
         assert 'proxy_endpoint' in await self._connect(env)
@@ -428,8 +428,8 @@ class TestCachedConnectionContract:
         assert result == {
             'status': 'Failed',
             'error': (
-                "A connection to this target already exists with rds_proxy='auto'. "
-                "Omit rds_proxy, or pass 'auto'."
+                'A connection to this target already exists through RDS Proxy '
+                f"'{proxy['Endpoint']}'. Omit rds_proxy, or pass 'auto'."
             ),
         }
         # Matching or omitted values reuse the saved connection.

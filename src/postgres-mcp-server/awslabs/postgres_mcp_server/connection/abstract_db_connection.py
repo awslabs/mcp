@@ -34,6 +34,7 @@ class AbstractDBConnection(ABC):
     target_port: Optional[int] = None
     target_database: str = ''
     target_rds_proxy_mode: Optional[str] = None
+    target_region: str = ''
 
     def __init__(self, readonly: bool):
         """Initialize the database connection.
@@ -72,6 +73,9 @@ class AbstractDBConnection(ABC):
         self.target_database: str = ''
         # The rds_proxy mode the connection was built with; None for RDS_API.
         self.target_rds_proxy_mode: Optional[str] = None
+        # The target's region. The connection map key has no region, so a
+        # lookup compares it to refuse a same-named target in another region.
+        self.target_region: str = ''
 
     @property
     def readonly_query(self) -> bool:

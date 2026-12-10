@@ -1446,8 +1446,10 @@ class TestCreateClusterNoUnvalidatedCache:
 
     def test_create_cluster_express_under_enforce_validates_and_caches_nothing(self):
         """A rejected express probe leaves the cluster created and nothing cached."""
-        probe = MagicMock()
+        probe = MagicMock(spec=PsycopgPoolConnection)
         probe.close = AsyncMock()
+        # The probe runs on a copy of the resolved connection; use the same mock.
+        probe.unopened_copy.return_value = probe
         properties = {
             'MasterUsername': 'postgres',
             'DbClusterResourceId': 'cluster-BOOTSTRAP',
@@ -1481,7 +1483,7 @@ class TestCreateClusterNoUnvalidatedCache:
         assert result_dict['status'] == 'Completed'
         assert result_dict['connection'] == 'not_saved'
         assert 'over-privileged' in result_dict['reason']
-        # Only the uncached probe was built, and it was validated and closed.
+        # The target was resolved once, uncached; the probe was validated and closed.
         mock_icc.assert_called_once()
         assert mock_icc.call_args.kwargs['store'] is False
         mock_validate.assert_awaited_once()

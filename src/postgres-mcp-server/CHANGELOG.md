@@ -21,13 +21,23 @@ not always obvious from the entries below.
   identity could read. Now `--secret_arn` must be `<target>=<secret ARN>`, where
   the target is a cluster identifier (Aurora or RDS Multi-AZ DB cluster) or a
   standalone instance's endpoint address; a target without a pin is refused. The
-  only exception is an Aurora express cluster over `pgwire_iam`, which connects
-  as its master user, subject to `--privilege_check`. A bare `--secret_arn <arn>`
-  now stops the server at startup. Remedy: add one `--secret_arn
+  only exception is an Aurora express cluster that this server process created
+  with `create_cluster`, which connects over `pgwire_iam` as its master user,
+  subject to `--privilege_check`, until the server restarts. Express clusters
+  created any other way, including those restored from a snapshot (which can look
+  like express clusters), need a pin, and so does an express cluster given as the
+  startup target. A bare `--secret_arn <arn>` now stops the server at startup. Remedy: add one `--secret_arn
   <target>=<secret ARN>` per target, preferably a least-privilege role's secret
   (the master secret still works under `--privilege_check warn`). Pins are read
   at startup, so a change needs a restart. See "Choosing the database user" in
   the README.
+- **A pin's secret must be in the target's region, and a name can be used in one
+  region per session.** A pin whose secret ARN names another region than the
+  target is refused. Connection names (cluster identifier or instance endpoint)
+  carry no region, so once a connection to a target is saved, a target with the
+  same name in a different region is refused until the server restarts. Remedy:
+  pin a secret from the target's region, and run one server per region when the
+  same names exist in several.
 - **Serverless `create_cluster` no longer saves a connection.** The job result
   gives the writer endpoint, the master secret ARN and the steps to pin a secret
   and restart. Express `create_cluster` saves its master IAM connection only
@@ -86,6 +96,29 @@ not always obvious from the entries below.
   cluster exists reports that the cluster was created.
 - Starting with `--db_type RPG --db_endpoint …` and no `--db_cluster_arn` no
   longer crashes.
+- `create_cluster` handles access denied on attaching the IAM database-access
+  policy the same way for IAM users as for roles, and a failure listing policies
+  after a successful attach is no longer reported as an attach failure.
+- When `create_cluster` fails after AWS accepted the create (for example the
+  wait for the cluster times out, or the writer instance cannot be created), the
+  result says the cluster exists and is still running.
+- Express `create_cluster` retries the master's login while new IAM access takes
+  effect, instead of giving up on the first failure. A privilege rejection is not
+  retried.
+- An explicit `rds_proxy` on reconnect is compared with whether the saved
+  connection actually uses a proxy: `off` is refused only for a proxied
+  connection, and `auto` only for one made without proxy detection. A call that
+  loses a race to save the same target also has its region, port and `rds_proxy`
+  checked, and a failure closing its unused connection no longer fails the call.
+- Reconnecting to a saved target no longer reads its secret, looks up a proxy or
+  builds a new connection; only the lookup that identifies the target is repeated.
+- `get_database_connection_info` reports the target's real port (it always showed
+  5432) and its region.
+- An invalid `--db_type` or `--connection_method`, or `--db_type` without
+  `--connection_method`, stops the server with exit code 2 and names the flag and
+  its accepted values. An unexpected startup error is logged with its traceback.
+- Each pinned secret is checked at startup in its own region rather than
+  `--region`.
 - Cluster identifiers and endpoints are matched case-insensitively everywhere,
   including saved connections, and a saved connection is never overwritten.
 - Errors say what to do next: a lookup miss lists the saved endpoints or says to

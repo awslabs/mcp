@@ -728,8 +728,10 @@ def configure_server_secret_for_cluster(cluster_identifier: str, region: str) ->
     way an operator would with --secret_arn <cluster>=<master secret ARN>.
 
     Aurora express clusters have no MasterUserSecret. For them we make sure
-    no pin exists, so the express-only IAM fallback to the cluster's master
-    user applies.
+    no pin exists, so the IAM fallback to the cluster's master user applies.
+    That fallback covers only express clusters this server process created,
+    which holds here: the suite creates the cluster through create_cluster in
+    the same process.
 
     Returns the resolved ARN (empty string for IAM-only clusters).
     """
@@ -812,7 +814,7 @@ async def provision_least_privilege_access(
     # 1. Connect as the master user in write mode to run the provisioning DDL.
     #    Serverless: pin the cluster's master secret (there is no fallback).
     #    Express: leave it unpinned, so the express IAM fallback to the master
-    #    user applies.
+    #    user applies (this process created the cluster).
     configure_server_secret_for_cluster(cluster_identifier, region)
     saved_readonly = server.readonly_query
     server.readonly_query = False
@@ -1845,7 +1847,8 @@ async def run_secret_arn_validation_suite(
       1. unpinned_target: no pin for the cluster. Serverless (RDS_API): the
          connection is refused with the no-pin message even though the
          cluster advertises a MasterUserSecret. Express (PG_WIRE_IAM): the
-         express fallback connects as the master user and SELECT 1 works.
+         express fallback (the cluster was created by this process) connects
+         as the master user and SELECT 1 works.
          Neither path needs VPC reachability, so this case is unconditional.
       2. secret_arn_rds_api_succeeds: configured ARN drives RDS Data API
          authentication end-to-end. (serverless only; RDS_API is public

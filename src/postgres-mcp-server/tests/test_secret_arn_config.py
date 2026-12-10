@@ -221,19 +221,14 @@ class TestStartupConnection:
         assert excinfo.value.code == 1
         assert any('Remove --port from the server configuration' in line for line in logs)
 
-    @pytest.mark.parametrize(
-        'policy,starts',
-        [('warn', True), ('off', True), ('enforce', False)],
-    )
-    def test_unpinned_express_iam(self, env, monkeypatch, policy, starts):
-        """STA-5."""
+    @pytest.mark.parametrize('policy', ['warn', 'off', 'enforce'])
+    def test_unpinned_express_iam_is_refused(self, env, monkeypatch, logs, policy):
+        """STA-5: at startup this process has created no cluster, so express needs a pin."""
         args = [*self._cluster_args('PG_WIRE_IAM_PROTOCOL', 'exp1'), '--privilege_check', policy]
-        if starts:
-            assert run_main(monkeypatch, *args) == 1
-        else:
-            with pytest.raises(SystemExit) as excinfo:
-                run_main(monkeypatch, *args)
-            assert excinfo.value.code == 1
+        with pytest.raises(SystemExit) as excinfo:
+            run_main(monkeypatch, *args)
+        assert excinfo.value.code == 1
+        assert any("No secret is pinned for 'exp1'" in line for line in logs)
 
     def test_unknown_cluster_exits_1_without_a_traceback(self, env, monkeypatch, logs):
         """An AWS error for the startup target is reported plainly."""

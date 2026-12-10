@@ -60,6 +60,10 @@ class DBConnectionMap:
 
     Keys are ``(method, cluster_identifier, db_endpoint, database, port)``.
     ``cluster_identifier`` and ``db_endpoint`` are compared case-insensitively.
+    The server always uses the default ``port``: a target's endpoint already
+    identifies it, and the real port is recorded on the connection
+    (``target_port``). Keys have no region; the server records the region on
+    the connection and refuses a same-named target in another region.
     """
 
     def __init__(self):
@@ -94,7 +98,11 @@ class DBConnectionMap:
         conn: AbstractDBConnection,
         port: int = 5432,
     ) -> None:
-        """Set a database connection in the map."""
+        """Set a database connection in the map, replacing any connection under the key.
+
+        The server does not use this: it caches with ``get_or_set``, which never
+        replaces (and so never orphans) a live connection.
+        """
         if not database:
             raise ValueError('database cannot be None or empty')
 
@@ -173,18 +181,8 @@ class DBConnectionMap:
     def remove_connection(self, conn: AbstractDBConnection) -> bool:
         """Remove a connection by object identity, regardless of its map key.
 
-        Prefer this over ``remove()`` when evicting a connection you already
-        hold a reference to (e.g. cleaning up a failed/rejected connection in
-        ``connect_to_database``).
-
-        Why: the map key is built from the AWS-*resolved* endpoint/port, and
-        ``set()`` does not receive ``port`` (so it is always stored as the
-        5432 default), whereas callers pass the *caller-supplied* endpoint/port
-        to ``get()``/``remove()``. Those keys can diverge (empty db_endpoint,
-        non-5432 port, differing host casing), which makes key-based
-        ``remove()`` silently no-op and leave the connection cached. Evicting
-        by identity sidesteps that entirely. See the tracked follow-up on
-        connection-map key normalization for the broader fix.
+        The server does not use this: it caches a connection only after
+        validating it, so it never has to evict one.
 
         Returns:
             True if a matching connection was found and removed, else False.
@@ -200,11 +198,9 @@ class DBConnectionMap:
         """Return a snapshot list of the currently cached connection objects.
 
         Holds object references (not keys) so callers can test membership by
-        identity, independent of the map key. connect_to_database uses this to
-        tell whether internal_create_connection returned an already-cached (and
-        thus already-validated) connection or a freshly created one, without
-        rebuilding the key — which is unreliable given the endpoint/port
-        key-divergence documented on remove_connection.
+        identity. connect_to_database uses this to tell whether
+        internal_create_connection returned an already-cached (and thus
+        already-validated) connection or a freshly created one.
         """
         with self._lock:
             return list(self.map.values())
@@ -220,6 +216,9 @@ class DBConnectionMap:
         Includes ``effective_is_over_privileged`` per connection for
         diagnostics: True/False once the privilege probe has run, or None when
         it was not determined (e.g. privilege_check=off). Observability only.
+        ``port`` and ``region`` are the target's, as recorded on the
+        connection (the key always holds the default port); ``port`` is None
+        for RDS_API, which has no endpoint.
         """
         entries: List[dict] = []
         with self._lock:
@@ -232,12 +231,15 @@ class DBConnectionMap:
                 # instance endpoint, so this is the only place the map reveals that
                 # a connection is actually routed through a proxy.
                 raw_proxy = getattr(conn, 'proxy_endpoint', None)
+                raw_port = getattr(conn, 'target_port', None)
+                raw_region = getattr(conn, 'target_region', None)
                 entry = {
                     'connection_method': key[0],
                     'cluster_identifier': key[1],
                     'db_endpoint': key[2],
                     'database': key[3],
-                    'port': key[4],
+                    'port': raw_port if isinstance(raw_port, int) else None,
+                    'region': raw_region if isinstance(raw_region, str) else None,
                     'effective_is_over_privileged': raw if isinstance(raw, bool) else None,
                     'proxy_endpoint': raw_proxy if isinstance(raw_proxy, str) else None,
                 }

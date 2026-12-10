@@ -6,7 +6,8 @@ An AWS Labs Model Context Protocol (MCP) server for Aurora Postgres
 > logs in only with a Secrets Manager secret you pin to the cluster or instance with
 > `--secret_arn <target>=<secret ARN>`. It no longer falls back to a default secret
 > or to the database's master user, so a configuration without `--secret_arn` can no
-> longer connect (except to Aurora express clusters over IAM). See
+> longer connect (except to an Aurora express cluster this server created, until the
+> server restarts). See
 > [Choosing the database user](#choosing-the-database-user---secret_arn).
 
 ## Features
@@ -165,13 +166,22 @@ only if the check allows it:
 To use a non-master role on an express cluster, create it as the master with
 `CREATE ROLE <name> LOGIN; GRANT rds_iam TO <name>;`, store a secret holding
 `{"username": "<name>", "password": "<any value>"}`, pin it with `--secret_arn`, and
-restart the server. Without a pin, an express cluster is the one target the server
-will still connect to (over `pgwire_iam`, as the master user, subject to
-`--privilege_check`).
+restart the server. Without a pin, an express cluster that this server process
+created is the one target it will still connect to (over `pgwire_iam`, as the
+master user, subject to `--privilege_check`). The exception ends when the server
+restarts, and it never covers express clusters created elsewhere: a cluster
+restored from a snapshot or to a point in time can look like an express cluster, so
+the server does not trust how a cluster looks, only that it created it. After a
+restart, pin a secret for the cluster like any other target.
 
-If a step fails after the cluster exists (for example missing IAM permissions),
-the result says the cluster was created and is still running, so you can finish
-the setup or delete it.
+New IAM access can take a few seconds to take effect, so `create_cluster` retries
+the master's login a few times before giving up. If it still fails, the result says
+to call `connect_to_database` for the cluster again in a minute.
+
+If a step fails after AWS has accepted the create (for example waiting for the
+cluster times out, the writer instance cannot be created, or IAM permissions are
+missing), the result says the cluster was created and is still running, so you can
+finish the setup or delete it.
 
 `create_cluster` also grants your AWS identity IAM database access to the new
 cluster as the master user: it creates or updates the managed policy
@@ -340,7 +350,9 @@ The MCP server needs AWS credentials to read database cluster or instance data, 
 - `rds:DescribeDBClusters` and `rds:DescribeDBInstances`, to find the target and check the endpoint
 - `secretsmanager:GetSecretValue` on every pinned secret (and `kms:Decrypt` when the secret uses a customer-managed key)
 - for `rdsapi`: `rds-data:ExecuteStatement`, `rds-data:BeginTransaction`, `rds-data:CommitTransaction` and `rds-data:RollbackTransaction` on the cluster (see https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrdsdataapi.html)
-- for `pgwire_iam`: `rds-db:connect` for the pinned database user
+- for `pgwire_iam`: `rds-db:connect` for the pinned database user (or, for an
+  express cluster this server created, its master user; `create_cluster` sets
+  that up)
 
 `create_cluster` needs more; see [Support for Database Cluster Creation](#support-for-database-cluster-creation). The MCP uses the AWS profile specified in the `AWS_PROFILE` environment variable. If not provided, it defaults to the "default" profile in your AWS configuration file.
 
@@ -355,8 +367,10 @@ Make sure the AWS profile has permissions to access the [RDS data API](https://d
 ### Postgres Authentication
 
 The MCP server supports IAM and username/password methods for Postgres
-authentication. Credentials always come from an AWS Secrets Manager secret that you
-pin to the target with `--secret_arn`.
+authentication. Credentials come from an AWS Secrets Manager secret that you pin to
+the target with `--secret_arn`. The only exception is an Aurora express cluster this
+server created, which it can reach as the master user over IAM until it restarts
+(see below).
 
 ### Choosing the database user (`--secret_arn`)
 
@@ -391,16 +405,25 @@ Rules:
 - **No pin, no connection.** A target without a pin is refused for every
   connection method. The server never falls back to a default secret or to the
   target's own master secret. The error names the `--secret_arn` to add.
-- **The one exception is an Aurora express cluster** over `pgwire_iam`: without a
-  pin it connects as the cluster's master user, because express clusters accept
-  only IAM logins and start with only that user. The privilege guardrail still
-  applies, so `--privilege_check enforce` refuses it.
+- **The one exception is an Aurora express cluster this server process created**
+  with `create_cluster`, over `pgwire_iam`: without a pin it connects as the
+  cluster's master user, because express clusters accept only IAM logins and start
+  with only that user. The privilege guardrail still applies, so
+  `--privilege_check enforce` refuses it. The exception lasts until the server
+  restarts and does not cover express clusters created any other way.
+- **The secret must be in the target's region.** A pin whose secret ARN names a
+  different region than the target is refused. Pin keys have no region, so a
+  cluster or instance name means the same pin in every region, and one server
+  session can use a given name in only one region: once a connection to a target
+  is saved, a target with the same name in another region is refused until the
+  server restarts.
 - **Pins are read at startup only.** To add or change a pin, edit the MCP
   configuration and restart the server. Many MCP clients restart a server when its
   configuration changes; otherwise restart it from the client.
 - Targets are case-insensitive. A value without a target (a bare ARN), an empty
   target or ARN, or the same target given twice stops the server at startup.
-- The server checks at startup that every pinned secret can be read.
+- The server checks at startup that every pinned secret can be read, in the
+  secret's own region.
 - **Secret format:** JSON with `username` and `password`, the format RDS-managed
   secrets use. For `pgwire_iam` the server uses only `username` (the password is a
   generated IAM token), but the secret must still contain a `password` field with

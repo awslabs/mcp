@@ -20,6 +20,7 @@ from awslabs.postgres_mcp_server import __user_agent__
 from awslabs.postgres_mcp_server.connection.db_connection_map import ConnectionMethod
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from functools import partial
 from loguru import logger
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -671,6 +672,20 @@ def internal_get_cluster_properties(cluster_identifier: str, region: str) -> Dic
         raise
 
 
+class ClusterCreatedError(Exception):
+    """A create helper failed after AWS accepted ``create_db_cluster``.
+
+    The cluster exists (and is billing) even though the helper did not finish,
+    so callers must say so rather than report a plain failure.
+    """
+
+    def __init__(self, cluster_identifier: str, cause: BaseException):
+        """Record the created cluster and the failure that followed."""
+        super().__init__(f'{type(cause).__name__}: {cause}')
+        self.cluster_identifier = cluster_identifier
+        self.cause = cause
+
+
 def internal_create_express_cluster(cluster_identifier: str, region: str) -> Dict[str, Any]:
     """Create an Aurora PostgreSQL Express cluster.
 
@@ -683,7 +698,9 @@ def internal_create_express_cluster(cluster_identifier: str, region: str) -> Dic
 
     Raises:
         ValueError: If cluster_identifier is invalid
-        ClientError: If AWS API call fails
+        ClientError: If the create call itself fails (no cluster was created)
+        ClusterCreatedError: If a step after the create call fails (the
+            cluster exists)
     """
     rds_client = internal_create_rds_client(region)
 
@@ -702,16 +719,20 @@ def internal_create_express_cluster(cluster_identifier: str, region: str) -> Dic
             Tags=tags,
         )
 
-        logger.info('Waiting for cluster to become available...')
-        waiter = rds_client.get_waiter('db_cluster_available')
-        waiter.wait(
-            DBClusterIdentifier=cluster_identifier, WaiterConfig={'Delay': 5, 'MaxAttempts': 120}
-        )
+        try:
+            logger.info('Waiting for cluster to become available...')
+            waiter = rds_client.get_waiter('db_cluster_available')
+            waiter.wait(
+                DBClusterIdentifier=cluster_identifier,
+                WaiterConfig={'Delay': 5, 'MaxAttempts': 120},
+            )
 
-        result = rds_client.describe_db_clusters(DBClusterIdentifier=cluster_identifier)[
-            'DBClusters'
-        ][0]
-
+            result = rds_client.describe_db_clusters(DBClusterIdentifier=cluster_identifier)[
+                'DBClusters'
+            ][0]
+        except Exception as e:
+            logger.exception(f"Express cluster '{cluster_identifier}' was created, but: {e}")
+            raise ClusterCreatedError(cluster_identifier, e) from e
         cluster_create_stop_time = time.time()
         elapsed_time = cluster_create_stop_time - cluster_create_start_time
         logger.info(
@@ -719,6 +740,8 @@ def internal_create_express_cluster(cluster_identifier: str, region: str) -> Dic
         )
         return result
 
+    except ClusterCreatedError:
+        raise
     except ClientError as e:
         logger.exception(
             f"AWS error creating express cluster '{cluster_identifier}': "
@@ -774,6 +797,11 @@ def internal_create_serverless_cluster(
 
     Returns:
         Dictionary containing cluster information and secret ARN
+
+    Raises:
+        ClientError: If the create call itself fails (no cluster was created)
+        ClusterCreatedError: If a step after the create call fails, such as
+            creating the writer instance (the cluster exists)
     """
     if not region:
         raise ValueError('region is required')
@@ -832,65 +860,72 @@ def internal_create_serverless_cluster(
         cluster_create_start_time = time.time()
         cluster_response = rds_client.create_db_cluster(**cluster_params)
 
-        cluster_info = cluster_response['DBCluster']
-        logger.info(
-            f'Cluster {cluster_identifier} creation call started successfully. Status: {cluster_info["Status"]}'
-        )
+        try:
+            cluster_info = cluster_response['DBCluster']
+            logger.info(
+                f'Cluster {cluster_identifier} creation call started successfully. Status: {cluster_info["Status"]}'
+            )
 
-        # Wait for cluster to be available
-        logger.info('Waiting for cluster to become available...')
-        waiter = rds_client.get_waiter('db_cluster_available')
-        waiter.wait(
-            DBClusterIdentifier=cluster_identifier, WaiterConfig={'Delay': 5, 'MaxAttempts': 120}
-        )
+            # Wait for cluster to be available
+            logger.info('Waiting for cluster to become available...')
+            waiter = rds_client.get_waiter('db_cluster_available')
+            waiter.wait(
+                DBClusterIdentifier=cluster_identifier,
+                WaiterConfig={'Delay': 5, 'MaxAttempts': 120},
+            )
 
-        logger.info(f'Cluster {cluster_identifier} is now available')
-        cluster_create_stop_time = time.time()
-        elapsed_time = cluster_create_stop_time - cluster_create_start_time
-        logger.info(f'Cluster creation {cluster_identifier} took {elapsed_time:.2f} seconds')
+            logger.info(f'Cluster {cluster_identifier} is now available')
+            cluster_create_stop_time = time.time()
+            elapsed_time = cluster_create_stop_time - cluster_create_start_time
+            logger.info(f'Cluster creation {cluster_identifier} took {elapsed_time:.2f} seconds')
 
-        # Create the writer instance
-        instance_identifier = f'{cluster_identifier}-instance-1'
-        logger.info(f'Creating writer instance: {instance_identifier}')
+            # Create the writer instance
+            instance_identifier = f'{cluster_identifier}-instance-1'
+            logger.info(f'Creating writer instance: {instance_identifier}')
 
-        instance_params = {
-            'DBInstanceIdentifier': instance_identifier,
-            'DBInstanceClass': 'db.serverless',
-            'Engine': 'aurora-postgresql',
-            'DBClusterIdentifier': cluster_identifier,
-            'PubliclyAccessible': publicly_accessible,
-            'Tags': tags,
-            'CopyTagsToSnapshot': True,
-        }
+            instance_params = {
+                'DBInstanceIdentifier': instance_identifier,
+                'DBInstanceClass': 'db.serverless',
+                'Engine': 'aurora-postgresql',
+                'DBClusterIdentifier': cluster_identifier,
+                'PubliclyAccessible': publicly_accessible,
+                'Tags': tags,
+                'CopyTagsToSnapshot': True,
+            }
 
-        instance_create_start_time = time.time()
-        rds_client.create_db_instance(**instance_params)
+            instance_create_start_time = time.time()
+            rds_client.create_db_instance(**instance_params)
 
-        logger.info(f'Writer instance {instance_identifier} created successfully')
+            logger.info(f'Writer instance {instance_identifier} created successfully')
 
-        # Wait for instance to be available
-        logger.info(f'Waiting for instance {instance_identifier} to become available...')
-        instance_waiter = rds_client.get_waiter('db_instance_available')
-        instance_waiter.wait(
-            DBInstanceIdentifier=instance_identifier,
-            WaiterConfig={
-                'Delay': 1,  # check every  seconds
-                'MaxAttempts': 1800,  # Try up to 1800 time = 30 mins
-            },
-        )
+            # Wait for instance to be available
+            logger.info(f'Waiting for instance {instance_identifier} to become available...')
+            instance_waiter = rds_client.get_waiter('db_instance_available')
+            instance_waiter.wait(
+                DBInstanceIdentifier=instance_identifier,
+                WaiterConfig={
+                    'Delay': 1,  # check every  seconds
+                    'MaxAttempts': 1800,  # Try up to 1800 time = 30 mins
+                },
+            )
 
-        logger.info(f'Instance {instance_identifier} is now available')
-        instance_create_stop_time = time.time()
-        elapsed_time = instance_create_stop_time - instance_create_start_time
-        logger.info(f'Instance creation {instance_identifier} took {elapsed_time:.2f} seconds')
+            logger.info(f'Instance {instance_identifier} is now available')
+            instance_create_stop_time = time.time()
+            elapsed_time = instance_create_stop_time - instance_create_start_time
+            logger.info(f'Instance creation {instance_identifier} took {elapsed_time:.2f} seconds')
 
-        # Get the final cluster details including the secret ARN
-        final_cluster = rds_client.describe_db_clusters(DBClusterIdentifier=cluster_identifier)[
-            'DBClusters'
-        ][0]
+            # Get the final cluster details including the secret ARN
+            final_cluster = rds_client.describe_db_clusters(
+                DBClusterIdentifier=cluster_identifier
+            )['DBClusters'][0]
 
-        return final_cluster
+            return final_cluster
+        except Exception as e:
+            logger.exception(f"Cluster '{cluster_identifier}' was created, but: {e}")
+            raise ClusterCreatedError(cluster_identifier, e) from e
 
+    except ClusterCreatedError:
+        raise
     except ClientError as e:
         logger.exception(
             f"AWS error creating serverless cluster '{cluster_identifier}': "
@@ -1118,105 +1153,56 @@ def setup_aurora_iam_policy_for_current_user(
         logger.exception(f'\n❌ Error checking/updating policy: {e}')
         raise
 
-    # ============================================================================
-    # 🔵 MODIFIED: Attach to base role with better error handling
-    # ============================================================================
-    # 5. Attach policy to current user OR base role
+    # 5. Attach policy to current user OR base role. Both identity types follow
+    # the same steps, so access denied is handled the same way for each.
+    if identity_type == 'user':
+        entity_name = current_user
+        list_attached = partial(iam.list_attached_user_policies, UserName=current_user)
+        attach = partial(iam.attach_user_policy, UserName=current_user, PolicyArn=policy_arn)
+        attach_command = f'aws iam attach-user-policy --user-name {current_user}'
+    else:
+        entity_name = current_role
+        list_attached = partial(iam.list_attached_role_policies, RoleName=current_role)
+        attach = partial(iam.attach_role_policy, RoleName=current_role, PolicyArn=policy_arn)
+        attach_command = f'aws iam attach-role-policy --role-name {current_role}'
+    entity_type = identity_type
+
     try:
-        if identity_type == 'user':
-            # IAM User - attach directly
-            attached_policies = iam.list_attached_user_policies(UserName=current_user)
+        try:
             already_attached = any(
-                p['PolicyArn'] == policy_arn for p in attached_policies['AttachedPolicies']
+                p['PolicyArn'] == policy_arn for p in list_attached()['AttachedPolicies']
             )
-
             if already_attached:
-                logger.debug(f'Policy already attached to user: {current_user}')
+                logger.debug(f'Policy already attached to {entity_type}: {entity_name}')
             else:
-                iam.attach_user_policy(UserName=current_user, PolicyArn=policy_arn)
-                logger.info(f'Attached policy {policy_name} to user: {current_user}')
-
-            # Display summary
-            logger.debug(f'Attached policies for user {current_user}:')
-            attached_policies = iam.list_attached_user_policies(UserName=current_user)
-            for policy in attached_policies['AttachedPolicies']:
-                marker = '  → ' if policy['PolicyArn'] == policy_arn else '    '
-                logger.debug(f'{marker}{policy["PolicyName"]}')
-
-        elif identity_type == 'role':
-            # 🔵 MODIFIED: Attach to BASE ROLE (not session)
-            logger.debug(f'Attempting to attach policy to base role: {current_role}')
-
-            try:
-                # Check if already attached to the base role
-                attached_policies = iam.list_attached_role_policies(RoleName=current_role)
-                already_attached = any(
-                    p['PolicyArn'] == policy_arn for p in attached_policies['AttachedPolicies']
-                )
-
-                if already_attached:
-                    logger.debug(f'Policy already attached to role: {current_role}')
-                else:
-                    # Attach to the BASE ROLE
-                    iam.attach_role_policy(RoleName=current_role, PolicyArn=policy_arn)
-                    logger.info(f'Attached policy {policy_name} to role: {current_role}')
+                attach()
+                logger.info(f'Attached policy {policy_name} to {entity_type}: {entity_name}')
+                if entity_type == 'role':
                     logger.warning(
-                        f"⚠️  All users/services assuming role '{current_role}' now have Aurora access"
+                        f"⚠️  All users/services assuming role '{entity_name}' now have Aurora access"
                     )
-
-                # Display summary
-                logger.debug(f'Attached policies for role {current_role}:')
-                attached_policies = iam.list_attached_role_policies(RoleName=current_role)
-                for policy in attached_policies['AttachedPolicies']:
-                    marker = '  → ' if policy['PolicyArn'] == policy_arn else '    '
-                    logger.debug(f'{marker}{policy["PolicyName"]}')
-
-            except iam.exceptions.NoSuchEntityException:
-                logger.exception(f"\n❌ Role '{current_role}' not found")
+        except ClientError as e:
+            # The IAM client models no AccessDeniedException: access denied
+            # arrives as a plain ClientError. Tolerate only that; anything
+            # else (throttling, service errors, missing entity, policy limit)
+            # is handled below.
+            if e.response.get('Error', {}).get('Code') not in _ACCESS_DENIED_CODES:
                 raise
-            except ClientError as e:
-                # The IAM client models no AccessDeniedException: access denied
-                # arrives as a plain ClientError. Tolerate only that; anything
-                # else (throttling, service errors) surfaces unchanged.
-                if e.response.get('Error', {}).get('Code') not in _ACCESS_DENIED_CODES:
-                    raise
-                logger.exception(
-                    f"\n❌ Access Denied: Cannot attach policy to role '{current_role}'"
-                )
-                logger.error(
-                    "   Your session lacks 'iam:ListAttachedRolePolicies' or "
-                    "'iam:AttachRolePolicy' on this role"
-                )
-                logger.info(f'\n✓ Policy created successfully: {policy_arn}')
-                logger.info('   But could not be attached automatically.')
-                logger.info('\n📋 MANUAL STEPS REQUIRED:')
-                logger.info('\n Option 1: Have an administrator attach the policy to the role')
-                logger.info('   aws iam attach-role-policy \\')
-                logger.info(f'     --role-name {current_role} \\')
-                logger.info(f'     --policy-arn {policy_arn}')
-                logger.info('\n Option 2: Attach to your individual IAM user (if you have one)')
-                logger.info('   aws iam attach-user-policy \\')
-                logger.info('     --user-name YOUR_IAM_USERNAME \\')
-                logger.info(f'     --policy-arn {policy_arn}')
-                logger.info('\n Option 3: Grant the role permission to attach policies')
-                logger.info(
-                    f"   (Admin needs to add iam:AttachRolePolicy to role '{current_role}')"
-                )
-
-                # Return policy ARN even though not attached
-                return policy_arn
-
-        return policy_arn
+            logger.error(
+                f'❌ Access denied: cannot attach policy {policy_arn} to {entity_type} '
+                f"'{entity_name}': {e}"
+            )
+            logger.info(f'✓ Policy created successfully: {policy_arn}')
+            logger.info('   But could not be attached automatically.')
+            logger.info('📋 MANUAL STEPS REQUIRED: have an administrator run')
+            logger.info(f'   {attach_command} --policy-arn {policy_arn}')
+            return policy_arn
 
     except iam.exceptions.NoSuchEntityException:
-        entity_name = current_user if identity_type == 'user' else current_role
-        entity_type = 'User' if identity_type == 'user' else 'Role'
-        logger.exception(f"\n❌ Error: {entity_type} '{entity_name}' not found")
+        logger.exception(f"\n❌ Error: {entity_type.capitalize()} '{entity_name}' not found")
         raise
 
     except iam.exceptions.LimitExceededException:
-        entity_name = current_user if identity_type == 'user' else current_role
-        entity_type = 'user' if identity_type == 'user' else 'role'
         logger.exception(
             f"\n❌ Error: Managed policy limit exceeded for {entity_type} '{entity_name}'"
         )
@@ -1225,6 +1211,18 @@ def setup_aurora_iam_policy_for_current_user(
     except Exception as e:
         logger.exception(f'\n❌ Error attaching policy: {e}')
         raise
+
+    # Informational summary only. The attach above already succeeded, so a
+    # failure here must not be reported as an attach failure.
+    try:
+        logger.debug(f'Attached policies for {entity_type} {entity_name}:')
+        for policy in list_attached()['AttachedPolicies']:
+            marker = '  → ' if policy['PolicyArn'] == policy_arn else '    '
+            logger.debug(f'{marker}{policy["PolicyName"]}')
+    except Exception as e:
+        logger.debug(f'Could not list attached policies for {entity_type} {entity_name}: {e}')
+
+    return policy_arn
 
 
 def internal_delete_cluster(region: str, cluster_id: str) -> None:
