@@ -74,11 +74,12 @@ class CDKAnalyzer:
                     in_import_block = False
                     continue
 
-                # Python: Process lines in import block
-                if in_import_block:
-                    if 'aws_' in line:
-                        # Extract service name from aws_X as Y format
-                        match = re.match(r'\s*aws_(\w+)\s+as\s+\w+', line)
+                # Python: Process lines in import block and single-line imports
+                if in_import_block or line.startswith('from aws_cdk import '):
+                    names = line if in_import_block else line.split(' import ', 1)[1]
+                    for name in names.split(','):
+                        # Extract service name from aws_X or aws_X as Y format
+                        match = re.match(r'\s*aws_(\w+)', name)
                         if match:
                             service_name = match.group(1)
                             logger.info(f'Found AWS service in import block: {service_name}')
@@ -92,8 +93,8 @@ class CDKAnalyzer:
                     continue
 
                 # Python: Process direct imports
-                if line.startswith('from aws_cdk.aws_'):
-                    match = re.match(r'from\s+aws_cdk\.aws_(\w+)\s+import', line)
+                if line.startswith(('from aws_cdk.aws_', 'import aws_cdk.aws_')):
+                    match = re.match(r'(?:from|import)\s+aws_cdk\.aws_(\w+)', line)
                     if match:
                         service_name = match.group(1)
                         logger.info(f'Found AWS service in direct import: {service_name}')
