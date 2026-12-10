@@ -451,6 +451,25 @@ class TestHelperFunctions(TestGuidanceBase):
         assert repo == "repo"
         assert tag == "latest"
 
+        # Nested repository name (legal in ECR) keeps the full path after the host
+        repo, tag = parse_ecr_image_uri("123456789012.dkr.ecr.us-west-2.amazonaws.com/team/app:v1")
+        assert repo == "team/app"
+        assert tag == "v1"
+
+        # Digest reference: repo@sha256:<hex> returns the digest as the reference
+        repo, tag = parse_ecr_image_uri(
+            "123456789012.dkr.ecr.us-west-2.amazonaws.com/my-app@sha256:abc123"
+        )
+        assert repo == "my-app"
+        assert tag == "sha256:abc123"
+
+        # Tag + digest: the digest is the unambiguous reference
+        repo, tag = parse_ecr_image_uri(
+            "123456789012.dkr.ecr.us-west-2.amazonaws.com/team/app:v1@sha256:abc123"
+        )
+        assert repo == "team/app"
+        assert tag == "sha256:abc123"
+
     def test_parse_ecr_image_uri_error_handling(self):
         """Test parse_ecr_image_uri function with invalid inputs."""
         # Test with None
@@ -463,17 +482,17 @@ class TestHelperFunctions(TestGuidanceBase):
         assert repo == ""
         assert tag == "latest"  # Empty string gets 'latest' as the default tag
 
-        # Test with complex path
+        # Test with complex (nested) path: the full repository path is kept
         repo, tag = parse_ecr_image_uri(
             "123456789012.dkr.ecr.us-west-2.amazonaws.com/path/to/repo:tag"
         )
-        assert repo == "repo"
+        assert repo == "path/to/repo"
         assert tag == "tag"
 
-        # Test with ARN format - our implementation splits at first colon
+        # Test with ARN format: tag comes from the last segment, repo from parse_arn
         repo, tag = parse_ecr_image_uri("arn:aws:ecr:us-west-2:123456789012:repository/repo:tag")
-        assert repo == "arn"
-        assert tag == "aws:ecr:us-west-2:123456789012:repository/repo:tag"
+        assert repo == "repo"
+        assert tag == "tag"
 
 
 class TestComprehensiveSystem(TestGuidanceBase):

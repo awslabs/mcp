@@ -202,6 +202,45 @@ async def test_check_ecr_image_exists_valid(mock_get_client, mock_ecr_image_resp
 
 
 @pytest.mark.anyio
+@patch("awslabs.ecs_mcp_server.utils.aws.get_aws_client")
+async def test_check_ecr_image_exists_nested_repository(mock_get_client, mock_ecr_image_response):
+    """Nested ECR repository names (team/app) are looked up in full, not last-segment."""
+    mock_client = MagicMock()
+    mock_client.describe_images.return_value = mock_ecr_image_response
+    mock_get_client.return_value = mock_client
+
+    details = await check_ecr_image_exists(
+        "123456789012.dkr.ecr.us-west-2.amazonaws.com/team/app:v1"
+    )
+
+    assert details["status"] == "exists"
+    assert details["repository"] == "team/app"
+    assert details["tag"] == "v1"
+    assert mock_client.describe_images.call_args.kwargs["repositoryName"] == "team/app"
+    assert mock_client.describe_images.call_args.kwargs["imageIds"] == [{"imageTag": "v1"}]
+
+
+@pytest.mark.anyio
+@patch("awslabs.ecs_mcp_server.utils.aws.get_aws_client")
+async def test_check_ecr_image_exists_digest_reference(mock_get_client, mock_ecr_image_response):
+    """Digest references are looked up by imageDigest, not parsed as repo/tag."""
+    mock_client = MagicMock()
+    mock_client.describe_images.return_value = mock_ecr_image_response
+    mock_get_client.return_value = mock_client
+
+    details = await check_ecr_image_exists(
+        "123456789012.dkr.ecr.us-west-2.amazonaws.com/my-app@sha256:abc123"
+    )
+
+    assert details["status"] == "exists"
+    assert details["repository"] == "my-app"
+    assert mock_client.describe_images.call_args.kwargs["repositoryName"] == "my-app"
+    assert mock_client.describe_images.call_args.kwargs["imageIds"] == [
+        {"imageDigest": "sha256:abc123"}
+    ]
+
+
+@pytest.mark.anyio
 async def test_check_ecr_image_invalid_format_no_tag():
     """Test ECR image check fails without tag."""
     details = await check_ecr_image_exists("123456789012.dkr.ecr.us-west-2.amazonaws.com/my-app")
