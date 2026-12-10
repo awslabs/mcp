@@ -111,6 +111,7 @@ dependencies = [
     { name = "loguru" },
     { name = "markitdown", extra = ["docx", "pptx", "xls", "xlsx"] },
     { name = "pdf2image" },
+    { name = "pdfminer-six" },
     { name = "pdfplumber" },
 ]
 
@@ -142,6 +143,7 @@ requires-dist = [
     { name = "loguru", specifier = ">=0.7.0" },
     { name = "markitdown", extras = ["docx", "xls", "xlsx", "pptx"], specifier = ">=0.1.2" },
     { name = "pdf2image", specifier = ">=1.16.0" },
+    { name = "pdfminer-six", specifier = ">=20221105" },
     { name = "pdfplumber", specifier = ">=0.10.0" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.398" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0.0" },
