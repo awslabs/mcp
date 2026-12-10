@@ -125,6 +125,18 @@ class TestParseS3Path:
         assert bucket == 'genomics-data'
         assert prefix == 'projects/2024/samples/fastq/'
 
+    def test_parse_s3_path_key_with_fragment_char(self):
+        """Test that # stays part of the key (legal in S3 keys, not a URI fragment)."""
+        bucket, prefix = parse_s3_path('s3://my-bucket/dir/sample#1.bam')
+        assert bucket == 'my-bucket'
+        assert prefix == 'dir/sample#1.bam'
+
+    def test_parse_s3_path_key_with_query_char(self):
+        """Test that ? stays part of the key (legal in S3 keys, not a query string)."""
+        bucket, prefix = parse_s3_path('s3://my-bucket/run?x/sample.bam')
+        assert bucket == 'my-bucket'
+        assert prefix == 'run?x/sample.bam'
+
 
 class TestIsValidBucketName:
     """Test cases for is_valid_bucket_name function."""
