@@ -31,6 +31,7 @@ from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
 )
 from awslabs.aws_healthomics_mcp_server.utils.path_utils import write_zip_to_local
 from awslabs.aws_healthomics_mcp_server.utils.s3_utils import write_zip_to_s3
+from awslabs.aws_healthomics_mcp_server.utils.zip_entry_names import validate_zip_entry_names
 from botocore.exceptions import ClientError, NoCredentialsError
 from loguru import logger
 from mcp.server.mcpserver import Context
@@ -97,6 +98,17 @@ async def package_workflow(
             # LocalFileAccessDisabledError, LocalPathNotAllowedError, or a bad path.
             return json.dumps(await handle_tool_error(ctx, e, 'Error writing packaged workflow'))
 
+        # Check the ZIP entry names before reading any content or calling S3.
+        try:
+            if additional_files and main_file_name in additional_files:
+                raise ValueError(
+                    f'additional_files key {main_file_name[:100]!r} is the same as '
+                    'main_file_name, so it would replace the main file in the ZIP'
+                )
+            validate_zip_entry_names([main_file_name, *(additional_files or {})])
+        except ValueError as e:
+            return await handle_tool_error(ctx, e, 'Error packaging workflow')
+
         try:
             resolved_main = await resolve_single_content(main_file_content, mode='text')
         except (ValueError, FileNotFoundError, PermissionError) as e:
@@ -112,8 +124,11 @@ async def package_workflow(
             except (ValueError, FileNotFoundError, PermissionError) as e:
                 return await handle_tool_error(ctx, e, 'Error resolving additional file content')
 
-        # Create ZIP file
-        zip_data = create_zip_file(files)
+        # Create ZIP file (checks the entry names again)
+        try:
+            zip_data = create_zip_file(files)
+        except ValueError as e:
+            return await handle_tool_error(ctx, e, 'Error packaging workflow')
 
         # If output_path is provided, write ZIP to the specified destination
         if output_path is not None:
