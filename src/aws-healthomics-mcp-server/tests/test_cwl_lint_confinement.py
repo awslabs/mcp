@@ -21,10 +21,12 @@ tests run the real cwltool in a subprocess, as the tools do, against dummy
 canary files. Single-file WDL lint gets its own temp folder too.
 """
 
+import ctypes
 import json
 import os
 import pytest
 import socket
+import sys
 import tempfile
 import threading
 import uuid
@@ -222,14 +224,28 @@ async def test_other_schemes_are_refused(url):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('columns', ['40', '80'])
 async def test_refusal_text_does_not_depend_on_columns(monkeypatch, columns):
-    """The lint text wraps at a fixed width, whatever $COLUMNS the server has.
+    """COLUMNS in the server's os.environ does not change the lint text.
 
-    GNU readline sets COLUMNS to the terminal width once imported (pdb imports
-    it under pytest), and a narrower width used to split "undefined reference
-    to" across lines.
+    A narrower width used to split "undefined reference to" across lines.
     """
     monkeypatch.setenv('COLUMNS', columns)
     result = await _lint('definition', _document('run', 'https://127.0.0.1:9/x.cwl'))
+    assert 'undefined reference to' in result['raw_output'], result['raw_output'][-400:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == 'win32', reason='C-level setenv')
+async def test_refusal_text_ignores_c_environment_columns():
+    """Readline writes COLUMNS to the C environment only; os.environ never shows it."""
+    libc = ctypes.CDLL(None)
+    libc.setenv(b'COLUMNS', b'40', 1)
+    try:
+        result = await _lint('definition', _document('run', 'https://127.0.0.1:9/x.cwl'))
+    finally:
+        if 'COLUMNS' in os.environ:
+            os.environ['COLUMNS'] = os.environ['COLUMNS']  # re-sync C env
+        else:
+            libc.unsetenv(b'COLUMNS')
     assert 'undefined reference to' in result['raw_output'], result['raw_output'][-400:]
 
 
