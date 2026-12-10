@@ -161,13 +161,13 @@ Example:
 
 ### `--log-dir`
 
-Specifies the directory where the server writes its log files. If not provided, the default log directory depends on the operating system:
+Specifies the directory where the server writes its tool-call log when `--enable-logging` is set. If not provided, the default log directory depends on the operating system:
 
 - **macOS**: `~/Library/Logs`
 - **Windows**: `~/AppData/Local/Logs`
 - **Linux/Other**: `~/.local/share/s3-tables-mcp-server/logs/`
 
-You can override the default by providing the `--log-dir` flag with a custom path. Example:
+You can override the default by providing the `--log-dir` flag with a custom path. `--log-dir` has no effect without `--enable-logging`, so pass both. Example:
 
 ```json
 {
@@ -176,8 +176,9 @@ You can override the default by providing the `--log-dir` flag with a custom pat
       "command": "uvx",
       "args": [
         "awslabs.s3-tables-mcp-server@latest",
+        "--enable-logging",
         "--log-dir",
-        "/tmp/s3-tables-logs"
+        "~/s3-tables-logs"
       ],
       "env": {
         "AWS_PROFILE": "your-aws-profile",
@@ -187,6 +188,26 @@ You can override the default by providing the `--log-dir` flag with a custom pat
   }
 }
 ```
+
+On macOS and Linux, the log directory must be owned by you and not writable by group or others; otherwise the server writes no log and prints a warning. Run `chmod 700` on the directory to fix this.
+
+### `--enable-logging`
+
+Turns on the tool-call log. By default the server writes no log file and creates no log directory. When enabled, the server appends one JSON line per event to `mcp-server-awslabs.s3-tables-mcp-server.log` in the log directory:
+
+- `server_start`: the server version, Python version, platform and whether `--allow-write` is set.
+- `call`: the tool name, its argument names and the number of positional arguments. Argument values, such as SQL queries, rows, S3 URIs, ARNs, namespace and table names, are never logged.
+- `response`: the tool name and duration. Tool responses, including query results, are never logged.
+- `error`: the tool name, the exception class and duration. Error messages and tracebacks are not logged.
+
+The file is rotated to a single `.1` backup at 10 MB. If the log cannot be written, the server prints a warning to stderr and keeps running. Setting the environment variable `MCP_SERVER_DISABLE_LOGGING` to any non-empty value turns the log off even when `--enable-logging` is set.
+
+File permissions:
+
+- **macOS and Linux**: the log file and its backup are mode `0600`, and an existing file is narrowed to `0600`. A log directory the server creates is mode `0700`; an existing directory, such as the shared macOS default `~/Library/Logs`, keeps its permissions. The server does not follow a symlink at the log file path, and writes no log to a directory that is not owned by you or is writable by group or others.
+- **Windows**: the server does not set file permissions. The files inherit the ACL of the log directory. The default, `~/AppData/Local/Logs`, is under your user profile, which is accessible only to you and administrators by default. If you pass a custom `--log-dir`, make sure its ACL restricts access to your user.
+
+Versions before this change logged full tool arguments and responses by default. If you used an earlier version, delete existing `mcp-server-awslabs.s3-tables-mcp-server.log*` files from the log directory.
 
 ## Usage Examples
 
