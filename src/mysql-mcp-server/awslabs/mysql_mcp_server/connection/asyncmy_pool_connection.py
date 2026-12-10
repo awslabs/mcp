@@ -334,15 +334,16 @@ class AsyncmyPoolConnection(AbstractDBConnection):
     def _convert_named_to_positional(self, sql: str, params: Dict[str, Any]) -> Tuple[str, list]:
         """Convert named parameter SQL to positional parameter SQL for asyncmy.
 
-        Converts %(name)s style placeholders to %s and returns ordered params.
+        Converts :name (RDS Data API style) and %(name)s placeholders to %s and
+        returns ordered params.
         """
         import re
 
         positional_params = []
-        pattern = re.compile(r'%\((\w+)\)s')
+        pattern = re.compile(r'%\((\w+)\)s|(?<!\w):([a-zA-Z_]\w*)')
 
         def replacer(match):
-            name = match.group(1)
+            name = match.group(1) or match.group(2)
             positional_params.append(params.get(name))
             return '%s'
 
