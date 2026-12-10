@@ -426,19 +426,27 @@ class K8sApis:
                 # Dynamic client resources always have to_dict()
                 event_dict = event.to_dict()
 
-                # Extract relevant fields and handle camelCase field names
-                first_timestamp = event_dict.get('firstTimestamp')
-                last_timestamp = event_dict.get('lastTimestamp')
+                # Extract relevant fields and handle camelCase field names. Events written
+                # through events.k8s.io/v1 (e.g. by kube-scheduler) leave the legacy fields
+                # empty, so fall back to eventTime, series and reportingComponent like kubectl.
+                series = event_dict.get('series') or {}
+                first_timestamp = event_dict.get('firstTimestamp') or event_dict.get('eventTime')
+                last_timestamp = (
+                    series.get('lastObservedTime')
+                    or event_dict.get('lastTimestamp')
+                    or first_timestamp
+                )
                 source = event_dict.get('source', {})
 
                 result.append(
                     {
                         'first_timestamp': str(first_timestamp) if first_timestamp else None,
                         'last_timestamp': str(last_timestamp) if last_timestamp else None,
-                        'count': event_dict.get('count'),
+                        'count': series.get('count') or event_dict.get('count'),
                         'message': event_dict.get('message', ''),
                         'reason': event_dict.get('reason'),
-                        'reporting_component': source.get('component'),
+                        'reporting_component': source.get('component')
+                        or event_dict.get('reportingComponent'),
                         'type': event_dict.get('type'),
                     }
                 )
