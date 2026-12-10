@@ -20,6 +20,7 @@ import sys
 import tempfile
 from abc import ABC, abstractmethod
 from awslabs.aws_healthomics_mcp_server.consts import ERROR_LINT_UNAVAILABLE_OVER_NETWORK
+from awslabs.aws_healthomics_mcp_server.cwl_confined_lint import CONFINE_ROOT_FLAG
 from awslabs.aws_healthomics_mcp_server.utils.content_resolver import (
     resolve_bundle_content,
     resolve_single_content,
@@ -36,6 +37,8 @@ from typing import Any, Dict, List, Optional, Union
 
 
 LINTER_TIMEOUT_SECONDS = 30
+# Line width for the linters' own message wrapping (schema-salad's default).
+LINTER_OUTPUT_COLUMNS = 100
 
 
 def _run_linter_module(module: str, args: List[str]) -> subprocess.CompletedProcess:
@@ -52,13 +55,22 @@ def _run_linter_module(module: str, args: List[str]) -> subprocess.CompletedProc
         The completed process, with captured text output
     """
     safe_path_flag = ['-P'] if sys.version_info >= (3, 11) else []
+    # schema-salad wraps cwltool's messages at $COLUMNS. Once the process has
+    # imported GNU readline, its C environment holds COLUMNS=<terminal width>,
+    # which a child inherits without os.environ showing it. Pass an explicit
+    # environment with a fixed width, so the same input gives the same text.
+    env = {**os.environ, 'COLUMNS': str(LINTER_OUTPUT_COLUMNS)}
     with tempfile.TemporaryDirectory() as run_dir:
         return subprocess.run(  # nosec B603 - safe: hardcoded cmd, no shell, timeout
             [sys.executable, *safe_path_flag, '-m', module, *args],
+            # Over stdio the server's stdin is the client's JSON-RPC stream; the
+            # linter must never read it (for example through /dev/fd/0).
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=LINTER_TIMEOUT_SECONDS,
             cwd=run_dir,
+            env=env,
         )
 
 
@@ -163,20 +175,20 @@ class WDLWorkflowLinter(WorkflowLinter):
         """Lint WDL workflow using miniwdl."""
         tmp_path = None
         try:
-            # Create temporary file for the WDL content
-            with tempfile.NamedTemporaryFile(
-                mode='w', suffix='.wdl', delete=False, encoding='utf-8'
-            ) as tmp_file:
-                tmp_file.write(workflow_content)
-                tmp_path = Path(tmp_file.name)
+            # The file goes in its own temporary folder: --no-outside-imports allows
+            # imports from the main file's folder, so that folder must hold nothing
+            # but the submitted file (not the shared system temp folder).
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+                tmp_path = Path(tmp_dir).resolve() / 'workflow.wdl'
+                tmp_path.write_text(workflow_content, encoding='utf-8')
 
-            # Capture raw linter output using miniwdl check command
-            result = _run_linter_module('WDL', ['check', '--no-outside-imports', str(tmp_path)])
-            raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
+                # Capture raw linter output using miniwdl check command
+                result = _run_wdl_check(tmp_path, tmp_path.parent)
+                raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
-            return self._create_success_response(
-                raw_output=raw_output, linter='miniwdl', filename=filename or tmp_path.name
-            )
+                return self._create_success_response(
+                    raw_output=raw_output, linter='miniwdl', filename=filename or tmp_path.name
+                )
 
         except subprocess.TimeoutExpired:
             return self._create_error_response(
@@ -186,14 +198,6 @@ class WDLWorkflowLinter(WorkflowLinter):
         except Exception as e:
             logger.error(f'Error in WDL linting: {str(e)}')
             return self._create_error_response(f'WDL linting failed: {str(e)}', filename)
-
-        finally:
-            # Clean up temporary file
-            if tmp_path:
-                try:
-                    tmp_path.unlink()
-                except Exception as e:
-                    logger.warning(f'Failed to clean up temporary WDL file {tmp_path}: {str(e)}')
 
     async def lint_workflow_bundle(
         self, workflow_files: Dict[str, str], main_workflow_file: str
@@ -237,9 +241,7 @@ class WDLWorkflowLinter(WorkflowLinter):
                     )
 
                 # Capture raw linter output using miniwdl check command
-                result = _run_linter_module(
-                    'WDL', ['check', '--no-outside-imports', str(main_file_path)]
-                )
+                result = _run_wdl_check(main_file_path, tmp_resolved)
                 raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
                 return self._create_success_response(
@@ -256,6 +258,37 @@ class WDLWorkflowLinter(WorkflowLinter):
             return self._create_error_response(f'WDL bundle linting failed: {str(e)}')
 
 
+def _run_wdl_check(workflow_path: Path, root: Path) -> subprocess.CompletedProcess:
+    """Run ``miniwdl check`` loading imports only from ``root``.
+
+    The confined runner refuses every import with a URI scheme (``http(s)``
+    included) and refuses a local import outside ``root``, the lint temp folder
+    that holds the submitted files, before opening it. ``--no-outside-imports``
+    is still passed, but miniwdl ignores it while the confined reader is in
+    place; it would only matter if miniwdl stopped using that reader, and the
+    runner then refuses to lint instead.
+    """
+    return _run_linter_module(
+        'awslabs.aws_healthomics_mcp_server.wdl_confined_lint',
+        [CONFINE_ROOT_FLAG, str(root), 'check', '--no-outside-imports', str(workflow_path)],
+    )
+
+
+def _run_cwltool_validate(workflow_path: Path, root: Path) -> subprocess.CompletedProcess:
+    """Run ``cwltool --validate`` loading only the submitted files, in ``root``.
+
+    CWL documents can pull in other documents (``$include``, ``$import``,
+    ``$mixin``, ``run:``). In every mode cwltool runs with a fetcher that loads
+    only ``file:`` URLs inside ``root``, the lint temp folder that holds the
+    submitted files, and refuses every other URL (``http(s)`` included).
+    ``--skip-schemas`` stops cwltool from loading ``$schemas`` documents.
+    """
+    return _run_linter_module(
+        'awslabs.aws_healthomics_mcp_server.cwl_confined_lint',
+        [CONFINE_ROOT_FLAG, str(root), '--skip-schemas', '--validate', str(workflow_path)],
+    )
+
+
 class CWLWorkflowLinter(WorkflowLinter):
     """Linter for CWL workflow definitions using cwltool."""
 
@@ -269,20 +302,20 @@ class CWLWorkflowLinter(WorkflowLinter):
         """Lint CWL workflow using cwltool."""
         tmp_path = None
         try:
-            # Create temporary file for the CWL content
-            with tempfile.NamedTemporaryFile(
-                mode='w', suffix='.cwl', delete=False, encoding='utf-8'
-            ) as tmp_file:
-                tmp_file.write(workflow_content)
-                tmp_path = Path(tmp_file.name)
+            # The file goes in its own temporary folder, which is also the only
+            # folder cwltool may read references from (see _run_cwltool_validate).
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+                tmp_root = Path(tmp_dir).resolve()
+                tmp_path = tmp_root / 'workflow.cwl'
+                tmp_path.write_text(workflow_content, encoding='utf-8')
 
-            # Capture raw linter output using cwltool --validate
-            result = _run_linter_module('cwltool', ['--validate', str(tmp_path)])
-            raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
+                # Capture raw linter output using cwltool --validate
+                result = _run_cwltool_validate(tmp_path, tmp_root)
+                raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
-            return self._create_success_response(
-                raw_output=raw_output, linter='cwltool', filename=filename or tmp_path.name
-            )
+                return self._create_success_response(
+                    raw_output=raw_output, linter='cwltool', filename=filename or tmp_path.name
+                )
 
         except subprocess.TimeoutExpired:
             return self._create_error_response(
@@ -292,14 +325,6 @@ class CWLWorkflowLinter(WorkflowLinter):
         except Exception as e:
             logger.error(f'Error in CWL linting: {str(e)}')
             return self._create_error_response(f'CWL linting failed: {str(e)}', filename)
-
-        finally:
-            # Clean up temporary file
-            if tmp_path:
-                try:
-                    tmp_path.unlink()
-                except Exception as e:
-                    logger.warning(f'Failed to clean up temporary CWL file {tmp_path}: {str(e)}')
 
     async def lint_workflow_bundle(
         self, workflow_files: Dict[str, str], main_workflow_file: str
@@ -343,7 +368,7 @@ class CWLWorkflowLinter(WorkflowLinter):
                     )
 
                 # Capture raw linter output using cwltool --validate
-                result = _run_linter_module('cwltool', ['--validate', str(main_file_path)])
+                result = _run_cwltool_validate(main_file_path, tmp_resolved)
                 raw_output = f'STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nReturn code: {result.returncode}'
 
                 return self._create_success_response(
