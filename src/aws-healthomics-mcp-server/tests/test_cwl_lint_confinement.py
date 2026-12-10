@@ -577,6 +577,42 @@ def test_wdl_runner_fails_closed_if_check_stops_using_the_hook(monkeypatch):
     assert wdl_confined_lint.main(['--confine-root', '/nonexistent', 'check', 'x.wdl']) == 2
 
 
+def test_wdl_relative_path_is_not_inside(tmp_path, monkeypatch):
+    """A relative path is refused, even one that would resolve inside the lint folder.
+
+    os.path.commonpath raises ValueError for a relative path and an absolute
+    folder, and the check treats that as outside.
+    """
+    (tmp_path / 'inner.wdl').write_text(WDL_TASK)
+    root = os.path.realpath(tmp_path)
+    monkeypatch.chdir(root)
+    assert os.path.realpath('inner.wdl') == os.path.join(root, 'inner.wdl')
+    assert wdl_confined_lint.is_inside('inner.wdl', root) is False
+    assert wdl_confined_lint.is_inside(os.path.join(root, 'inner.wdl'), root) is True
+
+
+def test_wdl_runner_returns_0_when_miniwdl_returns(monkeypatch, tmp_path):
+    """If miniwdl's main returns instead of exiting, the runner reports success (0)."""
+    import WDL
+    import WDL.CLI
+    import WDL.Tree
+
+    for module, name in (
+        (WDL.CLI, 'make_read_source'),
+        (WDL.CLI, 'read_source_default'),
+        (WDL.Tree, 'read_source_default'),
+        (WDL, 'read_source_default'),
+    ):
+        monkeypatch.setattr(module, name, getattr(module, name))  # restored after the test
+    calls = []
+    monkeypatch.setattr(WDL.CLI, 'main', lambda args: calls.append(args))
+    root = os.path.realpath(tmp_path)
+    assert (
+        wdl_confined_lint.main([wdl_confined_lint.CONFINE_ROOT_FLAG, root, 'check', 'x.wdl']) == 0
+    )
+    assert calls == [['check', 'x.wdl']]
+
+
 def test_wdl_fallback_reader_is_confined_too(monkeypatch, tmp_path):
     """install() also replaces miniwdl's fallback reader read_source_default."""
     import asyncio
