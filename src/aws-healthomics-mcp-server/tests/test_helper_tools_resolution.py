@@ -213,6 +213,54 @@ class TestPackageWorkflowResolution:
         assert 'File not found' in result['error']
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'overrides, error',
+        [
+            (
+                {'main_file_content': 'version 1.0\n# \ud800\n'},
+                "'utf-8' codec can't encode character '\\ud800' in position 14: "
+                'surrogates not allowed',
+            ),
+            (
+                {'additional_files': {'tasks/a.wdl': 'task A {}\n\udfff\n'}},
+                "'utf-8' codec can't encode character '\\udfff' in position 10: "
+                'surrogates not allowed',
+            ),
+        ],
+    )
+    async def test_content_that_cannot_be_zipped_is_reported_and_not_written(
+        self, overrides, error
+    ):
+        """Content with a lone surrogate passes the name check but cannot be zipped.
+
+        create_zip_file raises UnicodeEncodeError (a ValueError) while encoding
+        the content as UTF-8. The tool returns that as a packaging error and
+        writes no ZIP to the S3 output_path.
+        """
+        module = 'awslabs.aws_healthomics_mcp_server.tools.helper_tools'
+        ctx = AsyncMock()
+        kwargs = {
+            'ctx': ctx,
+            'main_file_content': SAMPLE_WDL,
+            'main_file_name': 'main.wdl',
+            'additional_files': None,
+            'output_path': 's3://bucket/workflow.zip',
+            'expected_bucket_owner': '__DEFAULT__',
+            **overrides,
+        }
+        with (
+            patch(f'{module}.get_account_id', return_value='123456789012') as get_account,
+            patch(f'{module}.write_zip_to_s3') as write_to_s3,
+        ):
+            result = await package_workflow(**kwargs)
+
+        message = f'Error packaging workflow: {error}'
+        assert result == {'error': message}
+        ctx.error.assert_awaited_once_with(message)
+        get_account.assert_not_called()
+        write_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_unexpected_exception_in_package_workflow(self):
         """Lines 84-85: outer except catches unexpected exceptions in package_workflow."""
         ctx = AsyncMock()
