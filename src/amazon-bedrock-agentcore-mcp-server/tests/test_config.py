@@ -24,8 +24,8 @@ class TestConfig:
         """Test Config can be initialized with custom values."""
         # Arrange
         custom_urls = [
-            'https://aws.github.io/bedrock-agentcore-starter-toolkit/doc1',
-            'https://aws.github.io/bedrock-agentcore-starter-toolkit/doc1',
+            'https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/doc1',
+            'https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/doc1',
         ]
         custom_timeout = 60.0
         custom_user_agent = 'custom-agent/2.0'
@@ -92,9 +92,9 @@ class TestConfig:
         """Test config supports multiple LLM text URLs."""
         # Arrange
         multiple_urls = [
-            'https://aws.github.io/bedrock-agentcore-starter-toolkit/doc1',
-            'https://aws.github.io/bedrock-agentcore-starter-toolkit/doc2',
-            'https://aws.github.io/bedrock-agentcore-starter-toolkit/doc3',
+            'https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/doc1',
+            'https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/doc2',
+            'https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/doc3',
         ]
 
         # Act
