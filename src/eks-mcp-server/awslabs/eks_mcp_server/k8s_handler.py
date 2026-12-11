@@ -37,7 +37,7 @@ from awslabs.eks_mcp_server.path_validation import validate_directory_path, vali
 from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult, TextContent
 from pydantic import Field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 
 class K8sHandler:
@@ -342,6 +342,29 @@ class K8sHandler:
         if not cls._IMAGE_URI_PATTERN.fullmatch(image_uri):
             return f'Invalid image_uri {image_uri!r}: must not be empty or contain whitespace or control characters'
         return None
+
+    @staticmethod
+    def _keep_newest_bytes(logs: str, limit_bytes: int) -> tuple[str, int]:
+        """Keep the newest whole lines of ``logs`` that fit in ``limit_bytes`` (UTF-8).
+
+        Returns the kept text and how many older lines were dropped. When even the newest
+        line is too long, its last ``limit_bytes`` bytes are kept.
+        """
+        if len(logs.encode('utf-8')) <= limit_bytes:
+            return logs, 0
+        lines = logs.splitlines(keepends=True)
+        kept: List[str] = []
+        size = 0
+        for line in reversed(lines):
+            line_size = len(line.encode('utf-8'))
+            if size + line_size > limit_bytes:
+                break
+            kept.append(line)
+            size += line_size
+        if not kept:
+            newest = lines[-1].encode('utf-8')[-limit_bytes:]
+            return newest.decode('utf-8', errors='ignore'), len(lines) - 1
+        return ''.join(reversed(kept)), len(lines) - len(kept)
 
     def remove_managed_fields(self, resource: Dict[str, Any]) -> Dict[str, Any]:
         """Remove metadata.managed_fields from a Kubernetes resource.
@@ -985,7 +1008,7 @@ class K8sHandler:
         ),
         limit_bytes: int = Field(
             10240,
-            description='Maximum number of bytes to return. Default: 10KB (10240 bytes). Prevents retrieving extremely large log files.',
+            description='Maximum number of bytes to return. Default: 10KB (10240 bytes). Prevents retrieving extremely large log files. With tail_lines, the newest lines that fit are kept.',
         ),
         previous: bool = Field(
             False,
@@ -1036,16 +1059,22 @@ class K8sHandler:
             # Get Kubernetes client for the cluster
             k8s_client = self.get_client(cluster_name)
 
-            # Get pod logs
+            # The kubelet applies tailLines first and then limitBytes from the start of
+            # that window, so sending both returns the oldest of the tail lines and drops
+            # the newest ones. With a tail, fetch it whole and keep its newest lines that
+            # fit in limit_bytes here instead.
             logs = k8s_client.get_pod_logs(
                 pod_name=pod_name,
                 namespace=namespace,
                 container_name=container_name,
                 since_seconds=since_seconds,
                 tail_lines=tail_lines,
-                limit_bytes=limit_bytes,
+                limit_bytes=None if tail_lines else limit_bytes,
                 previous=previous,
             )
+            dropped_lines = 0
+            if tail_lines and limit_bytes:
+                logs, dropped_lines = self._keep_newest_bytes(logs, limit_bytes)
 
             # Split logs into lines
             log_lines = logs.splitlines(keepends=False)
@@ -1072,12 +1101,19 @@ class K8sHandler:
                 log_lines=log_lines,
             )
 
+            summary = f'Successfully retrieved {len(log_lines)} log lines from pod {namespace}/{pod_name}{container_info}'
+            if dropped_lines:
+                summary += (
+                    f'. Dropped the {dropped_lines} oldest of the last {tail_lines} lines to stay '
+                    f'within limit_bytes={limit_bytes}; raise limit_bytes to see them'
+                )
+
             return CallToolResult(
                 is_error=False,
                 content=[
                     TextContent(
                         type='text',
-                        text=f'Successfully retrieved {len(log_lines)} log lines from pod {namespace}/{pod_name}{container_info}',
+                        text=summary,
                     ),
                     TextContent(
                         type='text',

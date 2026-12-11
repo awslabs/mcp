@@ -1397,14 +1397,15 @@ metadata:
             # Verify that get_client was called
             mock_client.assert_called_once_with('test-cluster')
 
-            # Verify that get_pod_logs was called with the correct parameters
+            # Verify that get_pod_logs was called with the correct parameters. limit_bytes
+            # is applied by the handler, not the API, when tail_lines is set.
             mock_k8s_apis.get_pod_logs.assert_called_once_with(
                 pod_name='test-pod',
                 namespace='test-namespace',
                 container_name='test-container',
                 since_seconds=60,
                 tail_lines=100,
-                limit_bytes=1024,
+                limit_bytes=None,
                 previous=True,
             )
 
@@ -1422,6 +1423,74 @@ metadata:
             assert data['namespace'] == 'test-namespace'
             assert data['container_name'] == 'test-container'
             assert data['log_lines'] == ['log line 1', 'log line 2', '']
+
+    @pytest.mark.asyncio
+    async def test_get_pod_logs_keeps_newest_lines_within_limit_bytes(
+        self, mock_context, mock_mcp, mock_client_cache
+    ):
+        """With tail_lines, limit_bytes keeps the newest lines instead of the oldest.
+
+        The kubelet applies tailLines and then limitBytes from the start of the tail,
+        so limit_bytes must not be sent with tail_lines.
+        """
+        with patch(
+            'awslabs.eks_mcp_server.k8s_handler.K8sClientCache', return_value=mock_client_cache
+        ):
+            handler = K8sHandler(mock_mcp, allow_sensitive_data_access=True)
+
+        lines = [f'line {i:03d} ' + 'x' * 40 for i in range(100)]
+        mock_k8s_apis = MagicMock()
+        mock_k8s_apis.get_pod_logs.return_value = ''.join(line + '\n' for line in lines)
+
+        with patch.object(handler, 'get_client', return_value=mock_k8s_apis):
+            result = await handler.get_pod_logs(
+                mock_context,
+                cluster_name='test-cluster',
+                namespace='test-namespace',
+                pod_name='test-pod',
+                container_name=None,
+                since_seconds=None,
+                tail_lines=100,
+                limit_bytes=500,
+                previous=False,
+            )
+
+        assert mock_k8s_apis.get_pod_logs.call_args.kwargs['limit_bytes'] is None
+        assert not result.is_error
+        data = json.loads(result.content[1].text)
+        kept = [line for line in data['log_lines'] if line]
+        assert kept == lines[-len(kept) :]
+        assert sum(len(line) + 1 for line in kept) <= 500
+        assert f'Dropped the {100 - len(kept)} oldest' in result.content[0].text
+
+    @pytest.mark.asyncio
+    async def test_get_pod_logs_without_tail_sends_limit_bytes(
+        self, mock_context, mock_mcp, mock_client_cache
+    ):
+        """Without tail_lines, limit_bytes is still applied by the API server."""
+        with patch(
+            'awslabs.eks_mcp_server.k8s_handler.K8sClientCache', return_value=mock_client_cache
+        ):
+            handler = K8sHandler(mock_mcp, allow_sensitive_data_access=True)
+
+        mock_k8s_apis = MagicMock()
+        mock_k8s_apis.get_pod_logs.return_value = 'log line 1\n'
+
+        with patch.object(handler, 'get_client', return_value=mock_k8s_apis):
+            result = await handler.get_pod_logs(
+                mock_context,
+                cluster_name='test-cluster',
+                namespace='test-namespace',
+                pod_name='test-pod',
+                container_name=None,
+                since_seconds=60,
+                tail_lines=0,
+                limit_bytes=2048,
+                previous=False,
+            )
+
+        assert mock_k8s_apis.get_pod_logs.call_args.kwargs['limit_bytes'] == 2048
+        assert 'Dropped' not in result.content[0].text
 
     @pytest.mark.asyncio
     async def test_get_pod_logs_minimal(self, mock_context, mock_mcp, mock_client_cache):
