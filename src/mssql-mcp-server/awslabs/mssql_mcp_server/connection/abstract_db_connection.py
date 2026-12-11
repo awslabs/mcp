@@ -39,6 +39,18 @@ class AbstractDBConnection(ABC):
         return self._readonly
 
     @abstractmethod
+    def render_sql(
+        self, sql: str, parameters: Optional[Union[List[Dict[str, Any]], Tuple]] = None
+    ) -> str:
+        """Return the SQL exactly as the driver will send it, with parameters substituted.
+
+        Callers that check a query before running it must check this text and
+        then pass it to ``execute_query`` with no parameters, so the text that
+        was checked is the text the server runs.
+        """
+        pass
+
+    @abstractmethod
     async def execute_query(
         self, sql: str, parameters: Optional[Union[List[Dict[str, Any]], Tuple]] = None
     ) -> Dict[str, Any]:

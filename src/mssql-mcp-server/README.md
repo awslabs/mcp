@@ -146,18 +146,57 @@ awslabs.mssql-mcp-server \
 
 ## Read-Only Mode
 
-By default the server runs in **read-only mode**. It applies several layers of
-protection before a query reaches the database:
+By default the server runs in **read-only mode**.
+
+> Read-only mode is a best-effort check that helps an assistant avoid accidental
+> writes. It is not a security control and does not protect against crafted
+> queries or prompt-injected instructions. A query can bypass it, and changes it
+> lets through can be committed. The server enforces nothing beyond the
+> permissions of the database login it uses. To guarantee read-only access,
+> connect with a login that holds only read permissions.
+
+By default the server connects with the instance's RDS `MasterUserSecret`, and
+the master user can write. Pass `--secret_arn` with a read-only login (see
+[Recommended: database-level read-only user](#recommended-database-level-read-only-user))
+if you need read-only access.
+
+Read-only mode applies these checks before a query reaches the database. Query
+parameters are substituted first, so the checks see the same SQL text that is
+sent to SQL Server:
 
 1. **Mutating keyword blocking** — rejects queries containing DML/DDL keywords
-   (INSERT, UPDATE, DELETE, DROP, CREATE, ALTER, MERGE, TRUNCATE, EXEC, GRANT, etc.)
-2. **SQL injection pattern detection** — blocks common injection vectors such as
-   stacked queries, UNION SELECT, tautologies, WAITFOR DELAY, and calls to system /
-   extended / RDS stored procedures (`sp_*`, `xp_*`, `rds_*`).
-3. **Transaction isolation** — sets `READ COMMITTED` isolation level.
-4. **Autocommit disabled + forced rollback** — in read-only mode, autocommit is off
-   and every query is followed by a rollback, so any mutation that slips past the
-   keyword filter is never committed.
+   (INSERT, UPDATE, DELETE, DROP, CREATE, ALTER, MERGE, TRUNCATE, EXEC, GRANT, etc.),
+   `SELECT ... INTO`, `NEXT VALUE FOR`, transaction control (`COMMIT`,
+   `ROLLBACK`, `BEGIN DISTRIBUTED TRANSACTION`) and Service Broker statements
+   (`RECEIVE`, `SEND`, `MOVE CONVERSATION`, `GET CONVERSATION GROUP`). A
+   `ROLLBACK` is blocked because it would end the transaction the server
+   opened, so the rest of the batch would be committed.
+2. **Implicit procedure calls** — rejects a batch that starts with a procedure
+   name rather than a T-SQL keyword, including bracketed (`[dbo].[proc]`),
+   quoted (`"proc"`), temporary (`#proc`) and dotted (`..proc`) names, and
+   names that only resemble a keyword (`select$x`).
+3. **Session state that outlives the batch** — only `SET @variable`,
+   `SET NOCOUNT` and `SET STATISTICS IO | TIME` are allowed, and every option in
+   a comma-separated `SET` list is checked. `SETUSER`, `OPEN SYMMETRIC KEY`,
+   `OPEN MASTER KEY` and cursors that are not declared `LOCAL` are rejected.
+   None of these are undone by the rollback, so they would stay on the pooled
+   connection.
+4. **Input that cannot be analysed reliably** — rejects unterminated strings,
+   identifiers and comments.
+5. **SQL injection pattern detection** — in both read-only and write mode,
+   blocks common injection vectors such as stacked queries, UNION SELECT after
+   a quote you wrote, tautologies, WAITFOR DELAY, inline `--` comments after
+   code, calls to system / extended / RDS stored procedures (`sp_*`, `xp_*`,
+   `rds_*`), parameter placeholders (`%s`, `%d`) inside a string, identifier or
+   comment, and named placeholders (`%(name)s`), which are never substituted.
+6. **Transaction isolation** — sets `READ COMMITTED` isolation level.
+7. **Autocommit disabled + forced rollback** — in read-only mode, autocommit is off
+   and every query is followed by a rollback. This does not undo changes that a
+   query commits itself, for example with a `COMMIT` in the same batch, or
+   session settings and other operations that are not transactional.
+
+For a real read-only boundary, connect with a login that only has read
+permissions (for example `db_datareader`) and is not a member of `sysadmin`.
 
 ### Limitations of application-level read-only mode
 
@@ -167,7 +206,8 @@ boundary. They cannot guarantee that no mutation ever reaches the database becau
 - A stored procedure that performs writes internally could be invoked via a SELECT
   that doesn't contain any blocked keywords (e.g.
   `SELECT dbo.my_func_that_writes()`).
-- Future T-SQL syntax or edge-case encodings might bypass the regex-based detector.
+- The detector is its own reimplementation of T-SQL lexing, not SQL Server's
+  parser, so future T-SQL syntax or edge-case encodings might bypass it.
 
 **For true read-only enforcement, use a database user that only has read
 permissions.** See [Recommended: database-level read-only user](#recommended-database-level-read-only-user) below.

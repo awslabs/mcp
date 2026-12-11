@@ -224,6 +224,12 @@ class PymssqlPoolConnection(AbstractDBConnection):
 
         await self.initialize_pool()
 
+    def render_sql(
+        self, sql: str, parameters: Optional[Union[List[Dict[str, Any]], Tuple]] = None
+    ) -> str:
+        """Return the SQL exactly as pymssql will send it (see ``render_pymssql_sql``)."""
+        return render_pymssql_sql(sql, parameters)
+
     async def execute_query(
         self, sql: str, parameters: Optional[Union[List[Dict[str, Any]], Tuple]] = None
     ) -> Dict[str, Any]:
@@ -283,7 +289,8 @@ class PymssqlPoolConnection(AbstractDBConnection):
             logger.exception(f'Database connection error: {str(e)}')
             raise
 
-    def _convert_parameters(self, parameters: List[Dict[str, Any]]) -> Dict[str, Any]:
+    @staticmethod
+    def _convert_parameters(parameters: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Transform structured parameter format to ordered dict for positional binding."""
         result = {}
         for param in parameters:
@@ -370,3 +377,25 @@ class PymssqlPoolConnection(AbstractDBConnection):
         except Exception as e:
             logger.exception(f'Connection health check failed: {str(e)}')
             return False
+
+
+def render_pymssql_sql(
+    sql: str, parameters: Optional[Union[List[Dict[str, Any]], Tuple]] = None
+) -> str:
+    """Return the SQL exactly as pymssql will send it, with parameters substituted.
+
+    pymssql substitutes ``%s`` / ``%(name)s`` on the client side, including
+    inside string literals and comments. Callers that analyse a query (the
+    read-only and injection checks) must analyse this rendered text and then
+    execute it with no parameters, so the text that was checked is the text
+    that SQL Server runs.
+    """
+    if not parameters:
+        return sql
+    from pymssql import _mssql
+
+    if isinstance(parameters, tuple):
+        params = parameters
+    else:
+        params = tuple(PymssqlPoolConnection._convert_parameters(parameters).values())
+    return _mssql.substitute_params(sql, params).decode('utf-8')
