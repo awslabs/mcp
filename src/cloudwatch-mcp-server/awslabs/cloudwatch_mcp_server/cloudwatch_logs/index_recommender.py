@@ -48,7 +48,7 @@ from awslabs.cloudwatch_mcp_server.common import remove_null_values
 from loguru import logger
 from mcp.server.mcpserver import Context
 from pydantic import Field
-from typing import Annotated, Dict, List, Optional, Set
+from typing import Annotated, Dict, List, Optional, Set, Tuple
 
 
 # ---------------------------------------------------------------------------
@@ -65,13 +65,20 @@ def _extract_log_group_name(identifier: str) -> str:
 
 async def _run_quick_query(
     logs_client, log_group: str, query_string: str, hours: int, timeout: int
-) -> List[Dict]:
-    """Run a quick Insights query and return results."""
+) -> Tuple[List[Dict], str]:
+    """Run a quick Insights query and return (rows, status).
+
+    status is 'Complete', the terminal query status, 'PollingTimeout' or 'Error: <message>'.
+    """
     now = datetime.datetime.now(datetime.timezone.utc)
     start = now - datetime.timedelta(hours=hours)
+    if log_group.startswith('arn:'):
+        target = {'logGroupIdentifiers': [log_group.rstrip(':*').rstrip(':')]}
+    else:
+        target = {'logGroupNames': [log_group]}
     try:
         resp = logs_client.start_query(
-            logGroupNames=[log_group],
+            **target,
             startTime=int(start.timestamp()),
             endTime=int(now.timestamp()),
             queryString=query_string,
@@ -84,13 +91,17 @@ async def _run_quick_query(
             await asyncio.sleep(delay)
             elapsed += delay
             result = logs_client.get_query_results(queryId=query_id)
-            if result['status'] in ('Complete', 'Failed', 'Cancelled', 'Timeout'):
-                return [{f['field']: f['value'] for f in row} for row in result.get('results', [])]
+            status = result['status']
+            if status == 'Complete':
+                rows = [{f['field']: f['value'] for f in row} for row in result.get('results', [])]
+                return rows, status
+            if status in ('Failed', 'Cancelled', 'Timeout'):
+                return [], status
             delay = min(delay * 2, 2.0)
-        return []
+        return [], 'PollingTimeout'
     except Exception as e:
         logger.warning(f'Quick query failed: {e}')
-        return []
+        return [], f'Error: {e}'
 
 
 def _paginate_describe_queries(
@@ -165,7 +176,15 @@ async def _analyze_log_group(
 ) -> IndexRecommenderResult:
     """Full analysis pipeline for a single log group."""
     log_group_name = _extract_log_group_name(log_group_identifier)
+    query_target = (
+        log_group_identifier if log_group_identifier.startswith('arn:') else log_group_name
+    )
     warnings: List[str] = []
+    if log_group_identifier.startswith('arn:'):
+        warnings.append(
+            'DescribeQueries accepts only a log group name; query history was read for '
+            f'"{log_group_name}" in the calling account and region.'
+        )
 
     field_usage, unique_qs = _build_field_usage(queries, now_epoch)
     if not field_usage:
@@ -218,23 +237,29 @@ async def _analyze_log_group(
     candidate_names = list(candidates.keys())
     chunks = [candidate_names[i : i + 50] for i in range(0, len(candidate_names), 50)]
 
+    unverified: Dict[str, str] = {}
+
     async def _check_chunk(chunk: List[str]) -> None:
-        results = await _run_quick_query(
+        results, status = await _run_quick_query(
             logs_client,
-            log_group_name,
+            query_target,
             f'fields {", ".join(chunk)} | limit 1',
             FIELD_EXISTENCE_SAMPLE_HOURS,
             QUERY_TIMEOUT,
         )
-        if results:
+        if status != 'Complete':
+            unverified.update(dict.fromkeys(chunk, status))
+        elif results:
             existing_fields.update(n for n in chunk if results[0].get(n) is not None)
 
     await asyncio.gather(*[_check_chunk(c) for c in chunks])
 
+    for n, status in unverified.items():
+        warnings.append(f'could not verify field {n}: query {status}')
     fields_not_found = [
         FieldNotFound(field_name=n, query_count=fu.total_count)
         for n, fu in candidates.items()
-        if n not in existing_fields
+        if n not in existing_fields and n not in unverified
     ]
     scorable = {n: fu for n, fu in candidates.items() if n in existing_fields}
 
@@ -257,8 +282,14 @@ async def _analyze_log_group(
             if lg.get('logGroupName') == log_group_name:
                 stored_bytes = lg.get('storedBytes', 0)
                 break
+        else:
+            warnings.append(
+                f'Scan volume unknown (log group "{log_group_name}" not found in the calling '
+                'account and region).'
+            )
     except Exception as e:
         logger.warning(f'Could not fetch log group metadata: {e}')
+        warnings.append(f'Scan volume unknown (could not fetch log group metadata): {e}')
     scan_vol_norm = 1.0 if stored_bytes > 0 else 0.0
 
     # Score + cardinality refinement
@@ -271,20 +302,29 @@ async def _analyze_log_group(
         stats_clauses = [
             f'count_distinct({name}) as card_{i}' for i, name in enumerate(top_fields)
         ]
-        card_results = await _run_quick_query(
+        card_results, card_status = await _run_quick_query(
             logs_client,
-            log_group_name,
+            query_target,
             f'stats {", ".join(stats_clauses)} | limit 1',
             CARDINALITY_SAMPLE_HOURS,
             QUERY_TIMEOUT,
         )
+        if card_status != 'Complete' or not card_results:
+            warnings.append(
+                f'Cardinality component unavailable: cardinality query {card_status}'
+                f'{" (no rows returned)" if card_status == "Complete" else ""}; '
+                'scores were computed without it.'
+            )
         if card_results:
             row = card_results[0]
             for i, name in enumerate(top_fields):
                 try:
-                    cardinality_map[name] = min(float(row.get(f'card_{i}', 0)) / 1000, 1)
-                except (ValueError, TypeError):
-                    cardinality_map[name] = 0.0
+                    cardinality_map[name] = min(float(row[f'card_{i}']) / 1000, 1)
+                except (KeyError, ValueError, TypeError):
+                    warnings.append(
+                        f'Cardinality for {name} could not be read from the query result; '
+                        'it was left unscored.'
+                    )
 
     recommendations = build_recommendations(scored, cardinality_map or None)
 
@@ -506,6 +546,10 @@ async def recommend_indexes_account(
                 account_indexed[f] = 'ACCOUNT'
     except Exception as e:
         logger.warning(f'Could not fetch account-level index policies: {e}')
+        warnings.append(
+            f'Could not fetch account-level index policies: {e}. Fields indexed at account '
+            'level may be listed as recommendations.'
+        )
 
     results: List[IndexRecommenderResult] = []
     for lg_name, lg_queries in by_lg.items():

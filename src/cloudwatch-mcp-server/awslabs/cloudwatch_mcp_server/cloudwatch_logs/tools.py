@@ -46,6 +46,9 @@ from timeit import default_timer as timer
 from typing import Annotated, Dict, List, Literal, Optional
 
 
+MAX_RESULT_PAGES = 100  # cap on GetQueryResults pages followed via nextToken
+
+
 class CloudWatchLogsTools:
     """CloudWatch Logs tools for MCP server."""
 
@@ -112,6 +115,26 @@ class CloudWatchLogsTools:
             'limit': limit,
         }
 
+    def _collect_remaining_pages(self, logs_client, query_id: str, response: Dict) -> Dict:
+        """Follow GetQueryResults nextToken and merge all pages into one response."""
+        pages = 1
+        merged = dict(response)
+        merged['results'] = list(response.get('results', []))
+        token = response.get('nextToken')
+        while token:
+            if pages >= MAX_RESULT_PAGES:
+                merged['warning'] = (
+                    f'Stopped after {MAX_RESULT_PAGES} pages of results; more results are '
+                    'available. Narrow the query or add a limit.'
+                )
+                break
+            page = logs_client.get_query_results(queryId=query_id, nextToken=token)
+            pages += 1
+            merged['results'].extend(page.get('results', []))
+            merged['statistics'] = page.get('statistics', merged.get('statistics', {}))
+            token = page.get('nextToken')
+        return merged
+
     def _process_query_results(self, response: Dict, query_id: str = '') -> Dict:
         """Process query results response into standardized format.
 
@@ -122,7 +145,7 @@ class CloudWatchLogsTools:
         Returns:
             Processed query results dictionary
         """
-        return {
+        processed = {
             'queryId': query_id or response.get('queryId', ''),
             'status': response['status'],
             'statistics': response.get('statistics', {}),
@@ -131,6 +154,9 @@ class CloudWatchLogsTools:
                 for line in response.get('results', [])
             ],
         }
+        if response.get('warning'):
+            processed['warning'] = response['warning']
+        return processed
 
     async def _poll_for_query_completion(
         self, logs_client, query_id: str, max_timeout: int, ctx: Context
@@ -156,6 +182,8 @@ class CloudWatchLogsTools:
 
                 if status in {'Complete', 'Failed', 'Cancelled'}:
                     logger.info(f'Query {query_id} finished with status {status}')
+                    if response.get('nextToken'):
+                        response = self._collect_remaining_pages(logs_client, query_id, response)
                     result = self._process_query_results(response, query_id)
 
                     # Handle case where query completed but returned no results
@@ -661,6 +689,8 @@ class CloudWatchLogsTools:
             logs_client = get_aws_client('logs', region, profile_name)
 
             response = logs_client.get_query_results(queryId=query_id)
+            if response.get('nextToken'):
+                response = self._collect_remaining_pages(logs_client, query_id, response)
 
             logger.info(f'Retrieved results for query ID {query_id}')
 
