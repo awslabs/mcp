@@ -39,7 +39,7 @@ def windows_rules(monkeypatch):
             basename=ntpath.basename,
             realpath=realpath,
         )
-        fake_os = types.SimpleNamespace(path=fake_path, sep='\\', name='nt')
+        fake_os = types.SimpleNamespace(path=fake_path, sep='\\', name='nt', stat=os.stat)
         monkeypatch.setattr(path_validation, 'os', fake_os)
         monkeypatch.setattr(path_validation, '_IS_WINDOWS', True)
         monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
@@ -334,3 +334,41 @@ class TestHomeDirs:
         for home in path_validation._home_dirs():
             for subdir in ('.aws', '.ssh', '.gnupg', '.docker'):
                 assert os.path.join(home, subdir) in path_validation.BLOCKED_READ_DIRS
+
+
+class TestRegularFileOnly:
+    """Device files and FIFOs would hang the read or never end it."""
+
+    def test_small_regular_file_allowed(self, tmp_path):
+        params_file = tmp_path / 'params.json'
+        params_file.write_text('[]')
+        assert validate_file_read_path(str(params_file)) == os.path.realpath(params_file)
+
+    @pytest.mark.skipif(not os.path.exists('/dev/zero'), reason='no /dev/zero')
+    def test_dev_zero_rejected(self):
+        with pytest.raises(ValueError, match='regular file'):
+            validate_file_read_path('/dev/zero')
+
+    @pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='no FIFOs on this OS')
+    def test_fifo_rejected(self, tmp_path):
+        fifo = tmp_path / 'params.json'
+        os.mkfifo(fifo)
+        with pytest.raises(ValueError, match='regular file'):
+            validate_file_read_path(str(fifo))
+
+    def test_directory_rejected(self, tmp_path):
+        with pytest.raises(ValueError, match='regular file'):
+            validate_file_read_path(str(tmp_path))
+
+    def test_file_over_size_cap_rejected(self, tmp_path):
+        big = tmp_path / 'params.json'
+        with open(big, 'wb') as f:
+            f.truncate(path_validation.MAX_READ_FILE_BYTES + 1)
+        with pytest.raises(ValueError, match='larger than'):
+            validate_file_read_path(str(big))
+
+    def test_file_at_size_cap_allowed(self, tmp_path):
+        params_file = tmp_path / 'params.json'
+        with open(params_file, 'wb') as f:
+            f.truncate(path_validation.MAX_READ_FILE_BYTES)
+        assert validate_file_read_path(str(params_file)) == os.path.realpath(params_file)

@@ -24,8 +24,13 @@ or run it in a sandbox).
 
 import os
 import re
+import stat
 import sys
 from loguru import logger
+
+
+# Largest file validate_file_read_path accepts. A params file is a few KB.
+MAX_READ_FILE_BYTES: int = 1024 * 1024
 
 
 # File basenames that must never be read.
@@ -137,6 +142,7 @@ def validate_file_read_path(file_path: str) -> str:
     Ensures the path is absolute, resolves symlinks and traversals,
     and blocks access to sensitive directories and filenames. On Windows,
     only plain local drive paths are accepted (no UNC or extended-length prefixes).
+    An existing path must be a regular file of at most MAX_READ_FILE_BYTES.
 
     Args:
         file_path: The path to validate.
@@ -183,4 +189,24 @@ def validate_file_read_path(file_path: str) -> str:
         logger.warning('[security] Blocked read of sensitive file: {}', basename)
         raise ValueError(f'Reading sensitive file is not allowed: {basename}')
 
+    _require_small_regular_file(resolved, file_path)
+
     return resolved
+
+
+def _require_small_regular_file(resolved: str, file_path: str) -> None:
+    """Refuse device files, FIFOs and files larger than MAX_READ_FILE_BYTES.
+
+    Reading /dev/zero never ends, and reading /dev/tty or a FIFO blocks. This
+    runs before open(), because opening a FIFO for reading already blocks.
+    """
+    try:
+        st = os.stat(resolved)
+    except FileNotFoundError:
+        # Nothing to check; open() reports the missing file.
+        return
+    if not stat.S_ISREG(st.st_mode):
+        logger.warning('[security] Blocked read of non-regular file: {}', file_path)
+        raise ValueError(f'Path must be a regular file, got: {file_path}')
+    if st.st_size > MAX_READ_FILE_BYTES:
+        raise ValueError(f'File is larger than {MAX_READ_FILE_BYTES} bytes: {file_path}')
