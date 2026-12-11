@@ -55,15 +55,35 @@ BLOCKED_FILENAMES: frozenset[str] = frozenset(
     }
 )
 
+
+def _home_dirs() -> tuple[str, ...]:
+    """Collect every directory that may be the current user's home.
+
+    os.path.expanduser trusts $HOME, so a server started with $HOME pointing
+    elsewhere (as some sandboxes do) would build the blocklist around the wrong
+    directory. The account's home directory from the password database is a
+    second source that does not depend on the environment (as in ecs-mcp-server).
+    """
+    homes = [os.path.expanduser('~')]
+    try:
+        import pwd
+
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, AttributeError, KeyError, OSError):
+        # pwd and os.getuid are POSIX-only, and the account may not be listed in
+        # the password database. $HOME remains the source in that case.
+        pass
+    return tuple(dict.fromkeys(home for home in homes if home))
+
+
+# Directories in each home directory that must never be read from.
+_SENSITIVE_HOME_SUBDIRS: tuple[str, ...] = ('.aws', '.ssh', '.gnupg', '.docker')
+
 # Directory prefixes that must never be read from. validate_file_read_path
 # resolves each entry with os.path.realpath on every call, so a directory that
 # is a symlink (for example ~/.aws linked elsewhere) also blocks its target.
-_HOME = os.path.realpath(os.path.expanduser('~'))
 BLOCKED_READ_DIRS: tuple[str, ...] = (
-    os.path.join(_HOME, '.aws'),
-    os.path.join(_HOME, '.ssh'),
-    os.path.join(_HOME, '.gnupg'),
-    os.path.join(_HOME, '.docker'),
+    *(os.path.join(home, d) for home in _home_dirs() for d in _SENSITIVE_HOME_SUBDIRS),
     '/proc',
 )
 

@@ -17,6 +17,7 @@
 import ntpath
 import os
 import pytest
+import sys
 import types
 from awslabs.sagemaker_ai_mcp_server import path_validation
 from awslabs.sagemaker_ai_mcp_server.path_validation import validate_file_read_path
@@ -288,3 +289,48 @@ class TestSymlinkedSensitiveDir:
         (home / '.aws').symlink_to(real_aws)
         with pytest.raises(ValueError, match='sensitive directory'):
             validate_file_read_path(str(real_aws / 'sso' / 'cache' / 'token.json'))
+
+
+class TestHomeDirs:
+    """The blocklist covers the account's real home, not only $HOME."""
+
+    @pytest.mark.skipif(not hasattr(os, 'getuid'), reason='no os.getuid on this OS')
+    def test_password_database_home_added_when_home_env_differs(self, tmp_path, monkeypatch):
+        sandbox = str(tmp_path / 'sandbox')
+        real_home = str(tmp_path / 'real-home')
+        fake_pwd = types.SimpleNamespace(
+            getpwuid=lambda uid: types.SimpleNamespace(pw_dir=real_home)
+        )
+        monkeypatch.setenv('HOME', sandbox)
+        monkeypatch.setitem(sys.modules, 'pwd', fake_pwd)
+        assert path_validation._home_dirs() == (sandbox, real_home)
+
+    @pytest.mark.skipif(not hasattr(os, 'getuid'), reason='no os.getuid on this OS')
+    def test_same_home_listed_once(self, tmp_path, monkeypatch):
+        home = str(tmp_path / 'home')
+        fake_pwd = types.SimpleNamespace(getpwuid=lambda uid: types.SimpleNamespace(pw_dir=home))
+        monkeypatch.setenv('HOME', home)
+        monkeypatch.setitem(sys.modules, 'pwd', fake_pwd)
+        assert path_validation._home_dirs() == (home,)
+
+    def test_no_pwd_module_falls_back_to_home_env(self, tmp_path, monkeypatch):
+        sandbox = str(tmp_path / 'sandbox')
+        monkeypatch.setenv('HOME', sandbox)
+        monkeypatch.setenv('USERPROFILE', sandbox)
+        monkeypatch.setitem(sys.modules, 'pwd', None)
+        assert path_validation._home_dirs() == (sandbox,)
+
+    @pytest.mark.skipif(not hasattr(os, 'getuid'), reason='no os.getuid on this OS')
+    def test_account_missing_from_password_database(self, tmp_path, monkeypatch):
+        def getpwuid(uid):
+            raise KeyError(uid)
+
+        sandbox = str(tmp_path / 'sandbox')
+        monkeypatch.setenv('HOME', sandbox)
+        monkeypatch.setitem(sys.modules, 'pwd', types.SimpleNamespace(getpwuid=getpwuid))
+        assert path_validation._home_dirs() == (sandbox,)
+
+    def test_blocklist_covers_every_home(self):
+        for home in path_validation._home_dirs():
+            for subdir in ('.aws', '.ssh', '.gnupg', '.docker'):
+                assert os.path.join(home, subdir) in path_validation.BLOCKED_READ_DIRS
