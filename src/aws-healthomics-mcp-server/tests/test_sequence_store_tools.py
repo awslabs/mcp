@@ -14,6 +14,7 @@
 
 """Unit tests for sequence store management tools."""
 
+import boto3
 import json
 import pytest
 from awslabs.aws_healthomics_mcp_server.tools.sequence_store_tools import (
@@ -31,6 +32,7 @@ from awslabs.aws_healthomics_mcp_server.tools.sequence_store_tools import (
     start_read_set_import_job,
     update_sequence_store,
 )
+from botocore.stub import Stubber
 from datetime import datetime, timezone
 from tests.test_helpers import MCPToolTestWrapper
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -952,7 +954,7 @@ class TestStartReadSetExportJob:
             'id': 'export-job-001',
             'sequenceStoreId': 'seq-store-123',
             'status': 'SUBMITTED',
-            'destination': {'s3': {'s3Uri': 's3://export-bucket/output/'}},
+            'destination': 's3://export-bucket/output/',
         }
         read_set_ids = json.dumps(['rs-001', 'rs-002'])
         with patch(MOCK_PATH, return_value=mock_client):
@@ -966,14 +968,54 @@ class TestStartReadSetExportJob:
         assert result['id'] == 'export-job-001'
         assert result['sequenceStoreId'] == 'seq-store-123'
         assert result['status'] == 'SUBMITTED'
-        assert result['destination'] is not None
+        assert result['destination'] == 's3://export-bucket/output/'
         call_args = mock_client.start_read_set_export_job.call_args[1]
         assert call_args['sequenceStoreId'] == 'seq-store-123'
-        assert call_args['destination'] == {'s3': {'s3Uri': 's3://export-bucket/output/'}}
+        assert call_args['destination'] == 's3://export-bucket/output/'
         assert call_args['roleArn'] == 'arn:aws:iam::123456789012:role/OmicsRole'
         assert len(call_args['sources']) == 2
         assert call_args['sources'][0] == {'readSetId': 'rs-001'}
         assert call_args['sources'][1] == {'readSetId': 'rs-002'}
+
+    @pytest.mark.asyncio
+    async def test_request_matches_api_model(self):
+        """The request passes botocore's own validation against the HealthOmics API model."""
+        mock_ctx = AsyncMock()
+        client = boto3.client(
+            'omics',
+            region_name='us-east-1',
+            aws_access_key_id='testing',
+            aws_secret_access_key='testing',  # pragma: allowlist secret
+        )
+        with Stubber(client) as stubber:
+            stubber.add_response(
+                'start_read_set_export_job',
+                {
+                    'id': '1234567890',
+                    'sequenceStoreId': '1234567890',
+                    'destination': 's3://export-bucket/output/',
+                    'status': 'SUBMITTED',
+                    'creationTime': NOW,
+                },
+                expected_params={
+                    'sequenceStoreId': '1234567890',
+                    'destination': 's3://export-bucket/output/',
+                    'roleArn': 'arn:aws:iam::123456789012:role/OmicsRole',
+                    'sources': [{'readSetId': '1111111111'}],
+                },
+            )
+            with patch(MOCK_PATH, return_value=client):
+                result = await self.wrapper.call(
+                    ctx=mock_ctx,
+                    sequence_store_id='1234567890',
+                    destination_s3_uri='s3://export-bucket/output/',
+                    role_arn='arn:aws:iam::123456789012:role/OmicsRole',
+                    read_set_ids=json.dumps(['1111111111']),
+                )
+            stubber.assert_no_pending_responses()
+        assert result['id'] == '1234567890'
+        assert result['destination'] == 's3://export-bucket/output/'
+        mock_ctx.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_plain_string_treated_as_single_id(self):
@@ -1032,7 +1074,7 @@ class TestGetReadSetExportJob:
         mock_client.get_read_set_export_job.return_value = {
             'id': 'export-job-001',
             'status': 'COMPLETED',
-            'destination': {'s3': {'s3Uri': 's3://export-bucket/output/'}},
+            'destination': 's3://export-bucket/output/',
             'creationTime': NOW,
             'completionTime': completion,
             'sequenceStoreId': 'seq-store-123',
@@ -1088,7 +1130,7 @@ class TestListReadSetExportJobs:
                     'id': 'export-job-001',
                     'sequenceStoreId': 'seq-store-123',
                     'status': 'COMPLETED',
-                    'destination': {'s3': {'s3Uri': 's3://export-bucket/output/'}},
+                    'destination': 's3://export-bucket/output/',
                     'creationTime': NOW,
                     'completionTime': completion,
                 },
@@ -1096,7 +1138,7 @@ class TestListReadSetExportJobs:
                     'id': 'export-job-002',
                     'sequenceStoreId': 'seq-store-123',
                     'status': 'IN_PROGRESS',
-                    'destination': {'s3': {'s3Uri': 's3://export-bucket/output2/'}},
+                    'destination': 's3://export-bucket/output2/',
                     'creationTime': NOW,
                     'completionTime': None,
                 },
@@ -1120,7 +1162,7 @@ class TestListReadSetExportJobs:
                     'id': 'export-job-001',
                     'sequenceStoreId': 'seq-store-123',
                     'status': 'COMPLETED',
-                    'destination': {'s3': {'s3Uri': 's3://export-bucket/output/'}},
+                    'destination': 's3://export-bucket/output/',
                     'creationTime': NOW,
                     'completionTime': NOW,
                 }

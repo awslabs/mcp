@@ -650,7 +650,7 @@ class TestStartExportJobForwardsDestinationAndIds:
             'id': 'export-job-1',
             'sequenceStoreId': store_id,
             'status': 'SUBMITTED',
-            'destination': {'s3': {'s3Uri': destination}},
+            'destination': destination,
         }
 
         ids_json = json.dumps(read_set_ids)
@@ -669,7 +669,7 @@ class TestStartExportJobForwardsDestinationAndIds:
         mock_client.start_read_set_export_job.assert_called_once()
         api_args = mock_client.start_read_set_export_job.call_args[1]
 
-        assert api_args['destination'] == {'s3': {'s3Uri': destination}}
+        assert api_args['destination'] == destination
         expected_sources = [{'readSetId': id} for id in read_set_ids]
         assert api_args['sources'] == expected_sources
         assert api_args['roleArn'] == role_arn
