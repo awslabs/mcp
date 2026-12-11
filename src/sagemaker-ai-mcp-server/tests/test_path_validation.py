@@ -14,13 +14,37 @@
 # ruff: noqa: D101, D102, D103
 """Tests for path validation."""
 
-import importlib
 import ntpath
 import os
 import pytest
 import types
 from awslabs.sagemaker_ai_mcp_server import path_validation
 from awslabs.sagemaker_ai_mcp_server.path_validation import validate_file_read_path
+
+
+@pytest.fixture
+def windows_rules(monkeypatch):
+    """Make validate_file_read_path use Windows path rules (ntpath) on any OS."""
+
+    def apply(
+        blocked_dirs=('C:\\Users\\me\\.aws', 'C:\\Users\\me\\.ssh'),
+        realpath=ntpath.realpath,
+    ):
+        fake_path = types.SimpleNamespace(
+            isabs=ntpath.isabs,
+            expanduser=ntpath.expanduser,
+            normpath=ntpath.normpath,
+            normcase=ntpath.normcase,
+            basename=ntpath.basename,
+            realpath=realpath,
+        )
+        fake_os = types.SimpleNamespace(path=fake_path, sep='\\', name='nt')
+        monkeypatch.setattr(path_validation, 'os', fake_os)
+        monkeypatch.setattr(path_validation, '_IS_WINDOWS', True)
+        monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
+        monkeypatch.setattr(path_validation, 'BLOCKED_READ_DIRS', tuple(blocked_dirs))
+
+    return apply
 
 
 class TestValidateFileReadPath:
@@ -146,7 +170,8 @@ class TestValidateFileReadPath:
 class TestWindowsPathForms:
     r"""Windows spellings that os.path.realpath keeps, and that bypassed the blocklist.
 
-    The tests run on any OS: the check is a pure string check on the resolved path.
+    These tests run on any OS: they check strings, or patch os to ntpath with
+    the windows_rules fixture.
     """
 
     @pytest.mark.parametrize(
@@ -197,34 +222,35 @@ class TestWindowsPathForms:
             ('\\\\.\\C:\\Users\\me\\.aws\\sso\\cache\\token.json', 'local drive path'),
         ],
     )
-    def test_reported_variants_blocked_with_windows_path_rules(self, monkeypatch, path, error):
+    def test_reported_variants_blocked_with_windows_path_rules(self, windows_rules, path, error):
         """Run the reported bypass paths through ntpath, as on Windows."""
-        fake_os = types.SimpleNamespace(path=ntpath, sep='\\', name='nt')
-        monkeypatch.setattr(path_validation, 'os', fake_os)
-        monkeypatch.setattr(path_validation, '_IS_WINDOWS', True)
-        monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
-        monkeypatch.setattr(
-            path_validation,
-            'BLOCKED_READ_DIRS',
-            ('C:\\Users\\me\\.aws', 'C:\\Users\\me\\.ssh'),
-        )
+        windows_rules()
         with pytest.raises(ValueError, match=error):
             validate_file_read_path(path)
 
-    def test_plain_windows_path_allowed_with_windows_path_rules(self, monkeypatch):
-        fake_os = types.SimpleNamespace(path=ntpath, sep='\\', name='nt')
-        monkeypatch.setattr(path_validation, 'os', fake_os)
-        monkeypatch.setattr(path_validation, '_IS_WINDOWS', True)
-        monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
-        monkeypatch.setattr(path_validation, 'BLOCKED_READ_DIRS', ('C:\\Users\\me\\.aws',))
-        path = 'C:\\Users\\me\\work\\my-cluster-params.json'
-        assert validate_file_read_path(path) == path
+    @pytest.mark.parametrize(
+        'path',
+        ['C:\\Users\\me\\work\\my-cluster-params.json', 'C:/Users/me/work/my-cluster-params.json'],
+    )
+    def test_plain_windows_path_allowed_with_windows_path_rules(self, windows_rules, path):
+        windows_rules()
+        assert validate_file_read_path(path) == 'C:\\Users\\me\\work\\my-cluster-params.json'
 
-    def test_windows_rejects_non_drive_resolved_path(self, monkeypatch):
-        """On Windows, a resolved path without a drive letter is refused."""
-        monkeypatch.setattr(path_validation, '_IS_WINDOWS', True)
+    def test_unc_input_refused_before_realpath(self, windows_rules):
+        """A UNC input is refused before realpath, which opens the path."""
+
+        def realpath(path):
+            raise AssertionError(f'realpath must not run for {path}')
+
+        windows_rules(realpath=realpath)
         with pytest.raises(ValueError, match='local drive path'):
-            validate_file_read_path('/tmp/params.json')
+            validate_file_read_path('\\\\attacker.example\\share\\params.json')
+
+    def test_mapped_drive_resolving_to_unc_refused(self, windows_rules):
+        """A mapped network drive passes the input check but resolves to a UNC path."""
+        windows_rules(realpath=lambda path: '\\\\fs\\home\\me\\params.json')
+        with pytest.raises(ValueError, match='local drive path'):
+            validate_file_read_path('H:\\params.json')
 
 
 class TestCaseInsensitiveFileSystems:
@@ -241,23 +267,24 @@ class TestCaseInsensitiveFileSystems:
         with pytest.raises(ValueError, match='sensitive'):
             validate_file_read_path(os.path.realpath('/etc/passwd').upper())
 
+    def test_sensitive_filename_case_folded(self):
+        """U+017F (long s) case-folds to s, which str.lower() does not do."""
+        with pytest.raises(ValueError, match='sensitive file'):
+            validate_file_read_path('/tmp/.git-credential\u017f')
 
+
+@pytest.mark.skipif(os.name == 'nt', reason='symlink_to needs elevation on Windows')
 class TestSymlinkedSensitiveDir:
     """A blocked directory that is itself a symlink blocks its target too."""
 
     def test_target_of_symlinked_aws_dir_blocked(self, tmp_path, monkeypatch):
-        real_aws = tmp_path / 'dotfiles' / 'aws'
-        (real_aws / 'sso' / 'cache').mkdir(parents=True)
         home = tmp_path / 'home'
         home.mkdir()
+        monkeypatch.setattr(path_validation, 'BLOCKED_READ_DIRS', (str(home / '.aws'),))
+        # Create the symlink after the module was imported: the blocked
+        # directories are resolved on every call, not once at import.
+        real_aws = tmp_path / 'dotfiles' / 'aws'
+        (real_aws / 'sso' / 'cache').mkdir(parents=True)
         (home / '.aws').symlink_to(real_aws)
-        monkeypatch.setenv('HOME', str(home))
-        try:
-            importlib.reload(path_validation)
-            with pytest.raises(ValueError, match='sensitive directory'):
-                path_validation.validate_file_read_path(
-                    str(real_aws / 'sso' / 'cache' / 'token.json')
-                )
-        finally:
-            monkeypatch.undo()
-            importlib.reload(path_validation)
+        with pytest.raises(ValueError, match='sensitive directory'):
+            validate_file_read_path(str(real_aws / 'sso' / 'cache' / 'token.json'))

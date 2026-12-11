@@ -14,6 +14,8 @@
 
 """HyperPod stack handler for the SageMaker AI MCP Server."""
 
+import botocore.loaders
+import botocore.model
 import json
 import yaml  # type: ignore
 from awslabs.sagemaker_ai_mcp_server.aws_helper import AwsHelper
@@ -48,40 +50,62 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from yaml.loader import SafeLoader  # type: ignore
 
 
-# Members of the CloudFormation Parameter shape and their JSON types.
-_CFN_PARAMETER_MEMBER_TYPES: Dict[str, type] = {
-    'ParameterKey': str,
-    'ParameterValue': str,
-    'UsePreviousValue': bool,
-    'ResolvedValue': str,
-}
+# JSON types for the scalar types in the CloudFormation Parameter shape.
+_SHAPE_JSON_TYPES: Dict[str, type] = {'string': str, 'boolean': bool}
 
 
-def _is_cfn_parameter(item: Any) -> bool:
-    """Return True if item is a CloudFormation Parameter object."""
-    if not isinstance(item, dict) or not isinstance(item.get('ParameterKey'), str):
-        return False
-    return all(
-        key in _CFN_PARAMETER_MEMBER_TYPES and isinstance(value, _CFN_PARAMETER_MEMBER_TYPES[key])
-        for key, value in item.items()
-    )
+def _load_cfn_parameter_members() -> Dict[str, str]:
+    """Map each member of the CloudFormation Parameter shape to its type name."""
+    # Load the model file directly; a botocore session would also read the AWS profile.
+    model = botocore.loaders.create_loader().load_service_model('cloudformation', 'service-2')
+    shape = botocore.model.ServiceModel(model, 'cloudformation').shape_for('Parameter')
+    return {name: member.type_name for name, member in shape.members.items()}
+
+
+_CFN_PARAMETER_MEMBERS: Dict[str, str] = _load_cfn_parameter_members()
 
 
 def validate_template_params(template_params: Any) -> List[dict]:
     """Check that the params_file content is a list of CloudFormation parameters.
 
-    The error never quotes the file content. botocore's ParamValidationError
-    quotes the value it rejects, so passing any other JSON through to
-    create_stack would return that file's content in the tool result.
+    Errors name the entry and member at fault, never a value or key from the
+    file. botocore's ParamValidationError quotes the value it rejects, so
+    passing any other JSON through to create_stack would return that file's
+    content in the tool result.
     """
-    if not isinstance(template_params, list) or not all(
-        _is_cfn_parameter(item) for item in template_params
-    ):
-        raise ValueError(
-            'params_file must contain a JSON list of objects with a string "ParameterKey" '
-            'and a string "ParameterValue"'
-        )
+    if not isinstance(template_params, list):
+        raise ValueError('params_file must contain a JSON list of CloudFormation parameters')
+    members = _CFN_PARAMETER_MEMBERS
+    for index, item in enumerate(template_params):
+        location = f'params_file Parameters[{index}]'
+        if not isinstance(item, dict):
+            raise ValueError(f'{location} must be an object')
+        if 'ParameterKey' not in item:
+            raise ValueError(f'{location} is missing ParameterKey')
+        for key, value in item.items():
+            if key not in members:
+                raise ValueError(f'{location} has a key that is not one of: {", ".join(members)}')
+            type_name = members[key]
+            if not isinstance(value, _SHAPE_JSON_TYPES.get(type_name, ())):
+                raise ValueError(f'{location}.{key} must be a {type_name}')
     return template_params
+
+
+def _redact_param_values(message: str, template_params: List[dict]) -> str:
+    """Replace each parameter value from params_file in message with '***'.
+
+    CloudFormation errors quote parameter values, for example "parameter value
+    <value> for parameter name <key> does not exist".
+    """
+    values = {
+        value
+        for param in template_params
+        for key, value in param.items()
+        if key != 'ParameterKey' and isinstance(value, str) and value
+    }
+    for value in sorted(values, key=len, reverse=True):
+        message = message.replace(value, '***')
+    return message
 
 
 # Custom YAML loader for CloudFormation templates
@@ -225,7 +249,8 @@ class HyperPodStackHandler:
         params_file: Optional[str] = Field(
             None,
             description="""Absolute path for the CloudFormation template parameters(for deploy operations).
-            IMPORTANT: Assistant must provide the full absolute path to the template file, as the MCP client and server might not run from the same location.""",
+            IMPORTANT: Assistant must provide the full absolute path to the template file, as the MCP client and server might not run from the same location.
+            On Windows the file must be on a local drive (for example C:\\work\\params.json). Network shares, mapped network drives and \\\\?\\ paths are refused.""",
         ),
         profile_name: Optional[str] = Field(
             None,
@@ -317,7 +342,7 @@ class HyperPodStackHandler:
         ## Requirements
         - The server must be run with the `--allow-write` flag for generate, deploy, and delete operations
         - For deploy and delete operations, the stack must have been created by this tool
-        - For params_file parameter, the path must be absolute and accessible to the server
+        - For params_file parameter, the path must be absolute and accessible to the server. On Windows it must be on a local drive, not a network share or mapped network drive
 
         ## Operations
         - **deploy**: Create and update hyperpod cluster using cloudformation template and user specified parameters.
@@ -562,7 +587,9 @@ class HyperPodStackHandler:
                 stack_arn=response['StackId'],
             )
         except Exception as e:
-            error_message = f'Failed to deploy stack: {str(e)}'
+            error_message = (
+                f'Failed to deploy stack: {_redact_param_values(str(e), template_params)}'
+            )
             log_with_request_id(ctx, LogLevel.ERROR, error_message)
 
             return DeployStackResponse(

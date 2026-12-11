@@ -35,6 +35,7 @@ from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.models import (
     DeployStackResponse,
     DescribeStackResponse,
 )
+from botocore.exceptions import ClientError
 from mcp.server.mcpserver import Context
 from mcp.types import TextContent
 from unittest.mock import MagicMock, mock_open, patch
@@ -1280,24 +1281,81 @@ class TestValidateTemplateParams:
     def test_empty_list_accepted(self):
         assert validate_template_params([]) == []
 
+    def test_key_only_param_accepted(self):
+        """CloudFormation does not require ParameterValue, and neither does the check."""
+        assert validate_template_params([{'ParameterKey': 'A'}]) == [{'ParameterKey': 'A'}]
+
     @pytest.mark.parametrize(
-        'content',
+        'content, error',
         [
-            {'startUrl': 'https://example.awsapps.com/start', 'accessToken': CANARY},
-            CANARY,
-            [CANARY],
-            [{'accessToken': CANARY}],
-            [{'ParameterKey': 'A', 'ParameterValue': {'nested': CANARY}}],
-            [{'ParameterKey': 'A', 'ParameterValue': 'x', 'Extra': CANARY}],
-            [{'ParameterKey': 'A', 'UsePreviousValue': CANARY}],
-            [{'ParameterKey': 1, 'ParameterValue': CANARY}],
+            (
+                {'startUrl': 'https://example.awsapps.com/start', 'accessToken': CANARY},
+                'must contain a JSON list',
+            ),
+            (CANARY, 'must contain a JSON list'),
+            ([CANARY], r'Parameters\[0\] must be an object'),
+            ([{'accessToken': CANARY}], r'Parameters\[0\] is missing ParameterKey'),
+            (
+                [
+                    {'ParameterKey': 'A', 'ParameterValue': 'x'},
+                    {'ParameterKey': 'B', 'ParameterValue': {'nested': CANARY}},
+                ],
+                r'Parameters\[1\]\.ParameterValue must be a string',
+            ),
+            (
+                [{'ParameterKey': 'A', 'ParameterValue': 'x', CANARY: 'y'}],
+                r'Parameters\[0\] has a key that is not one of: ParameterKey, ParameterValue',
+            ),
+            (
+                [{'ParameterKey': 'A', 'UsePreviousValue': CANARY}],
+                r'Parameters\[0\]\.UsePreviousValue must be a boolean',
+            ),
+            (
+                [{'ParameterKey': 1, 'ParameterValue': CANARY}],
+                r'Parameters\[0\]\.ParameterKey must be a string',
+            ),
         ],
     )
-    def test_invalid_params_rejected_without_echo(self, content):
-        with pytest.raises(ValueError) as exc_info:
+    def test_invalid_params_rejected_with_location_without_echo(self, content, error):
+        with pytest.raises(ValueError, match=error) as exc_info:
             validate_template_params(content)
         assert CANARY not in str(exc_info.value)
-        assert 'params_file must contain' in str(exc_info.value)
+
+
+class TestDeployStackErrorRedaction:
+    """CloudFormation errors that quote a parameter value must not return it."""
+
+    @pytest.mark.asyncio
+    async def test_cloudformation_error_value_redacted(self):
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+        mock_cfn_client = MagicMock()
+        mock_cfn_client.create_stack.side_effect = ClientError(
+            {
+                'Error': {
+                    'Code': 'ValidationError',
+                    'Message': (
+                        f'Parameter validation failed: parameter value {CANARY} '
+                        'for parameter name VpcId does not exist'
+                    ),
+                }
+            },
+            'CreateStack',
+        )
+        with (
+            patch.object(AwsHelper, 'create_boto3_client', return_value=mock_cfn_client),
+            patch.object(handler, '_ensure_stack_ownership', side_effect=Exception('missing')),
+        ):
+            result = await handler._deploy_stack(
+                ctx=MagicMock(spec=Context),
+                template_params=[{'ParameterKey': 'VpcId', 'ParameterValue': CANARY}],
+                stack_name='repro',
+                region_name='us-east-1',
+                cluster_orchestrator='eks',
+            )
+        text = result.content[0].text
+        assert result.isError
+        assert CANARY not in text
+        assert 'parameter value *** for parameter name VpcId' in text
 
 
 class TestDeployParamsFileContentNotEchoed:
