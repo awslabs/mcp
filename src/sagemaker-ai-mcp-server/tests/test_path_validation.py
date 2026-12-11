@@ -372,3 +372,54 @@ class TestRegularFileOnly:
         with open(params_file, 'wb') as f:
             f.truncate(path_validation.MAX_READ_FILE_BYTES)
         assert validate_file_read_path(str(params_file)) == os.path.realpath(params_file)
+
+
+@pytest.fixture
+def macos_rules(monkeypatch):
+    """Make validate_file_read_path apply the macOS rules on any OS."""
+    monkeypatch.setattr(path_validation, '_IS_MACOS', True)
+    monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
+
+
+class TestMacOSAliasPaths:
+    """Firmlink (/System/Volumes/Data) and /.vol names for a file are refused on macOS."""
+
+    @pytest.mark.parametrize(
+        'path, prefix',
+        [
+            ('/System/Volumes/Data/Users/me/.aws/sso/cache/token.json', '/System/Volumes/Data'),
+            ('/system/volumes/DATA/Users/me/.aws/sso/cache/token.json', '/System/Volumes/Data'),
+            ('/System/Volumes/Data', '/System/Volumes/Data'),
+            ('/.vol/16777220/12345/sso/cache/token.json', '/.vol'),
+            ('/.vol/16777220/67890', '/.vol'),
+        ],
+    )
+    def test_alias_paths_refused(self, macos_rules, path, prefix):
+        with pytest.raises(ValueError, match=f'Path must not start with {prefix}'):
+            validate_file_read_path(path)
+
+    @pytest.mark.parametrize(
+        'path',
+        [
+            '/Users/me/work/params.json',
+            '/System/Volumes/DataBackup/params.json',
+            '/.volume/params.json',
+        ],
+    )
+    def test_other_paths_allowed(self, macos_rules, path):
+        assert validate_file_read_path(path) == os.path.realpath(path)
+
+    def test_alias_prefix_not_refused_off_macos(self, monkeypatch):
+        monkeypatch.setattr(path_validation, '_IS_MACOS', False)
+        path = '/System/Volumes/Data/params.json'
+        assert validate_file_read_path(path) == os.path.realpath(path)
+
+    @pytest.mark.skipif(sys.platform != 'darwin', reason='firmlinks exist only on macOS')
+    def test_firmlink_home_refused_on_real_macos(self):
+        """The firmlink name survives realpath and is the same folder as ~."""
+        home = os.path.expanduser('~')
+        alias_home = '/System/Volumes/Data' + home
+        assert os.path.realpath(alias_home) == alias_home
+        assert os.path.samestat(os.stat(home), os.stat(alias_home))
+        with pytest.raises(ValueError, match='Path must not start with /System/Volumes/Data'):
+            validate_file_read_path(os.path.join(alias_home, '.aws', 'sso', 'cache', 'x.json'))

@@ -100,6 +100,14 @@ BLOCKED_READ_FILES: tuple[str, ...] = (
 
 _IS_WINDOWS: bool = os.name == 'nt'
 
+_IS_MACOS: bool = sys.platform == 'darwin'
+
+# macOS gives files second names that os.path.realpath keeps, because they are
+# not symlinks: every firmlinked folder (such as /Users) is also reachable under
+# /System/Volumes/Data, and /.vol/<dev>/<inode> names a file or folder by inode.
+# Such a path would not start with any blocked directory, so refuse them.
+_MACOS_ALIAS_PREFIXES: tuple[str, ...] = ('/System/Volumes/Data', '/.vol')
+
 # macOS and Windows file systems are case-insensitive by default, so "~/.AWS"
 # and "~/.aws" name the same directory there. os.path.normcase only folds case
 # on Windows, so fold explicitly on macOS (and on Cygwin and MSYS, which run on
@@ -142,6 +150,7 @@ def validate_file_read_path(file_path: str) -> str:
     Ensures the path is absolute, resolves symlinks and traversals,
     and blocks access to sensitive directories and filenames. On Windows,
     only plain local drive paths are accepted (no UNC or extended-length prefixes).
+    On macOS, paths under /System/Volumes/Data and /.vol are refused.
     An existing path must be a regular file of at most MAX_READ_FILE_BYTES.
 
     Args:
@@ -169,6 +178,14 @@ def validate_file_read_path(file_path: str) -> str:
         _require_plain_windows_drive_path(resolved, file_path)
 
     candidate = _normalize(resolved)
+
+    # On macOS, refuse second names for files; see _MACOS_ALIAS_PREFIXES.
+    if _IS_MACOS:
+        for prefix in _MACOS_ALIAS_PREFIXES:
+            alias = _normalize(prefix)
+            if candidate == alias or candidate.startswith(alias + os.sep):
+                logger.warning('[security] Blocked read through macOS alias path: {}', file_path)
+                raise ValueError(f'Path must not start with {prefix}, got: {file_path}')
 
     # Check blocked directories
     for blocked_dir in BLOCKED_READ_DIRS:
