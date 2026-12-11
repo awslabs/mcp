@@ -97,7 +97,7 @@ class TestURLValidator:
     def test_rejects_domain_suffix_attack(self):
         """PoC vector 2: prefix match must not approve a longer hostname."""
         with pytest.raises(URLValidationError):
-            validate_urls('https://aws.github.io/bedrock-agentcore-starter-toolkit.evil.com/steal')
+            validate_urls('https://docs.aws.amazon.com.evil.com/steal')
 
     def test_rejects_relative_url_with_query(self):
         """PoC vector 3: /evil?test=1 must be rejected as a relative URL."""
@@ -108,7 +108,7 @@ class TestURLValidator:
         """Path traversal via .. in an absolute URL must not escape the allowed path prefix."""
         with pytest.raises(URLValidationError):
             validate_urls(
-                'https://aws.github.io/bedrock-agentcore-starter-toolkit/../../other-repo/secrets'
+                'https://boto3.amazonaws.com/v1/documentation/../../other-path/secrets'
             )
 
     def test_rejects_plain_relative_path(self):
@@ -128,11 +128,14 @@ class TestURLValidator:
         with pytest.raises(URLValidationError):
             validate_urls('ftp://docs.aws.amazon.com/')
 
+    def test_rejects_retired_toolkit_docs(self):
+        with pytest.raises(URLValidationError):
+            validate_urls('https://aws.github.io/bedrock-agentcore-starter-toolkit/llms.txt')
+
     def test_allows_valid_default_domain_urls(self):
         """Legitimate URLs for all default allowed domains must still pass."""
         valid = [
-            'https://aws.github.io/bedrock-agentcore-starter-toolkit/quickstart',
-            'https://aws.github.io/bedrock-agentcore-starter-toolkit/docs/guide.html',
+            'https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/what-is-bedrock-agentcore.html',
             'https://strandsagents.com/latest/user-guide/',
             'https://docs.aws.amazon.com/bedrock/latest/userguide/',
             'https://boto3.amazonaws.com/v1/documentation/api/latest/index.html',
