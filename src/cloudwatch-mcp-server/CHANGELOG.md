@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- Follow `nextToken` from `GetQueryResults` in `execute_log_insights_query`, `get_logs_insight_query_results` and the batch tool so paginated results are no longer dropped.
+- Batch Logs Insights tool no longer splits aggregate (`stats`, `dedup`, `sort ... | limit`) queries, which merged partial per-slice aggregates; such queries return the first result with a partial-result warning. Truncation is now decided by returned row count, and results assembled from several pages are not treated as truncated.
+- Batch Logs Insights re-chunking no longer queries the midpoint second twice (StartQuery bounds are inclusive), removing duplicate rows.
+- Index recommender reports failed, cancelled, timed-out or errored existence queries as a warning instead of listing the field as not found, and passes log group ARNs to StartQuery as `logGroupIdentifiers`. It also warns when the cardinality query, the log group metadata (scan volume) or the account index policy fetch fails, instead of scoring silently without them.
+
 ## [0.3.0] - 2026-09-15
 
 ### Security

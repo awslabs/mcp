@@ -448,3 +448,68 @@ class TestAnalyzeLogGroup:
             assert query['log_group_identifiers'] == [log_group_arn]
             assert query['start_time'] == '2023-01-01T00:00:00+00:00'
             assert query['end_time'] == '2023-01-01T01:00:00+00:00'
+
+
+def _page(values, next_token=None):
+    """Build a GetQueryResults response page."""
+    page = {
+        'status': 'Complete',
+        'results': [[{'field': '@message', 'value': v}] for v in values],
+        'statistics': {'recordsMatched': 3.0},
+    }
+    if next_token:
+        page['nextToken'] = next_token
+    return page
+
+
+@pytest.mark.asyncio
+class TestQueryResultsPagination:
+    """GetQueryResults nextToken must be followed."""
+
+    async def test_execute_query_follows_next_token(self, ctx, cloudwatch_tools, logs_client):
+        """execute_log_insights_query returns rows from every page."""
+        logs_client.start_query = MagicMock(return_value={'queryId': 'qid'})
+        logs_client.get_query_results = MagicMock(
+            side_effect=[_page(['a', 'b'], 'tok-1'), _page(['c'])]
+        )
+
+        result = await cloudwatch_tools.execute_log_insights_query(
+            ctx,
+            log_group_names=['/aws/test/group1'],
+            log_group_identifiers=None,
+            start_time='2023-01-01T00:00:00+00:00',
+            end_time='2023-01-01T01:00:00+00:00',
+            query_string='fields @message',
+            limit=10,
+            max_timeout=30,
+        )
+
+        assert [r['@message'] for r in result['results']] == ['a', 'b', 'c']
+        assert logs_client.get_query_results.call_count == 2
+        assert logs_client.get_query_results.call_args_list[0].kwargs == {'queryId': 'qid'}
+        assert logs_client.get_query_results.call_args_list[1].kwargs == {
+            'queryId': 'qid',
+            'nextToken': 'tok-1',
+        }
+
+    async def test_get_results_follows_next_token(self, ctx, cloudwatch_tools, logs_client):
+        """get_logs_insight_query_results returns rows from every page."""
+        logs_client.get_query_results = MagicMock(
+            side_effect=[_page(['a'], 'tok-1'), _page(['b'], 'tok-2'), _page(['c'])]
+        )
+
+        result = await cloudwatch_tools.get_logs_insight_query_results(ctx, query_id='qid')
+
+        assert [r['@message'] for r in result['results']] == ['a', 'b', 'c']
+        assert logs_client.get_query_results.call_count == 3
+
+    async def test_page_cap_adds_warning(self, ctx, cloudwatch_tools, logs_client):
+        """A response that always carries a token stops at the page cap with a warning."""
+        logs_client.get_query_results = MagicMock(return_value=_page(['x'], 'tok'))
+
+        with patch('awslabs.cloudwatch_mcp_server.cloudwatch_logs.tools.MAX_RESULT_PAGES', 3):
+            result = await cloudwatch_tools.get_logs_insight_query_results(ctx, query_id='qid')
+
+        assert logs_client.get_query_results.call_count == 3
+        assert len(result['results']) == 3
+        assert 'warning' in result
