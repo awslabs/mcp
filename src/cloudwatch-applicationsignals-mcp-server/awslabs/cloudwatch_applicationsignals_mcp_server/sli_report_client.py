@@ -287,7 +287,7 @@ class SLIReportClient:
         the overall status and details about breaching/healthy SLOs.
         """
         logger.info(f'Generating SLI report for {self.config.service_name}')
-        end_time = datetime.now()
+        end_time = datetime.now(timezone.utc)
         start_time = end_time - timedelta(hours=self.config.period_in_hours)
         logger.debug(f'Report time range: {start_time} to {end_time}')
 

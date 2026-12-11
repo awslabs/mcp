@@ -1,6 +1,7 @@
 """Tests for SLI Report Client."""
 
 import pytest
+import time
 from awslabs.cloudwatch_applicationsignals_mcp_server.sli_report_client import (
     AWSConfig,
     MetricDataResult,
@@ -435,3 +436,35 @@ class TestSLIReportClient:
         assert report.ok_slo_count == 2
         assert report.breached_slo_count == 0
         assert report.breached_slo_names == []
+
+    @pytest.mark.skipif(not hasattr(time, 'tzset'), reason='needs time.tzset')
+    def test_generate_sli_report_window_ends_now_on_non_utc_host(
+        self, mock_aws_clients, monkeypatch
+    ):
+        """The GetMetricData window must end at the current instant whatever the host time zone."""
+        config = AWSConfig(service_name='TestService', period_in_hours=1)
+        client = SLIReportClient(config)
+        mock_aws_clients['signals_client'].list_service_level_objectives.return_value = {
+            'SloSummaries': [
+                {'Name': 'slo-1', 'Arn': 'arn:1', 'CreatedTime': datetime.now(timezone.utc)}
+            ]
+        }
+        mock_aws_clients['cloudwatch_client'].get_metric_data.return_value = {
+            'MetricDataResults': [{'Id': 'slo0', 'Timestamps': [], 'Values': []}]
+        }
+
+        monkeypatch.setenv('TZ', 'America/New_York')
+        time.tzset()
+        try:
+            client.generate_sli_report()
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+
+        kwargs = mock_aws_clients['cloudwatch_client'].get_metric_data.call_args.kwargs
+        # botocore serializes a naive datetime as UTC, so read it the same way here.
+        sent_end = kwargs['EndTime']
+        if sent_end.tzinfo is None:
+            sent_end = sent_end.replace(tzinfo=timezone.utc)
+        assert abs((datetime.now(timezone.utc) - sent_end).total_seconds()) < 60
+        assert kwargs['EndTime'] - kwargs['StartTime'] == timedelta(hours=1)

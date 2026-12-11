@@ -16,6 +16,12 @@
   - Calls the public `application-signals` dynamic instrumentation operations
     (`boto3` >= 1.43.35).
 
+### Fixed
+- The SLI report used by `list_slis` and the group health audit now asks
+  CloudWatch for the last `period_in_hours` hours in UTC. It was built from the
+  host's local time and sent as UTC, so on a host outside UTC the window was
+  shifted by the host's offset and recent SLO breaches could be missed.
+
 ## [0.1.0] - 2025-01-18
 
 ### Added
