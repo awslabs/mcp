@@ -1424,6 +1424,23 @@ class TestInvoicingDescriptionContract:
         assert 'OriginalInvoiceId' in description
         assert 'PAYMENT_RECEIPT' in description
 
+    def test_settlement_statement_types_are_kept_out_of_amount_due(self):
+        """A settlement statement or its credit summed as owed misstates the amount due.
+
+        Pinned here, not only through the botocore enum, because the locked
+        botocore predates both values and the enum guard passes there whatever
+        the description says.
+        """
+        description = ' '.join(_served_description().split())
+
+        assert _documented('SETTLEMENT_STATEMENT', description)
+        assert _documented('SETTLEMENT_STATEMENT_CREDIT', description)
+        assert 'without defining either' in description
+        assert (
+            'do not add them to an amount-due total or net them against other rows' in description
+        )
+        assert 'report them separately by type' in description
+
     def test_no_aws_error_text_quoted_for_a_local_check(self):
         """The span and time-filter checks run here, so AWS's wording never reaches a caller."""
         description = _served_description()
