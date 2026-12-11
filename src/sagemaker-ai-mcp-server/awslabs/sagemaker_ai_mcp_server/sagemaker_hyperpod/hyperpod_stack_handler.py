@@ -418,7 +418,9 @@ class HyperPodStackHandler:
                     raise ValueError('params_file is required for deploy operation')
 
                 validated_path = validate_file_read_path(params_file)
-                with open(validated_path, 'r') as f:
+                # utf-8-sig: Windows editors such as Notepad may add a UTF-8 BOM, and
+                # without an encoding, open() uses the locale code page there.
+                with open(validated_path, 'r', encoding='utf-8-sig') as f:
                     template_params = validate_template_params(json.load(f))
 
                 return await self._deploy_stack(

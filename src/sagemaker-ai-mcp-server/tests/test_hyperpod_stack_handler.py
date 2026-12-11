@@ -1358,6 +1358,28 @@ class TestDeployStackErrorRedaction:
         assert 'parameter value *** for parameter name VpcId' in text
 
 
+class TestDeployParamsFileEncoding:
+    """params_file is read as UTF-8, with or without a BOM, on every OS."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bom', [b'', b'\xef\xbb\xbf'], ids=['no-bom', 'bom'])
+    async def test_utf8_params_file_read(self, tmp_path, bom):
+        params = [{'ParameterKey': 'HyperPodClusterName', 'ParameterValue': 'clúster-ü'}]
+        params_file = tmp_path / 'params.json'
+        params_file.write_bytes(bom + json.dumps(params, ensure_ascii=False).encode('utf-8'))
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            await handler.manage_hyperpod_stacks(
+                ctx=MagicMock(spec=Context),
+                operation='deploy',
+                stack_name='repro',
+                region_name='us-east-1',
+                params_file=str(params_file),
+            )
+        assert mock_deploy.call_args[1]['template_params'] == params
+
+
 class TestDeployParamsFileContentNotEchoed:
     """A params_file that is not a parameters file must not reach boto3 or the tool result."""
 
