@@ -17,14 +17,26 @@ import awslabs.postgres_mcp_server.server as server_module
 import json
 import pytest
 from awslabs.postgres_mcp_server.connection.db_connection_map import ConnectionMethod, DatabaseType
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 
-# The ARN setup_method pins as configured_default_secret_arn. A proxy whose Auth
-# registers a different secret is correctly skipped, so fixtures must match it.
+# The ARN setup_method pins to every test target. A proxy whose Auth registers a
+# different secret is correctly skipped, so fixtures must match it.
 _FIXTURE_SECRET_ARN = (
     'arn:aws:secretsmanager:us-east-1:123456789012:secret:test-secret'  # pragma: allowlist secret
 )
+
+
+@contextmanager
+def _patched_map():
+    """Patch the server's connection map; get_or_set caches and returns the new conn."""
+    with patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map:
+        mock_map.get.return_value = None
+        mock_map.get_or_set.side_effect = (
+            lambda method, cluster_identifier, db_endpoint, database, conn, port=5432: conn
+        )
+        yield mock_map
 
 
 def _proxy(endpoint, secret_arn=_FIXTURE_SECRET_ARN, iam_auth='DISABLED', name='my-proxy'):
@@ -53,24 +65,26 @@ class TestInternalCreateConnection:
     """Tests for internal_create_connection function."""
 
     def setup_method(self, method):
-        """Establish a known per-target ARN map so non-IAM paths don't fail.
+        """Pin the fixture secret to every target these tests connect to.
 
-        The fixture sets a default ARN that resolves the secret-required
-        check. Individual tests can also mutate ``configured_secret_arns``
-        for per-target scenarios; both globals are restored in
-        teardown_method.
+        Secrets are an allowlist: a target with no pin is refused. Tests that
+        exercise the refusal clear or change ``configured_secret_arns``
+        themselves; the map is restored in teardown_method.
         """
         self._prev_secret_arns = dict(server_module.configured_secret_arns)
-        self._prev_default_secret_arn = server_module.configured_default_secret_arn
         server_module.configured_secret_arns.clear()
-        server_module.configured_default_secret_arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:test-secret'  # pragma: allowlist secret
+        server_module.configured_secret_arns.update(
+            dict.fromkeys(
+                ('test-cluster', 'c', 'instance.endpoint.com', 'resolved.instance.endpoint.com'),
+                _FIXTURE_SECRET_ARN,
+            )
+        )
 
     def teardown_method(self, method):
-        """Restore the original Secrets Manager ARN and RDS Proxy configuration."""
+        """Restore the original Secrets Manager pins and RDS Proxy configuration."""
         server_module.configured_rds_proxy_mode = server_module.RDS_PROXY_OFF
         server_module.configured_secret_arns.clear()
         server_module.configured_secret_arns.update(self._prev_secret_arns)
-        server_module.configured_default_secret_arn = self._prev_default_secret_arn
 
     def test_missing_region_raises_error(self):
         """Test that missing region raises ValueError."""
@@ -130,8 +144,11 @@ class TestInternalCreateConnection:
     def test_returns_existing_connection(self):
         """Test that existing connection is returned if available."""
         mock_connection = MagicMock()
+        mock_connection.target_cluster_identifier = 'test-cluster'
+        mock_connection.target_database = 'testdb'
+        mock_connection.proxy_endpoint = None
 
-        with patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map:
+        with _patched_map() as mock_map:
             mock_map.get.return_value = mock_connection
 
             conn, response = server_module.internal_create_connection(
@@ -139,8 +156,6 @@ class TestInternalCreateConnection:
                 database_type=DatabaseType.APG,
                 connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='test-cluster',
-                db_endpoint='test.endpoint.com',
-                port=5432,
                 database='testdb',
             )
 
@@ -148,11 +163,14 @@ class TestInternalCreateConnection:
             response_dict = json.loads(response)
             assert response_dict['cluster_identifier'] == 'test-cluster'
             assert response_dict['connection_method'] == 'rdsapi'
+            assert 'db_endpoint' not in response_dict
+            # RDS_API is looked up without an endpoint.
+            assert mock_map.get.call_args.args[2] == ''
 
     def test_creates_rds_api_connection(self):
         """Test creating RDS API connection."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -160,9 +178,11 @@ class TestInternalCreateConnection:
         ):
             mock_map.get.return_value = None
             mock_props.return_value = {
+                'Engine': 'aurora-postgresql',
                 'HttpEndpointEnabled': True,
                 'MasterUsername': 'postgres',
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
                 'Endpoint': 'test.endpoint.com',
                 'Port': 5432,
@@ -175,18 +195,20 @@ class TestInternalCreateConnection:
                 database_type=DatabaseType.APG,
                 connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='test-cluster',
-                db_endpoint='',
-                port=5432,
                 database='testdb',
             )
 
             assert conn == mock_connection
-            mock_map.set.assert_called_once()
+            mock_map.get_or_set.assert_called_once()
+            # Keyed without an endpoint, and the pinned secret (not the
+            # cluster's MasterUserSecret) is used.
+            assert mock_map.get_or_set.call_args.args[2] == ''
+            assert mock_rds_conn.call_args.kwargs['secret_arn'] == _FIXTURE_SECRET_ARN
 
     def test_creates_pgwire_iam_connection(self):
         """Test creating PG Wire IAM connection."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -197,6 +219,7 @@ class TestInternalCreateConnection:
             mock_props.return_value = {
                 'HttpEndpointEnabled': False,
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
                 'Endpoint': 'test.endpoint.com',
                 'Port': 5432,
             }
@@ -223,102 +246,136 @@ class TestInternalCreateConnection:
             assert call_kwargs['db_user'] == 'iam_username'
             mock_creds.assert_called_once()
 
-    def test_iam_connection_falls_back_to_master_username_when_no_secret(self):
-        """IAM path falls back to MasterUsername when no Secrets Manager secret exists.
+    _EXPRESS_PROPS = {
+        'Engine': 'aurora-postgresql',
+        'InternetAccessGatewayEnabled': True,
+        'VPCNetworkingEnabled': False,
+        'HttpEndpointEnabled': False,
+        'DBClusterIdentifier': 'express-cluster',
+        'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:express',
+        'DbClusterResourceId': 'cluster-EXPRESS',
+        'MasterUsername': 'postgres',
+        'Endpoint': 'express.endpoint.com',
+        'Port': 5432,
+    }
 
-        This is the Aurora express-cluster scenario: no managed master
-        password, no Secrets Manager secret, but MasterUsername is still
-        advertised by AWS.
+    # As create_cluster records an express cluster this process created.
+    _CREATED_HERE = {('us-east-1', 'express-cluster'): 'cluster-EXPRESS'}
+
+    def test_unpinned_express_cluster_iam_uses_master_username(self):
+        """An unpinned express cluster this process created connects over IAM as its master.
+
+        Express clusters only accept IAM logins and start with only the master
+        user, so they are the one exception to the no-pin refusal.
         """
-        prev_default = server_module.configured_default_secret_arn
-        prev_map = dict(server_module.configured_secret_arns)
-        server_module.configured_default_secret_arn = None
         server_module.configured_secret_arns.clear()
-        try:
-            with (
-                patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
-                patch(
-                    'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
-                ) as mock_props,
-                patch(
-                    'awslabs.postgres_mcp_server.server.get_credentials_from_secret'
-                ) as mock_creds,
-                patch('awslabs.postgres_mcp_server.server.PsycopgPoolConnection') as mock_pg_conn,
-            ):
-                mock_map.get.return_value = None
-                # Express cluster: MasterUsername present, MasterUserSecret absent.
-                mock_props.return_value = {
-                    'HttpEndpointEnabled': False,
-                    'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:express',
-                    'MasterUsername': 'postgres',
-                    'Endpoint': 'express.endpoint.com',
-                    'Port': 5432,
-                }
-                mock_pg_conn.return_value = MagicMock()
+        with (
+            patch.dict(server_module.express_clusters_created, self._CREATED_HERE, clear=True),
+            _patched_map(),
+            patch(
+                'awslabs.postgres_mcp_server.server.internal_get_cluster_properties',
+                return_value=dict(self._EXPRESS_PROPS),
+            ),
+            patch('awslabs.postgres_mcp_server.server.get_credentials_from_secret') as mock_creds,
+            patch('awslabs.postgres_mcp_server.server.PsycopgPoolConnection') as mock_pg_conn,
+        ):
+            mock_pg_conn.return_value = MagicMock()
 
+            server_module.internal_create_connection(
+                region='us-east-1',
+                database_type=DatabaseType.APG,
+                connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
+                cluster_identifier='express-cluster',
+                db_endpoint='express.endpoint.com',
+                database='testdb',
+            )
+
+            call_kwargs = mock_pg_conn.call_args[1]
+            assert call_kwargs['is_iam_auth'] is True
+            assert call_kwargs['db_user'] == 'postgres'
+            mock_creds.assert_not_called()
+
+    def test_express_cluster_whose_name_was_reused_is_refused(self):
+        """A cluster with a recorded name but a different resource ID gets no fallback.
+
+        For example, the cluster this process created was deleted and another
+        one (such as a restored snapshot) now has its name.
+        """
+        server_module.configured_secret_arns.clear()
+        props = dict(self._EXPRESS_PROPS, DbClusterResourceId='cluster-RESTORED')
+        with (
+            patch.dict(server_module.express_clusters_created, self._CREATED_HERE, clear=True),
+            _patched_map(),
+            patch(
+                'awslabs.postgres_mcp_server.server.internal_get_cluster_properties',
+                return_value=props,
+            ),
+            patch('awslabs.postgres_mcp_server.server.PsycopgPoolConnection') as mock_pg_conn,
+        ):
+            with pytest.raises(ValueError, match="No secret is configured for 'express-cluster'"):
                 server_module.internal_create_connection(
                     region='us-east-1',
                     database_type=DatabaseType.APG,
                     connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
                     cluster_identifier='express-cluster',
                     db_endpoint='express.endpoint.com',
-                    port=5432,
                     database='testdb',
                 )
+            mock_pg_conn.assert_not_called()
 
-                call_kwargs = mock_pg_conn.call_args[1]
-                assert call_kwargs['is_iam_auth'] is True
-                # Username sourced from MasterUsername, not from a secret.
-                assert call_kwargs['db_user'] == 'postgres'
-                # No Secrets Manager call should have been made.
-                mock_creds.assert_not_called()
-        finally:
-            server_module.configured_default_secret_arn = prev_default
-            server_module.configured_secret_arns.clear()
-            server_module.configured_secret_arns.update(prev_map)
-
-    def test_iam_connection_raises_when_no_username_anywhere(self):
-        """If neither configured secret nor MasterUsername yields a username, refuse."""
-        import awslabs.postgres_mcp_server.server as server_module
-
-        prev_default = server_module.configured_default_secret_arn
-        prev_map = dict(server_module.configured_secret_arns)
-        server_module.configured_default_secret_arn = None
+    def test_unpinned_regular_cluster_iam_is_refused(self):
+        """Without the express markers, an unpinned cluster never falls back to MasterUsername."""
         server_module.configured_secret_arns.clear()
-        try:
-            with (
-                patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
-                patch(
-                    'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
-                ) as mock_props,
-            ):
-                mock_map.get.return_value = None
-                # No MasterUsername, no MasterUserSecret.
-                mock_props.return_value = {
-                    'HttpEndpointEnabled': False,
-                    'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:bare',
-                    'Endpoint': 'bare.endpoint.com',
-                    'Port': 5432,
-                }
-                with pytest.raises(ValueError, match='IAM authentication requires a username'):
-                    server_module.internal_create_connection(
-                        region='us-east-1',
-                        database_type=DatabaseType.APG,
-                        connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
-                        cluster_identifier='bare-cluster',
-                        db_endpoint='bare.endpoint.com',
-                        port=5432,
-                        database='testdb',
-                    )
-        finally:
-            server_module.configured_default_secret_arn = prev_default
-            server_module.configured_secret_arns.clear()
-            server_module.configured_secret_arns.update(prev_map)
+        props = dict(self._EXPRESS_PROPS, InternetAccessGatewayEnabled=False)
+        with (
+            _patched_map() as mock_map,
+            patch(
+                'awslabs.postgres_mcp_server.server.internal_get_cluster_properties',
+                return_value=props,
+            ),
+            patch('awslabs.postgres_mcp_server.server.get_credentials_from_secret') as mock_creds,
+            patch('awslabs.postgres_mcp_server.server.PsycopgPoolConnection') as mock_pg_conn,
+        ):
+            with pytest.raises(ValueError, match="No secret is configured for 'express-cluster'"):
+                server_module.internal_create_connection(
+                    region='us-east-1',
+                    database_type=DatabaseType.APG,
+                    connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
+                    cluster_identifier='express-cluster',
+                    db_endpoint='express.endpoint.com',
+                    database='testdb',
+                )
+            mock_creds.assert_not_called()
+            mock_pg_conn.assert_not_called()
+            mock_map.get_or_set.assert_not_called()
+
+    def test_express_cluster_without_master_username_is_refused(self):
+        """The express fallback needs a username from AWS; without one, refuse."""
+        server_module.configured_secret_arns.clear()
+        props = dict(self._EXPRESS_PROPS)
+        props.pop('MasterUsername')
+        with (
+            patch.dict(server_module.express_clusters_created, self._CREATED_HERE, clear=True),
+            _patched_map(),
+            patch(
+                'awslabs.postgres_mcp_server.server.internal_get_cluster_properties',
+                return_value=props,
+            ),
+        ):
+            with pytest.raises(ValueError, match='AWS reports no master username'):
+                server_module.internal_create_connection(
+                    region='us-east-1',
+                    database_type=DatabaseType.APG,
+                    connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
+                    cluster_identifier='express-cluster',
+                    db_endpoint='express.endpoint.com',
+                    database='testdb',
+                )
 
     def test_creates_pgwire_connection_with_secrets(self):
         """Test creating PG Wire connection with Secrets Manager."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -329,6 +386,7 @@ class TestInternalCreateConnection:
                 'HttpEndpointEnabled': False,
                 'MasterUsername': 'postgres',
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
                 'Endpoint': 'test.endpoint.com',
                 'Port': 5432,
@@ -350,14 +408,14 @@ class TestInternalCreateConnection:
             mock_pg_conn.assert_called_once()
             call_kwargs = mock_pg_conn.call_args[1]
             assert call_kwargs['is_iam_auth'] is False
-            # The ARN used comes from configured_default_secret_arn (set by setup_method),
-            # not from the cluster's MasterUserSecret.
-            assert 'test-secret' in call_kwargs['secret_arn']
+            # The ARN used is the pin for 'test-cluster' (set by setup_method),
+            # not the cluster's MasterUserSecret.
+            assert call_kwargs['secret_arn'] == _FIXTURE_SECRET_ARN
 
     def test_rpg_instance_without_cluster(self):
         """Test connecting to RDS Postgres instance without cluster."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -370,7 +428,7 @@ class TestInternalCreateConnection:
             mock_props.return_value = {
                 'MasterUsername': 'postgres',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
-                'Endpoint': {'Port': 5432},
+                'Endpoint': {'Address': 'instance.endpoint.com', 'Port': 5432},
                 'DBInstanceIdentifier': 'my-instance',
             }
             mock_proxy.return_value = None
@@ -394,7 +452,7 @@ class TestInternalCreateConnection:
     def test_rpg_instance_routes_through_proxy_when_found(self):
         """Test that connection routes through RDS Proxy when one is found."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -407,7 +465,7 @@ class TestInternalCreateConnection:
             mock_props.return_value = {
                 'MasterUsername': 'postgres',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
-                'Endpoint': {'Port': 5432},
+                'Endpoint': {'Address': 'instance.endpoint.com', 'Port': 5432},
                 'DBInstanceIdentifier': 'my-instance',
             }
             mock_proxy.return_value = _proxy('my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com')
@@ -448,7 +506,7 @@ class TestInternalCreateConnection:
         proxy_host = 'my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -478,7 +536,7 @@ class TestInternalCreateConnection:
             )
 
             # set(method, cluster_identifier, db_endpoint, database, conn)
-            stored_endpoint = mock_map.set.call_args[0][2]
+            stored_endpoint = mock_map.get_or_set.call_args[0][2]
             assert stored_endpoint == instance_host, (
                 f'connection cached under {stored_endpoint!r}; callers will look it '
                 f'up as {instance_host!r} and miss'
@@ -501,27 +559,25 @@ class TestInternalCreateConnection:
         instance_host = 'instance.endpoint.com'
         proxy_host = 'my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com'
 
-        # Drop the fixture's default ARN so no secret is in play at all. This is
-        # the IAM-only shape (an instance with no managed master password), and it
-        # keeps the test off the network -- with a secret configured, the IAM branch
-        # would try to read a username out of it. teardown_method restores this.
-        server_module.configured_default_secret_arn = ''
-
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
+            patch(
+                'awslabs.postgres_mcp_server.server.get_credentials_from_secret',
+                return_value=('iam_user', 'unused'),
+            ),
             patch('awslabs.postgres_mcp_server.server.PsycopgPoolConnection') as mock_pg_conn,
             patch('awslabs.postgres_mcp_server.server.find_proxy_for_instance') as mock_proxy,
         ):
             # Proxy routing is opt-in; these tests exercise the opted-in path.
             server_module.configured_rds_proxy_mode = server_module.RDS_PROXY_AUTO
             mock_map.get.return_value = None
-            # No MasterUserSecret: IAM auth must fall back to MasterUsername, which
-            # is the only path available on an instance with no managed password.
+            # The IAM username comes from the instance's pinned secret, never
+            # from MasterUsername.
             mock_props.return_value = {
-                'MasterUsername': 'iam_user',
+                'MasterUsername': 'master_should_not_be_used',
                 'Endpoint': {'Address': instance_host, 'Port': 5432},
                 'DBInstanceIdentifier': 'my-instance',
             }
@@ -546,7 +602,7 @@ class TestInternalCreateConnection:
             # IAM auth carries no password secret.
             assert call_kwargs['secret_arn'] == ''
             # Identity is unchanged by the routing, as on the password path.
-            assert mock_map.set.call_args[0][2] == instance_host
+            assert mock_map.get_or_set.call_args[0][2] == instance_host
             payload = json.loads(response)
             assert payload['db_endpoint'] == instance_host
             assert payload['proxy_endpoint'] == proxy_host
@@ -562,7 +618,7 @@ class TestInternalCreateConnection:
         instance_host = 'instance.endpoint.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -607,7 +663,7 @@ class TestInternalCreateConnection:
         proxy_host = 'my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -652,7 +708,7 @@ class TestInternalCreateConnection:
         instance_host = 'instance.endpoint.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -690,8 +746,10 @@ class TestInternalCreateConnection:
     ):
         """Cluster metadata shaped like internal_get_cluster_properties returns."""
         return {
+            'Engine': 'aurora-postgresql',
             'HttpEndpointEnabled': False,
             'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:c',
+            'DBClusterIdentifier': 'c',
             'MasterUsername': 'postgres',
             'MasterUserSecret': {'SecretArn': _FIXTURE_SECRET_ARN},
             'Endpoint': writer,
@@ -705,7 +763,7 @@ class TestInternalCreateConnection:
         proxy_host = 'c.proxy-abc.us-east-1.rds.amazonaws.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -752,7 +810,7 @@ class TestInternalCreateConnection:
         ro_host = 'c-ro.endpoint.proxy-abc.us-east-1.rds.amazonaws.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -795,7 +853,7 @@ class TestInternalCreateConnection:
         member_host = 'c-instance-1.abc.us-east-1.rds.amazonaws.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -834,7 +892,7 @@ class TestInternalCreateConnection:
         props = self._apg_cluster_props()
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -871,7 +929,7 @@ class TestInternalCreateConnection:
         props = self._apg_cluster_props()
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -911,7 +969,7 @@ class TestInternalCreateConnection:
         proxy_host = 'my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -949,7 +1007,7 @@ class TestInternalCreateConnection:
         instance_host = 'instance.endpoint.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -987,7 +1045,7 @@ class TestInternalCreateConnection:
         proxy_host = 'my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -1032,7 +1090,7 @@ class TestInternalCreateConnection:
         fair share of the time.
         """
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -1075,7 +1133,7 @@ class TestInternalCreateConnection:
         proxy_host = 'my-proxy.proxy-abc123.us-east-1.rds.amazonaws.com'
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -1116,7 +1174,7 @@ class TestInternalCreateConnection:
         would pay that on the connect path for a discarded result.
         """
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -1140,18 +1198,15 @@ class TestInternalCreateConnection:
                 database_type=DatabaseType.APG,
                 connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='c',
-                db_endpoint=props['Endpoint'],
-                port=5432,
                 database='testdb',
             )
-
             mock_cluster.assert_not_called()
             mock_inst.assert_not_called()
 
     def test_rpg_instance_uses_direct_endpoint_when_no_proxy(self):
         """Test that direct endpoint is used when no RDS Proxy is found."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -1164,7 +1219,7 @@ class TestInternalCreateConnection:
             mock_props.return_value = {
                 'MasterUsername': 'postgres',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
-                'Endpoint': {'Port': 5432},
+                'Endpoint': {'Address': 'instance.endpoint.com', 'Port': 5432},
                 'DBInstanceIdentifier': 'my-instance',
             }
             mock_proxy.return_value = None
@@ -1189,7 +1244,7 @@ class TestInternalCreateConnection:
     def test_rpg_instance_skips_proxy_lookup_when_no_instance_id(self):
         """Test that proxy lookup is skipped when DBInstanceIdentifier is empty."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -1202,7 +1257,7 @@ class TestInternalCreateConnection:
             mock_props.return_value = {
                 'MasterUsername': 'postgres',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
-                'Endpoint': {'Port': 5432},
+                'Endpoint': {'Address': 'instance.endpoint.com', 'Port': 5432},
                 'DBInstanceIdentifier': '',
             }
             mock_connection = MagicMock()
@@ -1240,7 +1295,7 @@ class TestInternalCreateConnection:
         server_module.configured_secret_arns[instance_host] = pinned_arn
 
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -1280,34 +1335,32 @@ class TestInternalCreateConnection:
     def test_uses_cluster_endpoint_when_not_provided(self):
         """Test that cluster endpoint is used when db_endpoint is not provided."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
-            patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection') as mock_rds_conn,
+            patch('awslabs.postgres_mcp_server.server.PsycopgPoolConnection') as mock_pg_conn,
         ):
             mock_map.get.return_value = None
             mock_props.return_value = {
-                'HttpEndpointEnabled': True,
+                'Engine': 'aurora-postgresql',
                 'MasterUsername': 'postgres',
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
                 'Endpoint': 'cluster.endpoint.com',
                 'Port': 5432,
             }
             mock_connection = MagicMock()
-            mock_rds_conn.return_value = mock_connection
-
+            mock_pg_conn.return_value = mock_connection
             conn, response = server_module.internal_create_connection(
                 region='us-east-1',
                 database_type=DatabaseType.APG,
-                connection_method=ConnectionMethod.RDS_API,
+                connection_method=ConnectionMethod.PG_WIRE_PROTOCOL,
                 cluster_identifier='test-cluster',
-                db_endpoint='',  # Empty, should use cluster endpoint
-                port=0,  # Should be overridden
+                db_endpoint='',  # Empty, should use the writer endpoint
                 database='testdb',
             )
-
             response_dict = json.loads(response)
             assert response_dict['db_endpoint'] == 'cluster.endpoint.com'
             assert response_dict['port'] == 5432
@@ -1315,7 +1368,7 @@ class TestInternalCreateConnection:
     def test_rejects_endpoint_not_in_cluster(self):
         """Caller-supplied endpoint that doesn't match any cluster endpoint raises ValueError."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -1325,6 +1378,7 @@ class TestInternalCreateConnection:
                 'HttpEndpointEnabled': False,
                 'MasterUsername': 'postgres',
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
                 'Endpoint': 'legitimate.endpoint.com',
                 'ReaderEndpoint': 'legitimate.reader.endpoint.com',
@@ -1352,7 +1406,7 @@ class TestInternalCreateConnection:
     def test_rejects_endpoint_with_wrong_port(self):
         """Caller supplies correct host but wrong port → ValueError."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -1362,6 +1416,7 @@ class TestInternalCreateConnection:
                 'HttpEndpointEnabled': False,
                 'MasterUsername': 'postgres',
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
                 'Endpoint': 'test.endpoint.com',
                 'Port': 5432,
@@ -1381,7 +1436,7 @@ class TestInternalCreateConnection:
     def test_endpoint_match_is_case_insensitive(self):
         """Hostname comparison against cluster endpoints is case-insensitive (DNS is)."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -1392,6 +1447,7 @@ class TestInternalCreateConnection:
                 'HttpEndpointEnabled': False,
                 'MasterUsername': 'postgres',
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
                 'Endpoint': 'test.endpoint.com',
                 'Port': 5432,
@@ -1421,7 +1477,7 @@ class TestInternalCreateConnection:
     def test_caller_endpoint_string_is_never_used_for_connection(self):
         """On successful match, the connection is built from the AWS-sourced host string."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
@@ -1436,6 +1492,7 @@ class TestInternalCreateConnection:
             mock_props.return_value = {
                 'HttpEndpointEnabled': False,
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
                 'Endpoint': 'canonical.endpoint.com',
                 'Port': 5432,
             }
@@ -1457,17 +1514,18 @@ class TestInternalCreateConnection:
     def test_cluster_invalid_port_falls_back_to_default(self):
         """Unparseable cluster Port falls back to DEFAULT_POSTGRES_PORT."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
-            patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection') as mock_rds_conn,
+            patch('awslabs.postgres_mcp_server.server.PsycopgPoolConnection') as mock_rds_conn,
         ):
             mock_map.get.return_value = None
             mock_props.return_value = {
-                'HttpEndpointEnabled': True,
+                'Engine': 'aurora-postgresql',
                 'MasterUsername': 'postgres',
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
                 'MasterUserSecret': {'SecretArn': 'arn:secret'},
                 'Endpoint': 'cluster.endpoint.com',
                 'Port': 'not-a-number',
@@ -1477,10 +1535,9 @@ class TestInternalCreateConnection:
             conn, response = server_module.internal_create_connection(
                 region='us-east-1',
                 database_type=DatabaseType.APG,
-                connection_method=ConnectionMethod.RDS_API,
+                connection_method=ConnectionMethod.PG_WIRE_PROTOCOL,
                 cluster_identifier='test-cluster',
                 db_endpoint='',  # Take the cluster-default path
-                port=0,
                 database='testdb',
             )
 
@@ -1491,7 +1548,7 @@ class TestInternalCreateConnection:
     def test_rpg_instance_uses_aws_sourced_host(self):
         """RPG instance path: db_endpoint passed to connection comes from AWS, not the caller."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -1529,7 +1586,7 @@ class TestInternalCreateConnection:
     def test_rpg_instance_invalid_port_falls_back_to_default(self):
         """Unparseable instance Port falls back to DEFAULT_POSTGRES_PORT."""
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
             ) as mock_props,
@@ -1559,162 +1616,96 @@ class TestInternalCreateConnection:
             call_kwargs = mock_pg_conn.call_args[1]
             assert call_kwargs['port'] == server_module.DEFAULT_POSTGRES_PORT
 
-    def test_missing_both_override_and_metadata_raises(self):
-        """No configured ARN AND no MasterUserSecret in cluster props → ValueError.
+    @pytest.mark.parametrize(
+        'method',
+        [
+            ConnectionMethod.RDS_API,
+            ConnectionMethod.PG_WIRE_PROTOCOL,
+            ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
+        ],
+    )
+    def test_unpinned_cluster_is_refused_and_master_secret_is_never_used(self, method):
+        """No pin → refused for every method, even though AWS advertises a master secret.
 
-        Both fallbacks must fail before we refuse the connection.
+        Nothing is read, built or cached before the refusal.
         """
-        prev_default = server_module.configured_default_secret_arn
-        prev_map = dict(server_module.configured_secret_arns)
-        server_module.configured_default_secret_arn = None
-        server_module.configured_secret_arns.clear()
-        try:
-            with (
-                patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
-                patch(
-                    'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
-                ) as mock_props,
-            ):
-                mock_map.get.return_value = None
-                # Cluster has no MasterUserSecret either.
-                mock_props.return_value = {
-                    'HttpEndpointEnabled': True,
-                    'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
-                    'Endpoint': 'cluster.endpoint.com',
-                    'Port': 5432,
-                }
-                with pytest.raises(ValueError, match='requires a Secrets Manager ARN'):
-                    server_module.internal_create_connection(
-                        region='us-east-1',
-                        database_type=DatabaseType.APG,
-                        connection_method=ConnectionMethod.RDS_API,
-                        cluster_identifier='test-cluster',
-                        db_endpoint='',
-                        port=5432,
-                        database='testdb',
-                    )
-        finally:
-            server_module.configured_default_secret_arn = prev_default
-            server_module.configured_secret_arns.clear()
-            server_module.configured_secret_arns.update(prev_map)
-
-    def test_configured_default_secret_arn_overrides_cluster_metadata(self):
-        """When configured_default_secret_arn is set, it wins over the cluster's MasterUserSecret."""
         cluster_metadata_arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:cluster-managed'  # pragma: allowlist secret
+        server_module.configured_secret_arns.clear()
         with (
-            patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+            _patched_map() as mock_map,
+            patch(
+                'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
+            ) as mock_props,
+            patch('awslabs.postgres_mcp_server.server.get_credentials_from_secret') as mock_creds,
+            patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection') as mock_rds_conn,
+            patch('awslabs.postgres_mcp_server.server.PsycopgPoolConnection') as mock_pg_conn,
+            patch('awslabs.postgres_mcp_server.server.find_proxy_for_cluster') as mock_proxy,
+        ):
+            server_module.configured_rds_proxy_mode = server_module.RDS_PROXY_AUTO
+            mock_props.return_value = {
+                'Engine': 'aurora-postgresql',
+                'HttpEndpointEnabled': True,
+                'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
+                'MasterUserSecret': {'SecretArn': cluster_metadata_arn},
+                'MasterUsername': 'postgres',
+                'Endpoint': 'cluster.endpoint.com',
+                'Port': 5432,
+            }
+            with pytest.raises(ValueError) as excinfo:
+                server_module.internal_create_connection(
+                    region='us-east-1',
+                    database_type=DatabaseType.APG,
+                    connection_method=method,
+                    cluster_identifier='test-cluster',
+                    database='testdb',
+                )
+            assert str(excinfo.value) == (
+                "No secret is configured for 'test-cluster'. The server operator must add "
+                '--secret_arn test-cluster=<secret ARN> to the MCP server configuration and '
+                'restart the server.'
+            )
+            mock_creds.assert_not_called()
+            mock_rds_conn.assert_not_called()
+            mock_pg_conn.assert_not_called()
+            mock_proxy.assert_not_called()
+            mock_map.get_or_set.assert_not_called()
+
+    def test_cluster_pin_is_keyed_by_the_aws_cluster_identifier(self):
+        """The caller's identifier case does not matter: AWS's lowercase id keys the pin."""
+        per_target_arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:per-target'  # pragma: allowlist secret
+        cluster_metadata_arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:cluster-managed'  # pragma: allowlist secret
+        server_module.configured_secret_arns.clear()
+        server_module.configured_secret_arns['test-cluster'] = per_target_arn
+        with (
+            _patched_map() as mock_map,
             patch(
                 'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
             ) as mock_props,
             patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection') as mock_rds_conn,
         ):
-            mock_map.get.return_value = None
             mock_props.return_value = {
+                'Engine': 'aurora-postgresql',
                 'HttpEndpointEnabled': True,
                 'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
-                # Cluster advertises one ARN ...
+                'DBClusterIdentifier': 'test-cluster',
                 'MasterUserSecret': {'SecretArn': cluster_metadata_arn},
+                'MasterUsername': 'postgres',
                 'Endpoint': 'cluster.endpoint.com',
                 'Port': 5432,
             }
             mock_rds_conn.return_value = MagicMock()
-
-            # ... but the fixture sets configured_default_secret_arn to a different ARN.
-            server_module.internal_create_connection(
+            _, response = server_module.internal_create_connection(
                 region='us-east-1',
                 database_type=DatabaseType.APG,
                 connection_method=ConnectionMethod.RDS_API,
-                cluster_identifier='test-cluster',
-                db_endpoint='',
-                port=0,
+                cluster_identifier='Test-CLUSTER',
                 database='testdb',
             )
-
-            call_kwargs = mock_rds_conn.call_args[1]
-            assert call_kwargs['secret_arn'] != cluster_metadata_arn
-            assert 'test-secret' in call_kwargs['secret_arn']
-
-    def test_cluster_metadata_secret_used_when_no_override(self):
-        """Without any configured override, the cluster's MasterUserSecret drives auth."""
-        cluster_metadata_arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:cluster-managed'  # pragma: allowlist secret
-        prev_default = server_module.configured_default_secret_arn
-        prev_map = dict(server_module.configured_secret_arns)
-        server_module.configured_default_secret_arn = None
-        server_module.configured_secret_arns.clear()
-        try:
-            with (
-                patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
-                patch(
-                    'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
-                ) as mock_props,
-                patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection') as mock_rds_conn,
-            ):
-                mock_map.get.return_value = None
-                mock_props.return_value = {
-                    'HttpEndpointEnabled': True,
-                    'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
-                    'MasterUserSecret': {'SecretArn': cluster_metadata_arn},
-                    'Endpoint': 'cluster.endpoint.com',
-                    'Port': 5432,
-                }
-                mock_rds_conn.return_value = MagicMock()
-
-                server_module.internal_create_connection(
-                    region='us-east-1',
-                    database_type=DatabaseType.APG,
-                    connection_method=ConnectionMethod.RDS_API,
-                    cluster_identifier='test-cluster',
-                    db_endpoint='',
-                    port=0,
-                    database='testdb',
-                )
-
-                call_kwargs = mock_rds_conn.call_args[1]
-                assert call_kwargs['secret_arn'] == cluster_metadata_arn
-        finally:
-            server_module.configured_default_secret_arn = prev_default
-            server_module.configured_secret_arns.clear()
-            server_module.configured_secret_arns.update(prev_map)
-
-    def test_per_cluster_arn_overrides_default_and_metadata(self):
-        """Per-target ARN keyed by cluster_identifier wins over default and metadata."""
-        per_target_arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:per-target'  # pragma: allowlist secret
-        cluster_metadata_arn = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:cluster-managed'  # pragma: allowlist secret
-        # The fixture pre-sets configured_default_secret_arn to a 'test-secret' value.
-        # Add a per-target entry; it must win.
-        server_module.configured_secret_arns['test-cluster'] = per_target_arn
-        try:
-            with (
-                patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
-                patch(
-                    'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
-                ) as mock_props,
-                patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection') as mock_rds_conn,
-            ):
-                mock_map.get.return_value = None
-                mock_props.return_value = {
-                    'HttpEndpointEnabled': True,
-                    'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
-                    'MasterUserSecret': {'SecretArn': cluster_metadata_arn},
-                    'Endpoint': 'cluster.endpoint.com',
-                    'Port': 5432,
-                }
-                mock_rds_conn.return_value = MagicMock()
-
-                server_module.internal_create_connection(
-                    region='us-east-1',
-                    database_type=DatabaseType.APG,
-                    connection_method=ConnectionMethod.RDS_API,
-                    cluster_identifier='test-cluster',
-                    db_endpoint='',
-                    port=0,
-                    database='testdb',
-                )
-
-                call_kwargs = mock_rds_conn.call_args[1]
-                assert call_kwargs['secret_arn'] == per_target_arn
-        finally:
-            server_module.configured_secret_arns.pop('test-cluster', None)
+            assert mock_rds_conn.call_args[1]['secret_arn'] == per_target_arn
+            # Cached and reported under AWS's identifier.
+            assert mock_map.get_or_set.call_args.args[1] == 'test-cluster'
+            assert json.loads(response)['cluster_identifier'] == 'test-cluster'
 
     def test_per_instance_arn_overrides_for_rpg_path(self):
         """Per-target ARN keyed by AWS-resolved instance endpoint hostname wins."""
@@ -1725,7 +1716,7 @@ class TestInternalCreateConnection:
         server_module.configured_secret_arns[resolved_host] = per_instance_arn
         try:
             with (
-                patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
+                _patched_map() as mock_map,
                 patch(
                     'awslabs.postgres_mcp_server.server.internal_get_instance_properties'
                 ) as mock_props,
@@ -1760,46 +1751,36 @@ class TestInternalCreateConnection:
         finally:
             server_module.configured_secret_arns.pop(resolved_host, None)
 
-    def test_per_target_keyed_by_wrong_id_falls_through_to_default(self):
-        """Map miss → fall through to the default ARN (set by setup_method)."""
-        import awslabs.postgres_mcp_server.server as server_module
-
-        # An entry exists, but for a *different* cluster.
+    def test_pin_for_a_different_target_does_not_apply(self):
+        """A pin for another cluster is never used for this one: refused."""
+        server_module.configured_secret_arns.clear()
         server_module.configured_secret_arns['some-other-cluster'] = (
             'arn:aws:secretsmanager:us-east-1:123456789012:secret:other-cluster'
         )
-        try:
-            with (
-                patch('awslabs.postgres_mcp_server.server.db_connection_map') as mock_map,
-                patch(
-                    'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
-                ) as mock_props,
-                patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection') as mock_rds_conn,
-            ):
-                mock_map.get.return_value = None
-                mock_props.return_value = {
-                    'HttpEndpointEnabled': True,
-                    'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
-                    'Endpoint': 'cluster.endpoint.com',
-                    'Port': 5432,
-                }
-                mock_rds_conn.return_value = MagicMock()
-
+        with (
+            _patched_map(),
+            patch(
+                'awslabs.postgres_mcp_server.server.internal_get_cluster_properties'
+            ) as mock_props,
+            patch('awslabs.postgres_mcp_server.server.RDSDataAPIConnection') as mock_rds_conn,
+        ):
+            mock_props.return_value = {
+                'Engine': 'aurora-postgresql',
+                'HttpEndpointEnabled': True,
+                'DBClusterArn': 'arn:aws:rds:us-east-1:123456789012:cluster:test',
+                'DBClusterIdentifier': 'test-cluster',
+                'Endpoint': 'cluster.endpoint.com',
+                'Port': 5432,
+            }
+            with pytest.raises(ValueError, match="No secret is configured for 'test-cluster'"):
                 server_module.internal_create_connection(
                     region='us-east-1',
                     database_type=DatabaseType.APG,
                     connection_method=ConnectionMethod.RDS_API,
                     cluster_identifier='test-cluster',
-                    db_endpoint='',
-                    port=0,
                     database='testdb',
                 )
-
-                call_kwargs = mock_rds_conn.call_args[1]
-                # Falls through to the fixture's default ARN ('test-secret').
-                assert 'test-secret' in call_kwargs['secret_arn']
-        finally:
-            server_module.configured_secret_arns.pop('some-other-cluster', None)
+            mock_rds_conn.assert_not_called()
 
 
 class TestCreateClusterWorker:
@@ -1827,8 +1808,6 @@ class TestCreateClusterWorker:
             server_module.create_cluster_worker(
                 job_id='test-job',
                 region='us-east-1',
-                database_type=DatabaseType.APG,
-                connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='test-cluster',
                 engine_version='17.5',
                 database='testdb',
@@ -1837,12 +1816,8 @@ class TestCreateClusterWorker:
             # Verify job status was updated
             assert mock_lock.acquire.called
             assert mock_lock.release.called
-            # The worker no longer needs a secret_arn_override; the new
-            # cluster's MasterUserSecret will be picked up by
-            # internal_create_connection's metadata-fallback path on the
-            # next describe_db_clusters call.
-            connect_kwargs = mock_connect.call_args[1]
-            assert 'secret_arn_override' not in connect_kwargs
+            # No connection is built or cached: the operator pins a secret first.
+            mock_connect.assert_not_called()
 
     def test_worker_forwards_enable_iam_auth(self):
         """create_cluster_worker forwards enable_iam_auth to cluster creation."""
@@ -1866,8 +1841,6 @@ class TestCreateClusterWorker:
             server_module.create_cluster_worker(
                 job_id='test-job',
                 region='us-east-1',
-                database_type=DatabaseType.APG,
-                connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='test-cluster',
                 engine_version='17.5',
                 database='testdb',
@@ -1892,8 +1865,6 @@ class TestCreateClusterWorker:
             server_module.create_cluster_worker(
                 job_id='test-job',
                 region='us-east-1',
-                database_type=DatabaseType.APG,
-                connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='test-cluster',
                 engine_version='17.5',
                 database='testdb',
