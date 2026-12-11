@@ -20,7 +20,7 @@ from awslabs.aws_network_mcp_server.tools.transit_gateway.get_transit_gateway_fl
 )
 from fastmcp.exceptions import ToolError
 from typing import Any, Dict
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 
 class TestGetTgwFlowLogs:
@@ -256,3 +256,25 @@ class TestGetTgwFlowLogs:
 
         with pytest.raises(ToolError, match='There was an error with the query'):
             await get_tgw_flow_logs('tgw-12345678')
+
+    @patch(
+        'awslabs.aws_network_mcp_server.tools.transit_gateway.get_transit_gateway_flow_logs.get_aws_client'
+    )
+    async def test_profile_name_used_for_logs_client(
+        self, mock_get_client, flow_logs_response, query_results
+    ):
+        """Test that profile_name is used for both the EC2 and the CloudWatch Logs client."""
+        mock_ec2 = MagicMock()
+        mock_logs = MagicMock()
+        mock_get_client.side_effect = [mock_ec2, mock_logs]
+
+        mock_ec2.describe_flow_logs.return_value = flow_logs_response
+        mock_logs.start_query.return_value = {'queryId': 'query-123'}
+        mock_logs.get_query_results.return_value = query_results
+
+        await get_tgw_flow_logs('tgw-12345678', region='us-east-1', profile_name='spoke-account')
+
+        assert mock_get_client.call_args_list == [
+            call('ec2', 'us-east-1', 'spoke-account'),
+            call('logs', 'us-east-1', 'spoke-account'),
+        ]

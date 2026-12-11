@@ -17,7 +17,7 @@
 import importlib
 import pytest
 from fastmcp.exceptions import ToolError
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 
 # Get the actual module - prevents function/module resolution issues
@@ -412,3 +412,34 @@ class TestGetNetworkFirewallFlowLogs:
         query_string = call_args[1]['queryString']
         assert "srcaddr = '2001:db8::1'" in query_string
         assert "dstaddr = '2001:db8::2'" in query_string
+
+    @patch.object(nfw_flow_module, 'get_account_id')
+    @patch.object(nfw_flow_module, 'get_aws_client')
+    async def test_profile_name_used_for_account_id_and_logs_client(
+        self,
+        mock_get_client,
+        mock_get_account_id,
+        mock_fw_client,
+        mock_logs_client,
+        logging_config_response,
+        query_results_response,
+    ):
+        """Test that profile_name is used for the firewall ARN and for every client."""
+        mock_get_account_id.return_value = '111111111111'
+        mock_get_client.side_effect = [mock_fw_client, mock_logs_client]
+        mock_fw_client.describe_logging_configuration.return_value = logging_config_response
+        mock_logs_client.start_query.return_value = {'queryId': 'query-123'}
+        mock_logs_client.get_query_results.return_value = query_results_response
+
+        await nfw_flow_module.get_firewall_flow_logs(
+            firewall_name='test-firewall', region='us-east-1', profile_name='spoke-account'
+        )
+
+        mock_get_account_id.assert_called_once_with('spoke-account')
+        mock_fw_client.describe_logging_configuration.assert_called_once_with(
+            FirewallArn='arn:aws:network-firewall:us-east-1:111111111111:firewall/test-firewall'
+        )
+        assert mock_get_client.call_args_list == [
+            call('network-firewall', 'us-east-1', 'spoke-account'),
+            call('logs', 'us-east-1', 'spoke-account'),
+        ]
