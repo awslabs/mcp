@@ -107,9 +107,7 @@ class TestURLValidator:
     def test_rejects_path_traversal_in_absolute_url(self):
         """Path traversal via .. in an absolute URL must not escape the allowed path prefix."""
         with pytest.raises(URLValidationError):
-            validate_urls(
-                'https://boto3.amazonaws.com/v1/documentation/../../other-path/secrets'
-            )
+            validate_urls('https://boto3.amazonaws.com/v1/documentation/../../other-path/secrets')
 
     def test_rejects_plain_relative_path(self):
         """Any relative URL must be rejected outright."""
@@ -129,6 +127,7 @@ class TestURLValidator:
             validate_urls('ftp://docs.aws.amazon.com/')
 
     def test_rejects_retired_toolkit_docs(self):
+        """The retired Toolkit site is outside the default documentation origins."""
         with pytest.raises(URLValidationError):
             validate_urls('https://aws.github.io/bedrock-agentcore-starter-toolkit/llms.txt')
 
