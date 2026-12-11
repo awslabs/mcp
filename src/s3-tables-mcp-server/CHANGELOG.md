@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The log file is rotated to a single `.1` backup at 10 MB.
 - A failure to write the log prints a warning to stderr instead of exiting the server.
 - The `--log-dir` help text now lists the actual default directories.
+- **Breaking:** `query_database`, `import_csv_to_table`, `import_parquet_to_table` and `append_rows_to_table` no longer accept `uri`, `rest_signing_name` or `rest_sigv4_enabled`. The catalog endpoint and signing settings are resolved from `region` through the same boto3 path as the server's other S3 Tables calls, so `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`, `AWS_ENDPOINT_URL_S3TABLES` and their profile equivalents apply consistently. MCP clients that still send these fields continue to validate, and the fields are ignored. Direct Python callers must remove the keyword arguments.
 
 ### Added
 
