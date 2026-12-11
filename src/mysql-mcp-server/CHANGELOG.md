@@ -43,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- Queries on the MySQL wire protocol paths no longer fail with "bound to a
+  different event loop" after the startup self-test (#4620). The self-test
+  runs under its own `asyncio.run()`; the connection now replaces its lock and
+  pool when the event loop changes, and the self-test closes its pool on the
+  loop that opened it.
+
 ### Security
 
 - **CWE-184** — read-only mode now rejects statement-leading mutating verbs

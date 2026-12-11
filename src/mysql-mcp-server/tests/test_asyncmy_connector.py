@@ -14,6 +14,7 @@
 
 """Tests for AsyncmyPoolConnection with mocked asyncmy."""
 
+import asyncio
 import pytest
 from awslabs.mysql_mcp_server.connection.asyncmy_pool_connection import AsyncmyPoolConnection
 from datetime import datetime, timedelta
@@ -1116,3 +1117,111 @@ class TestCheckConnectionHealth:
             new=AsyncMock(side_effect=RuntimeError('socket reset')),
         ):
             assert await conn.check_connection_health() is False
+
+
+class TestAsyncmyPoolConnectionEventLoopChange:
+    """Tests for reuse of a connection across different event loops."""
+
+    @patch(
+        'awslabs.mysql_mcp_server.connection.asyncmy_pool_connection.asyncmy.create_pool',
+        new_callable=AsyncMock,
+    )
+    def test_check_expiry_on_new_event_loop(self, mock_create_pool):
+        """The startup self-test and the serving loop are different asyncio.run() loops."""
+        first_pool = MagicMock()
+        first_pool.wait_closed = AsyncMock()
+        second_pool = MagicMock()
+        second_pool.wait_closed = AsyncMock()
+        mock_create_pool.side_effect = [first_pool, second_pool]
+
+        conn = AsyncmyPoolConnection(
+            host='localhost',
+            port=3306,
+            database='testdb',
+            readonly=True,
+            secret_arn='arn:secret',
+            db_user='',
+            region='us-east-1',
+            is_iam_auth=False,
+            is_test=True,
+        )
+
+        asyncio.run(conn.check_expiry())
+        assert conn.pool is first_pool
+
+        # A second asyncio.run() must not raise "bound to a different event loop".
+        asyncio.run(conn.check_expiry())
+
+        first_pool.close.assert_called_once()
+        assert conn.pool is second_pool
+        assert mock_create_pool.call_count == 2
+
+    @patch(
+        'awslabs.mysql_mcp_server.connection.asyncmy_pool_connection.asyncmy.create_pool',
+        new_callable=AsyncMock,
+    )
+    def test_pool_closed_on_its_own_loop_is_not_closed_again(self, mock_create_pool):
+        """A pool closed before its loop ends is waited on there and not touched later."""
+        first_pool = MagicMock()
+        first_pool.wait_closed = AsyncMock()
+        second_pool = MagicMock()
+        mock_create_pool.side_effect = [first_pool, second_pool]
+
+        conn = AsyncmyPoolConnection(
+            host='localhost',
+            port=3306,
+            database='testdb',
+            readonly=True,
+            secret_arn='arn:secret',
+            db_user='',
+            region='us-east-1',
+            is_iam_auth=False,
+            is_test=True,
+        )
+
+        async def self_test():
+            await conn.check_expiry()
+            await conn.close()
+
+        asyncio.run(self_test())
+        first_pool.close.assert_called_once()
+        first_pool.wait_closed.assert_awaited_once()
+        assert conn.pool is None
+
+        asyncio.run(conn.check_expiry())
+
+        first_pool.close.assert_called_once()
+        assert conn.pool is second_pool
+
+    @patch(
+        'awslabs.mysql_mcp_server.connection.asyncmy_pool_connection.asyncmy.create_pool',
+        new_callable=AsyncMock,
+    )
+    def test_failure_closing_a_stale_pool_is_logged(self, mock_create_pool):
+        """A stale pool whose close() raises is still dropped and replaced."""
+        first_pool = MagicMock()
+        first_pool.close.side_effect = RuntimeError('Event loop is closed')
+        second_pool = MagicMock()
+        mock_create_pool.side_effect = [first_pool, second_pool]
+
+        conn = AsyncmyPoolConnection(
+            host='localhost',
+            port=3306,
+            database='testdb',
+            readonly=True,
+            secret_arn='arn:secret',
+            db_user='',
+            region='us-east-1',
+            is_iam_auth=False,
+            is_test=True,
+        )
+
+        asyncio.run(conn.check_expiry())
+        with patch(
+            'awslabs.mysql_mcp_server.connection.asyncmy_pool_connection.logger'
+        ) as mock_logger:
+            asyncio.run(conn.check_expiry())
+
+        mock_logger.warning.assert_called_once()
+        assert 'previous event loop' in mock_logger.warning.call_args[0][0]
+        assert conn.pool is second_pool

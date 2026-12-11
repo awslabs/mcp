@@ -22,7 +22,7 @@ mocked so the tests don't reach boto3 or asyncmy.
 import json
 import pytest
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 
 @pytest.fixture
@@ -182,3 +182,47 @@ class TestMainArgvParsing:
             server.main()
 
         mock_map.close_all_sync.assert_called_once()
+
+
+class TestValidateConnection:
+    """The startup self-test closes its connection on the loop that ran it."""
+
+    def _run(self, db_connection, run_query_mock):
+        import asyncio
+        from awslabs.mysql_mcp_server.server import ConnectionMethod, _validate_connection
+
+        with patch('awslabs.mysql_mcp_server.server.run_query', new=run_query_mock):
+            return asyncio.run(
+                _validate_connection(
+                    db_connection, ConnectionMethod.RDS_API, 'my-cluster', 'endpoint', 'app'
+                )
+            )
+
+    def test_returns_the_query_result_and_closes(self):
+        """The self-test result is returned and the connection is closed."""
+        db_connection = MagicMock()
+        db_connection.close = AsyncMock()
+        result = [{'columnMetadata': [], 'records': []}]
+
+        assert self._run(db_connection, AsyncMock(return_value=result)) == result
+        db_connection.close.assert_awaited_once()
+
+    def test_closes_when_the_query_raises(self):
+        """The connection is closed even if the self-test raises."""
+        db_connection = MagicMock()
+        db_connection.close = AsyncMock()
+
+        with pytest.raises(RuntimeError, match='boom'):
+            self._run(db_connection, AsyncMock(side_effect=RuntimeError('boom')))
+        db_connection.close.assert_awaited_once()
+
+    def test_close_failure_is_logged_not_raised(self):
+        """A failure to close after the self-test is logged and the result kept."""
+        db_connection = MagicMock()
+        db_connection.close = AsyncMock(side_effect=RuntimeError('close failed'))
+        result = [{'columnMetadata': [], 'records': []}]
+
+        with patch('awslabs.mysql_mcp_server.server.logger') as mock_logger:
+            assert self._run(db_connection, AsyncMock(return_value=result)) == result
+        mock_logger.warning.assert_called_once()
+        assert 'close failed' in mock_logger.warning.call_args[0][0]

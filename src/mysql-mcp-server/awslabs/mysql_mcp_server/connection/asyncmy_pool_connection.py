@@ -19,6 +19,7 @@ It supports both Aurora MySQL and RDS MySQL instances via direct connection
 parameters (host, port, database, user, password) or via AWS Secrets Manager.
 """
 
+import asyncio
 import asyncmy
 import asyncmy.cursors
 import boto3
@@ -134,6 +135,7 @@ class AsyncmyPoolConnection(AbstractDBConnection):
         self.ca_bundle_path = ca_bundle_path
         self.pool: Optional[asyncmy.Pool] = None
         self.rw_lock = RWLock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.created_time = datetime.now()
 
         if is_iam_auth:
@@ -143,8 +145,30 @@ class AsyncmyPoolConnection(AbstractDBConnection):
             self.pool_expiry_min = 14
             logger.info(f'Use IAM auth for user: {db_user}')
 
+    def _bind_to_running_loop(self) -> None:
+        """Reset loop-bound state when the running event loop has changed.
+
+        ``aiorwlock`` and the asyncmy pool bind to the loop that first uses them.
+        The startup self-test runs under its own ``asyncio.run()``, so once the
+        MCP server starts serving on a new loop the old lock and pool are
+        unusable. Drop them so they are recreated on the current loop.
+        """
+        loop = asyncio.get_running_loop()
+        if self._loop is loop:
+            return
+        if self._loop is not None:
+            self.rw_lock = RWLock()
+            if self.pool is not None:
+                try:
+                    self.pool.close()
+                except Exception as e:
+                    logger.warning(f'Failed to close pool bound to a previous event loop: {e}')
+                self.pool = None
+        self._loop = loop
+
     async def initialize_pool(self):
         """Initialize the connection pool."""
+        self._bind_to_running_loop()
         async with self.rw_lock.writer_lock:
             await self._initialize_pool_unlocked()
 
@@ -224,6 +248,7 @@ class AsyncmyPoolConnection(AbstractDBConnection):
 
     async def check_expiry(self):
         """Check and handle pool expiry."""
+        self._bind_to_running_loop()
         async with self.rw_lock.reader_lock:
             if self.pool and datetime.now() - self.created_time < timedelta(
                 minutes=self.pool_expiry_min
@@ -395,6 +420,7 @@ class AsyncmyPoolConnection(AbstractDBConnection):
 
     async def close(self) -> None:
         """Close all connections in the pool."""
+        self._bind_to_running_loop()
         async with self.rw_lock.writer_lock:
             await self._close_pool_unlocked()
 
@@ -418,6 +444,7 @@ class AsyncmyPoolConnection(AbstractDBConnection):
 
     async def get_pool_stats(self) -> Dict[str, int]:
         """Get current connection pool statistics."""
+        self._bind_to_running_loop()
         async with self.rw_lock.reader_lock:
             if not hasattr(self, 'pool') or self.pool is None:
                 return {'size': 0, 'min_size': self.min_size, 'max_size': self.max_size, 'idle': 0}
