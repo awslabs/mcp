@@ -30,6 +30,30 @@ from awslabs.amazon_neptune_mcp_server.graph_store.analytics import GRAPH_ID_PAT
 from awslabs.amazon_neptune_mcp_server.models import GraphSchema
 from loguru import logger
 from typing import Optional
+from urllib.parse import urlsplit
+
+
+def _split_database_endpoint(endpoint: str, default_port: int) -> tuple[str, int]:
+    """Split a Neptune Database endpoint (<host> or <host>:<port>) into host and port.
+
+    The host comes from netloc rather than .hostname, so an IPv6 host keeps the brackets
+    it needs when it is put back into a URL.
+    """
+    message = (
+        f'Invalid Neptune Database endpoint: {endpoint!r}. Use neptune-db://<endpoint> or '
+        'neptune-db://<endpoint>:<port>, e.g. neptune-db://[::1]:8182 for IPv6'
+    )
+    try:
+        parts = urlsplit('//' + endpoint)
+        port = parts.port
+    except ValueError:
+        raise ValueError(message) from None
+    # urlsplit reads "<host>:" as no port and accepts port 0
+    if port == 0 or parts.netloc.endswith(':'):
+        raise ValueError(message)
+    if port is None:
+        return parts.netloc, default_port
+    return parts.netloc.rpartition(':')[0], port
 
 
 class NeptuneServer:
@@ -49,7 +73,9 @@ class NeptuneServer:
         """Initialize a connection to a Neptune instance.
 
         Args:
-            endpoint (str): Neptune endpoint URL (must start with neptune-db:// or neptune-graph://)
+            endpoint (str): Neptune endpoint URL (must start with neptune-db:// or neptune-graph://).
+                A Neptune Database endpoint may include a port, e.g. neptune-db://<host>:<port>,
+                which takes precedence over the ``port`` argument.
             use_https (bool, optional): Whether to use HTTPS connection. Defaults to True.
             port (int, optional): Port number for connection. Defaults to 8182.
             *args: Additional positional arguments
@@ -62,7 +88,9 @@ class NeptuneServer:
             # self._logger.debug("NeptuneServer host: %s", endpoint)
             if endpoint.startswith('neptune-db://'):
                 # This is a Neptune Database Cluster
-                endpoint = endpoint.replace('neptune-db://', '')
+                endpoint, port = _split_database_endpoint(
+                    endpoint.replace('neptune-db://', ''), port
+                )
                 self.graph = NeptuneDatabase(endpoint, port, use_https=use_https)
                 logger.debug('Creating Neptune Database session for %s', endpoint)
             elif endpoint.startswith('neptune-graph://'):
