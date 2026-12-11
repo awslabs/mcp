@@ -272,6 +272,7 @@ class TestFetchCloudFormationStatus:
     async def test_events_return_only_diagnostic_fields(self, mock_cloudformation_client):
         """Test that stack events are returned without their resource properties."""
         env_value = "dummy-env-value-7f3a"
+        # pragma: allowlist nextline secret
         secret_arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:dummy-secret-AbCdEf"
         task_definition_arn = "arn:aws:ecs:us-west-2:123456789012:task-definition/app:1"
         mock_cloudformation_client.describe_stacks.return_value = {
