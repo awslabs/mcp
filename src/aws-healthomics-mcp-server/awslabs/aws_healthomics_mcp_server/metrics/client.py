@@ -186,14 +186,15 @@ class VendedMetricsClient:
                 ).add_auth(request)
                 response = self._http.send(request.prepare())
 
-                body = response.content
-                if isinstance(body, bytes):
-                    body = body.decode('utf-8')
-                data = json.loads(body)
+                response_body = response.content
+                if isinstance(response_body, bytes):
+                    response_body = response_body.decode('utf-8')
+                data = json.loads(response_body)
 
                 if response.status_code >= 400:
                     raise RuntimeError(
-                        f'PromQL API HTTP {response.status_code}: {data.get("error", body[:500])}'
+                        f'PromQL API HTTP {response.status_code}: '
+                        f'{data.get("error", response_body[:500])}'
                     )
                 if data.get('status') != 'success':
                     raise RuntimeError(f'PromQL API error: {data.get("error", "unknown error")}')
