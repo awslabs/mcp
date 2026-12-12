@@ -369,15 +369,25 @@ async def check_ecr_image_exists(image_uri: str) -> Dict[str, Any]:
         Dictionary with validation details including status
     """
     try:
-        # Parse image URI
-        if ":" not in image_uri:
+        # Parse image URI. Split the digest first so its ':' is not mistaken
+        # for a tag separator; the tag, if any, follows the last ':' in the
+        # final path segment.
+        name_part, at, digest = image_uri.rpartition("@")
+        if not at:
+            name_part, digest = image_uri, None
+        last_segment = name_part.rsplit("/", 1)[-1]
+        head, colon, tail = last_segment.partition(":")
+        if colon:
+            repository_uri = name_part[: len(name_part) - len(last_segment)] + head
+            tag = tail
+        elif digest:
+            repository_uri, tag = name_part, None
+        else:
             return {
                 "status": "invalid_format",
                 "uri": image_uri,
                 "error": "Image URI must include a tag (format: repository:tag)",
             }
-
-        repository_uri, tag = image_uri.rsplit(":", 1)
 
         # Extract repository name from URI
         # Format: account.dkr.ecr.region.amazonaws.com/repository-name
@@ -388,14 +398,19 @@ async def check_ecr_image_exists(image_uri: str) -> Dict[str, Any]:
                 "error": "Invalid repository URI format",
             }
 
-        repository_name = repository_uri.split("/")[-1]
+        # Drop scheme and registry host; keep nested repository paths intact.
+        rest = repository_uri.split("://", 1)[-1]
+        repository_name = rest.split("/", 1)[1] if "/" in rest else rest
+        reference_desc = f"digest '{digest}'" if digest else f"tag '{tag}'"
+        not_found_error = f"Image with {reference_desc} not found in repository '{repository_name}'"
 
         # Check if image exists in ECR
         ecr_client = await get_aws_client("ecr")
 
         try:
+            image_id = {"imageDigest": digest} if digest else {"imageTag": tag}
             response = ecr_client.describe_images(
-                repositoryName=repository_name, imageIds=[{"imageTag": tag}]
+                repositoryName=repository_name, imageIds=[image_id]
             )
 
             if response.get("imageDetails"):
@@ -415,7 +430,7 @@ async def check_ecr_image_exists(image_uri: str) -> Dict[str, Any]:
                     "uri": image_uri,
                     "repository": repository_name,
                     "tag": tag,
-                    "error": f"Image with tag '{tag}' not found in repository '{repository_name}'",
+                    "error": not_found_error,
                 }
 
         except ecr_client.exceptions.RepositoryNotFoundException:
@@ -431,7 +446,7 @@ async def check_ecr_image_exists(image_uri: str) -> Dict[str, Any]:
                 "uri": image_uri,
                 "repository": repository_name,
                 "tag": tag,
-                "error": f"Image with tag '{tag}' not found in repository '{repository_name}'",
+                "error": not_found_error,
             }
 
     except Exception as e:

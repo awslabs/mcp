@@ -96,25 +96,44 @@ def is_ecr_image(image_uri: str) -> bool:
 
 
 def parse_ecr_image_uri(image_uri: str) -> Tuple[str, str]:
-    """Parse an ECR image URI into repository name and tag."""
+    """Parse an ECR image URI into repository name and tag/digest reference.
+
+    The reference is the tag, or the digest (`sha256:...`) when the URI uses
+    the `repo@sha256:<hex>` (or `repo:tag@sha256:<hex>`) form.
+    """
     try:
-        # Parse repository name and tag
-        if ":" in image_uri:
-            repo_uri, tag = image_uri.split(":", 1)
+        # Split the digest first so its ':' is not mistaken for a tag separator.
+        name_part, at, digest = image_uri.rpartition("@")
+        if not at:
+            name_part, digest = image_uri, ""
+        # The tag, if any, follows the last ':' in the final path segment.
+        last_segment = name_part.rsplit("/", 1)[-1]
+        head, colon, tail = last_segment.partition(":")
+        if colon:
+            repo_uri = name_part[: len(name_part) - len(last_segment)] + head
+            tag = tail
         else:
-            repo_uri, tag = image_uri, "latest"
+            repo_uri, tag = name_part, "latest"
 
         # Extract repository name from URI
         if repo_uri.startswith("arn:"):
             parsed_arn = parse_arn(repo_uri)
             if parsed_arn:
-                repo_name = parsed_arn.resource_name
+                # resource_name is only the last segment; nested ECR repository
+                # names (team/app) live in resource_id.
+                repo_name = (
+                    parsed_arn.resource_id
+                    if parsed_arn.resource_type == "repository"
+                    else parsed_arn.resource_name
+                )
             else:
                 repo_name = repo_uri.split("/")[-1]
         else:
-            repo_name = repo_uri.split("/")[-1]
+            # Drop scheme and registry host; keep nested repository paths intact.
+            rest = repo_uri.split("://", 1)[-1]
+            repo_name = rest.split("/", 1)[1] if "/" in rest else rest
 
-        return repo_name, tag
+        return repo_name, digest or tag
     except Exception as e:
         logger.error(f"Failed to parse ECR image URI {image_uri}: {e}")
         return "", ""
@@ -156,10 +175,12 @@ async def validate_image(image_uri: str) -> Dict[str, Any]:
             # Just check if the repository exists
             ecr_client.describe_repositories(repositoryNames=[repo_name])
 
-            # Check if image with tag exists
+            # Check if image with tag/digest exists
             try:
                 # Just check if the image exists
-                ecr_client.describe_images(repositoryName=repo_name, imageIds=[{"imageTag": tag}])
+                # Tags cannot contain ':', so a ':'-bearing reference is a digest.
+                image_id = {"imageDigest": tag} if ":" in tag else {"imageTag": tag}
+                ecr_client.describe_images(repositoryName=repo_name, imageIds=[image_id])
                 result["exists"] = "true"
             except ClientError as e:
                 if e.response["Error"]["Code"] == "ImageNotFoundException":
