@@ -16,12 +16,14 @@
 
 import asyncio
 import datetime
+import math
 from awslabs.cloudwatch_mcp_server.aws_common import get_aws_client
 from awslabs.cloudwatch_mcp_server.common import remove_null_values
 from botocore.exceptions import ClientError
+from contextlib import AsyncExitStack, asynccontextmanager
 from loguru import logger
 from mcp.server.mcpserver import Context
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictFloat, StrictInt
 from timeit import default_timer as timer
 from typing import Annotated, Dict, List, Optional
 
@@ -46,10 +48,7 @@ LARGE_RESULT_WARNING_THRESHOLD = 100_000  # warn when result set exceeds this
 #   - 6 TPS for StartQuery (default)
 #   - 6 TPS for GetQueryResults (default)
 #
-# TODO: Consider exposing these as optional parameters so users with
-# raised service quotas can tune concurrency without forking.
-#
-# 25 % targets:
+# 25 % defaults (override per call when your account has raised quotas):
 #   concurrent queries : 30 × 0.25 = 7.5  → 7
 #   StartQuery TPS     :  6 × 0.25 = 1.5  → pace ≥ 0.67 s  (we use 0.7 s → 1.4/s)
 #   GetQueryResults TPS:  6 × 0.25 = 1.5  → 7 queries / 5 s poll = 1.4/s
@@ -57,6 +56,37 @@ LARGE_RESULT_WARNING_THRESHOLD = 100_000  # warn when result set exceeds this
 _CONCURRENCY_PER_REGION = 7
 _POLL_INTERVAL = 5  # seconds between GetQueryResults calls per query
 _START_QUERY_INTERVAL = 0.7  # seconds between StartQuery calls per region
+
+# Supported parameter bounds for caller-supplied quota overrides
+MAX_CONCURRENCY_PER_REGION = 100
+MAX_POLL_INTERVAL = 60.0
+MAX_START_QUERY_INTERVAL = 60.0
+
+
+def _validate_concurrency_per_region(value: int) -> int:
+    """Validate that concurrency_per_region is a non-boolean int within supported bounds."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= MAX_CONCURRENCY_PER_REGION
+    ):
+        raise ValueError(
+            f'concurrency_per_region must be an integer between 1 and '
+            f'{MAX_CONCURRENCY_PER_REGION}, got {value!r}'
+        )
+    return value
+
+
+def _validate_interval(value: float, name: str, *, allow_zero: bool, maximum: float) -> float:
+    """Validate a finite numeric interval parameter without coercing booleans or strings."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        comparator = 'between 0 and' if allow_zero else '> 0 and <='
+        raise ValueError(f'{name} must be {comparator} {maximum}, got {value!r}')
+    in_bounds = (0 <= value <= maximum) if allow_zero else (0 < value <= maximum)
+    if not in_bounds:
+        comparator = 'between 0 and' if allow_zero else '> 0 and <='
+        raise ValueError(f'{name} must be {comparator} {maximum}, got {value!r}')
+    return float(value)
 
 
 # ---------------------------------------------------------------------------
@@ -87,31 +117,85 @@ class MultiRegionQueryResult(BaseModel):
 # Per-region rate-limiting context
 # ---------------------------------------------------------------------------
 class _RegionContext:
-    """Holds the semaphore and rate-limit state for one region."""
+    """Coordinates shared query concurrency and StartQuery pacing for one region."""
 
-    def __init__(self):
-        self.semaphore = asyncio.Semaphore(_CONCURRENCY_PER_REGION)
-        self._last_start = 0.0
+    def __init__(self, concurrency_limit: Optional[int] = None):
+        if concurrency_limit is not None:
+            _validate_concurrency_per_region(concurrency_limit)
+        self._default_concurrency = concurrency_limit
+        self._active_queries = 0
+        self._active_call_limits: List[int] = []
+        self._condition = asyncio.Condition()
+        self._last_start: Optional[float] = None
         self._lock = asyncio.Lock()
 
-    async def pace_start_query(self) -> None:
-        """Ensure at least _START_QUERY_INTERVAL between StartQuery calls."""
+    def _resolve_concurrency_limit(self, requested: Optional[int]) -> int:
+        if requested is not None:
+            return _validate_concurrency_per_region(requested)
+        if self._default_concurrency is not None:
+            return self._default_concurrency
+        return _CONCURRENCY_PER_REGION
+
+    def current_concurrency_limit(self, requested: Optional[int] = None) -> int:
+        """Return the effective regional limit accounting for all overlapping active calls.
+
+        When overlapping invocations in the same region request different limits,
+        the coordinator enforces the strictest (minimum) active limit so a higher
+        per-call override cannot violate another concurrent caller's budget.
+        """
+        resolved = self._resolve_concurrency_limit(requested)
+        if self._active_call_limits:
+            return min(resolved, min(self._active_call_limits))
+        return resolved
+
+    @asynccontextmanager
+    async def call_budget(self, concurrency_per_region: Optional[int] = None):
+        """Register an invocation's concurrency ceiling for the duration of the batch."""
+        limit = self._resolve_concurrency_limit(concurrency_per_region)
+        async with self._condition:
+            self._active_call_limits.append(limit)
+            self._condition.notify_all()
+        try:
+            yield limit
+        finally:
+            async with self._condition:
+                self._active_call_limits.remove(limit)
+                self._condition.notify_all()
+
+    @asynccontextmanager
+    async def acquire_slot(self, concurrency_per_region: Optional[int] = None):
+        """Acquire one query execution slot under the shared regional coordinator."""
+        async with self._condition:
+            while self._active_queries >= self.current_concurrency_limit(concurrency_per_region):
+                await self._condition.wait()
+            self._active_queries += 1
+        try:
+            yield
+        finally:
+            async with self._condition:
+                self._active_queries -= 1
+                self._condition.notify_all()
+
+    async def pace_start_query(self, start_query_interval: Optional[float] = None) -> None:
+        """Ensure at least *start_query_interval* seconds between StartQuery calls."""
+        interval = _START_QUERY_INTERVAL if start_query_interval is None else start_query_interval
         async with self._lock:
             now = asyncio.get_running_loop().time()
-            wait = self._last_start + _START_QUERY_INTERVAL - now
-            if wait > 0:
-                await asyncio.sleep(wait)
+            if self._last_start is not None:
+                wait = self._last_start + interval - now
+                if wait > 0:
+                    await asyncio.sleep(wait)
             self._last_start = asyncio.get_running_loop().time()
 
 
 # Module-level region contexts – shared across concurrent tool calls so that
-# the 25 % concurrency budget is enforced globally, not per-invocation.
+# the per-region concurrency budget and dispatch clock are enforced globally.
 _region_contexts: Dict[str, _RegionContext] = {}
 _region_contexts_lock = asyncio.Lock()
 
 
 async def _get_region_context(region: str) -> _RegionContext:
-    """Return the shared _RegionContext for *region*, creating one if needed."""
+    """Return the single shared _RegionContext for *region*, creating one if needed."""
     async with _region_contexts_lock:
         if region not in _region_contexts:
             _region_contexts[region] = _RegionContext()
@@ -153,18 +237,22 @@ async def _start_and_poll(
     query_string: str,
     limit: Optional[int],
     max_timeout: int,
+    concurrency_per_region: Optional[int] = None,
+    poll_interval: Optional[float] = None,
+    start_query_interval: Optional[float] = None,
 ) -> Dict:
     """Start a single Insights query and poll until terminal state.
 
-    Acquires the region semaphore for the full lifetime of the query
-    (start → poll → complete) so that at most _CONCURRENCY_PER_REGION
-    queries are in-flight per region at any time.  This keeps both
-    concurrent-query count and GetQueryResults TPS within limits.
+    Acquires a slot on the shared region coordinator for the full lifetime of the query
+    (start → poll → complete) so that in-flight queries never exceed the active
+    regional ceiling.  This keeps both concurrent-query count and GetQueryResults TPS
+    within limits.
 
     Returns a dict with keys: status, results, statistics, query_id.
     """
-    async with region_ctx.semaphore:
-        await region_ctx.pace_start_query()
+    effective_poll_interval = _POLL_INTERVAL if poll_interval is None else poll_interval
+    async with region_ctx.acquire_slot(concurrency_per_region):
+        await region_ctx.pace_start_query(start_query_interval)
 
         kwargs = remove_null_values(
             {
@@ -183,7 +271,7 @@ async def _start_and_poll(
         try:
             poll_start = timer()
             while timer() - poll_start < max_timeout:
-                await asyncio.sleep(_POLL_INTERVAL)
+                await asyncio.sleep(effective_poll_interval)
                 resp = await loop.run_in_executor(
                     None, lambda: logs_client.get_query_results(queryId=query_id)
                 )
@@ -273,6 +361,9 @@ async def _run_chunk(
     region: str,
     account: Optional[str],
     rechunk_depth: int = 0,
+    concurrency_per_region: Optional[int] = None,
+    poll_interval: Optional[float] = None,
+    start_query_interval: Optional[float] = None,
 ) -> List[Dict]:
     """Execute one chunk with retry and adaptive re-chunking.
 
@@ -291,6 +382,9 @@ async def _run_chunk(
                 query_string,
                 limit,
                 max_timeout,
+                concurrency_per_region=concurrency_per_region,
+                poll_interval=poll_interval,
+                start_query_interval=start_query_interval,
             )
         except ClientError as exc:
             error_code = exc.response.get('Error', {}).get('Code', 'Unknown')
@@ -383,6 +477,9 @@ async def _run_chunk(
                 region,
                 account,
                 rechunk_depth + 1,
+                concurrency_per_region=concurrency_per_region,
+                poll_interval=poll_interval,
+                start_query_interval=start_query_interval,
             )
             second_half = await _run_chunk(
                 region_ctx,
@@ -397,6 +494,9 @@ async def _run_chunk(
                 region,
                 account,
                 rechunk_depth + 1,
+                concurrency_per_region=concurrency_per_region,
+                poll_interval=poll_interval,
+                start_query_interval=start_query_interval,
             )
             return first_half + second_half
 
@@ -497,13 +597,49 @@ async def execute_cwl_insights_batch(
             ),
         ),
     ] = None,
+    concurrency_per_region: Annotated[
+        StrictInt | None,
+        Field(
+            ge=1,
+            le=MAX_CONCURRENCY_PER_REGION,
+            description=(
+                'Max concurrent Logs Insights queries per region (1–100). '
+                'Defaults to 7 (25% of the default 30 concurrent-query limit). '
+                'Increase only if your account has a raised CloudWatch Logs Insights concurrency quota.'
+            ),
+        ),
+    ] = None,
+    poll_interval: Annotated[
+        StrictFloat | None,
+        Field(
+            gt=0,
+            le=MAX_POLL_INTERVAL,
+            allow_inf_nan=False,
+            description=(
+                'Seconds to wait between GetQueryResults polling calls (> 0 and <= 60). '
+                'Defaults to 5 seconds.'
+            ),
+        ),
+    ] = None,
+    start_query_interval: Annotated[
+        StrictFloat | None,
+        Field(
+            ge=0,
+            le=MAX_START_QUERY_INTERVAL,
+            allow_inf_nan=False,
+            description=(
+                'Minimum seconds between StartQuery calls per region (0–60). '
+                'Defaults to 0.7 seconds (25% of the default 6 TPS StartQuery limit).'
+            ),
+        ),
+    ] = None,
 ) -> MultiRegionQueryResult:
     """Run a CloudWatch Logs Insights query across multiple log groups, accounts, and regions.
 
     Automatically chunks log groups (max 50 per StartQuery), throttles concurrency
-    to 25% of account limits, retries transient failures, and splits time ranges
-    on 10k-record or timeout hits (up to 4 levels). Results are annotated with
-    _region, _logGroups, and optionally _account metadata.
+    per region (default 7, tunable for raised quotas), retries transient failures, and
+    splits time ranges on 10k-record or timeout hits (up to 4 levels). Results are annotated
+    with _region, _logGroups, and optionally _account metadata.
 
     For simple single-region queries on a few log groups, use execute_log_insights_query instead.
 
@@ -522,6 +658,22 @@ async def execute_cwl_insights_batch(
 
     if limit is not None and limit <= 0:
         raise ValueError(f'limit must be positive, got {limit}')
+
+    if concurrency_per_region is not None:
+        _validate_concurrency_per_region(concurrency_per_region)
+
+    if poll_interval is not None:
+        _validate_interval(
+            poll_interval, 'poll_interval', allow_zero=False, maximum=MAX_POLL_INTERVAL
+        )
+
+    if start_query_interval is not None:
+        _validate_interval(
+            start_query_interval,
+            'start_query_interval',
+            allow_zero=True,
+            maximum=MAX_START_QUERY_INTERVAL,
+        )
 
     # Convert and validate time range
     try:
@@ -549,28 +701,38 @@ async def execute_cwl_insights_batch(
         f'for {len(log_group_names)} log group(s)…'
     )
 
-    tasks = []
-    for region in regions:
-        region_ctx = await _get_region_context(region)
-        logs_client = get_aws_client('logs', region, profile_name)
-        for chunk in chunks_per_region:
-            tasks.append(
-                _run_chunk(
-                    region_ctx,
-                    logs_client,
-                    chunk,
-                    start_ts,
-                    end_ts,
-                    query_string,
-                    limit,
-                    max_timeout,
-                    summary,
-                    region,
-                    account_label,
-                )
-            )
+    region_contexts: Dict[str, _RegionContext] = {}
+    async with AsyncExitStack() as stack:
+        for region in dict.fromkeys(regions):
+            region_ctx = await _get_region_context(region)
+            await stack.enter_async_context(region_ctx.call_budget(concurrency_per_region))
+            region_contexts[region] = region_ctx
 
-    all_rows_nested = await asyncio.gather(*tasks)
+        tasks = []
+        for region in regions:
+            region_ctx = region_contexts[region]
+            logs_client = get_aws_client('logs', region, profile_name)
+            for chunk in chunks_per_region:
+                tasks.append(
+                    _run_chunk(
+                        region_ctx,
+                        logs_client,
+                        chunk,
+                        start_ts,
+                        end_ts,
+                        query_string,
+                        limit,
+                        max_timeout,
+                        summary,
+                        region,
+                        account_label,
+                        concurrency_per_region=concurrency_per_region,
+                        poll_interval=poll_interval,
+                        start_query_interval=start_query_interval,
+                    )
+                )
+
+        all_rows_nested = await asyncio.gather(*tasks)
     merged = [row for rows in all_rows_nested for row in rows]
     summary.total_records_returned = len(merged)
 
