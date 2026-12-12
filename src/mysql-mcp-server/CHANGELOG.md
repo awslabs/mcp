@@ -45,6 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **CVE-2025-65896** — raised the `asyncmy` floor to `>=0.2.12` and relocked to
+  0.3.0. `asyncmy` 0.2.11 and earlier exposed an `escape_dict` path through which
+  dict keys could reach SQL unescaped (GHSA-qhqw-rrw9-25rm, critical); 0.2.12
+  removed it. The connector always passes an explicit TLS context, so 0.3.0's
+  stricter defaults for `ssl=True`, public-key retrieval and cleartext auth
+  plugins do not change its behaviour.
 - **CWE-184** — read-only mode now rejects statement-leading mutating verbs
   that the fixed `MUTATING_KEYWORDS` scan did not catch. `DO expr`
   evaluates expressions purely for their side effects and
