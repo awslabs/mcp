@@ -35,6 +35,25 @@ from awslabs.mysql_mcp_server.server import internal_connect_to_database
 from unittest.mock import MagicMock, patch
 
 
+@pytest.fixture(autouse=True)
+def _operator_secret_config(monkeypatch):
+    """Default the operator secret config for every test; tests override.
+
+    The server resolves credentials from operator-supplied --secret_arn
+    configuration only (no fallback to the target's RDS MasterUserSecret),
+    so connection tests need a configured ARN to reach the connection
+    builders. Refusal tests clear this themselves.
+    """
+    import awslabs.mysql_mcp_server.server as server_mod
+
+    monkeypatch.setattr(server_mod, 'configured_secret_arns', {})
+    monkeypatch.setattr(
+        server_mod,
+        'configured_default_secret_arn',
+        'arn:aws:secretsmanager:us-east-1:123456789012:secret:test-default',
+    )
+
+
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------

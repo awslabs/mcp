@@ -63,6 +63,15 @@ readonly_query = True
 # Amazon RDS global bundle (verified against a pinned hash) is used.
 ca_bundle_path: Optional[str] = None
 
+# Operator-configured Secrets Manager ARNs (--secret_arn). The LLM chooses
+# only which cluster or instance to target; it can never supply an ARN.
+# Keys are cluster_identifier (Aurora) or db_endpoint (standalone RDS
+# MySQL/MariaDB); an entry with no '=' is the bare default applied to any
+# unpinned target. Empty by default: an unpinned target with no default is
+# refused rather than resolving the target's RDS MasterUserSecret.
+configured_secret_arns: Dict[str, str] = {}
+configured_default_secret_arn: str = ''
+
 
 class DummyCtx(Context):
     """A dummy context class for error handling in MCP tools."""
@@ -627,6 +636,8 @@ def internal_connect_to_database(
     global db_connection_map
     global readonly_query
     global ca_bundle_path
+    global configured_secret_arns
+    global configured_default_secret_arn
 
     logger.info(
         f'Enter internal_connect_to_database\n'
@@ -713,6 +724,33 @@ def internal_connect_to_database(
     cluster_arn: str = ''
     secret_arn: str = ''
 
+    # Resolve credentials from operator config only — never from the caller
+    # and never from the target's RDS metadata. The LLM chooses which cluster
+    # or instance to target; resolving that target's RDS MasterUserSecret
+    # would connect as the master user of any cluster or instance this
+    # server's AWS identity can describe, so an unpinned target with no bare
+    # default is refused before any RDS API call. IAM auth is unchanged: it
+    # authenticates with the operator's IAM identity, not a target-resolved
+    # secret.
+    if connection_method != ConnectionMethod.MYSQL_WIRE_IAM_PROTOCOL:
+        target_key = cluster_identifier or db_endpoint
+        per_target_secret_arn = configured_secret_arns.get(target_key, '')
+        if per_target_secret_arn:
+            secret_arn = per_target_secret_arn
+            logger.info(f'Using per-target secret_arn for {target_key}')
+        elif configured_default_secret_arn:
+            secret_arn = configured_default_secret_arn
+            logger.info('Using default secret_arn from startup configuration')
+        else:
+            target_kind = 'cluster' if cluster_identifier else 'instance'
+            raise ValueError(
+                f"No secret resolved for {target_kind} '{target_key}': no "
+                'per-target --secret_arn matched this target and no bare default '
+                '--secret_arn was configured. Supply --secret_arn <arn> (bare '
+                f'default) or --secret_arn {target_key}=<arn> (per-target). '
+                'Connecting to the RDS-managed master secret is no longer supported.'
+            )
+
     if cluster_identifier:
         cluster_properties = internal_get_cluster_properties(
             cluster_identifier=cluster_identifier, region=region
@@ -721,7 +759,6 @@ def internal_connect_to_database(
         enable_data_api = cluster_properties.get('HttpEndpointEnabled', False)
         masteruser = cluster_properties.get('MasterUsername', '')
         cluster_arn = cluster_properties.get('DBClusterArn', '')
-        secret_arn = cluster_properties.get('MasterUserSecret', {}).get('SecretArn')
 
         if not db_endpoint:
             # No endpoint supplied: use the cluster's AWS-sourced writer
@@ -769,7 +806,6 @@ def internal_connect_to_database(
         # never fall back to the caller-supplied host or guess a default port.
         instance_properties = internal_get_instance_properties(db_endpoint, region)
         masteruser = instance_properties.get('MasterUsername', '')
-        secret_arn = instance_properties.get('MasterUserSecret', {}).get('SecretArn')
         instance_endpoint = instance_properties.get('Endpoint', {}) or {}
         resolved_host = instance_endpoint.get('Address', '')
         if not resolved_host:
@@ -873,6 +909,8 @@ def main():
     global db_connection_map
     global readonly_query
     global ca_bundle_path
+    global configured_secret_arns
+    global configured_default_secret_arn
 
     parser = argparse.ArgumentParser(
         description='An AWS Labs Model Context Protocol (MCP) server for MySQL'
@@ -898,6 +936,27 @@ def main():
     )
     parser.add_argument('--database', help='Database name')
     parser.add_argument('--port', type=int, default=3306, help='Database port (default: 3306)')
+    parser.add_argument(
+        '--secret_arn',
+        action='append',
+        default=[],
+        metavar='[<identifier>=]<arn>',
+        help=(
+            'Secrets Manager ARN holding the database credentials, per target '
+            'or as a bare default. Repeat the flag once per target:\n'
+            '  - "<identifier>=<arn>" — pin an ARN to one target, where '
+            '<identifier> is the cluster_identifier the connect_to_database '
+            'tool receives (Aurora) or the db_endpoint (standalone RDS '
+            'MySQL/MariaDB).\n'
+            '  - "<arn>" without "=" — bare ARN used as the default for any '
+            'target the operator did not pin explicitly (at most one allowed).\n'
+            'Resolution order: per-target ARN > bare default ARN. If neither '
+            'matches the target the model chooses, the connection is refused: '
+            'there is no fallback to the RDS managed master secret. '
+            'The LLM cannot supply a secret ARN value — it only chooses which '
+            'target to connect to; ARNs come exclusively from the operator here.'
+        ),
+    )
     parser.add_argument(
         '--ca_bundle',
         default=None,
@@ -925,6 +984,24 @@ def main():
 
     readonly_query = not args.allow_write_query
     ca_bundle_path = args.ca_bundle
+    for entry in args.secret_arn:
+        if '=' in entry:
+            key, arn = entry.split('=', 1)
+            if not key or not arn:
+                logger.error(
+                    f'Invalid --secret_arn {entry!r}. Expected '
+                    f'"<identifier>=<arn>" or a bare "<arn>".'
+                )
+                sys.exit(1)
+            configured_secret_arns[key] = arn
+        else:
+            if configured_default_secret_arn:
+                logger.error(
+                    'Invalid --secret_arn: more than one bare default ARN. '
+                    'Use "<identifier>=<arn>" to pin per target.'
+                )
+                sys.exit(1)
+            configured_default_secret_arn = entry
 
     try:
         if args.db_type:
