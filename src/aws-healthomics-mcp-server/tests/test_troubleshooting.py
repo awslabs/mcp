@@ -143,6 +143,8 @@ class TestDiagnoseRunFailure:
         result = await diagnose_run_failure(
             ctx=mock_context,
             run_id='run-12345',
+            aws_region=None,
+            aws_profile=None,
         )
 
         # Assert
@@ -189,6 +191,8 @@ class TestDiagnoseRunFailure:
             end_time='2024-01-01T10:35:00+00:00',  # 5 minutes after stop time
             limit=100,
             start_from_head=False,
+            region_name=None,
+            profile_name=None,
         )
 
         # Verify manifest log call
@@ -199,6 +203,8 @@ class TestDiagnoseRunFailure:
             end_time='2024-01-01T10:35:00+00:00',  # 5 minutes after stop time
             limit=100,
             start_from_head=False,
+            region_name=None,
+            profile_name=None,
         )
 
         # Verify task log calls (should use task-specific timing)
@@ -210,6 +216,8 @@ class TestDiagnoseRunFailure:
             end_time='2024-01-01T10:30:00+00:00',  # 5 minutes after task stop
             limit=100,  # Updated to 100
             start_from_head=False,
+            region_name=None,
+            profile_name=None,
         )
         mock_get_task_logs_internal.assert_any_call(
             run_id='run-12345',
@@ -218,6 +226,8 @@ class TestDiagnoseRunFailure:
             end_time='2024-01-01T10:30:00+00:00',  # 5 minutes after task stop
             limit=100,  # Updated to 100
             start_from_head=False,
+            region_name=None,
+            profile_name=None,
         )
 
     @patch('awslabs.aws_healthomics_mcp_server.tools.troubleshooting.get_omics_client')
@@ -628,6 +638,58 @@ class TestDiagnoseRunFailure:
             startingToken='token123',
         )
 
+    @patch('awslabs.aws_healthomics_mcp_server.tools.troubleshooting.get_omics_client')
+    @patch('awslabs.aws_healthomics_mcp_server.tools.troubleshooting.get_run_engine_logs_internal')
+    @patch(
+        'awslabs.aws_healthomics_mcp_server.tools.troubleshooting.get_run_manifest_logs_internal'
+    )
+    @patch('awslabs.aws_healthomics_mcp_server.tools.troubleshooting.get_task_logs_internal')
+    @pytest.mark.asyncio
+    async def test_diagnose_run_failure_reads_logs_with_region_and_profile_override(
+        self,
+        mock_get_task_logs_internal,
+        mock_get_run_manifest_logs_internal,
+        mock_get_run_engine_logs_internal,
+        mock_get_omics_client,
+        mock_context,
+        sample_failed_run_response,
+        sample_failed_tasks,
+        sample_log_events,
+    ):
+        """Logs are read from the same region and profile as the run itself."""
+        mock_client = MagicMock()
+        mock_get_omics_client.return_value = mock_client
+        mock_client.get_run.return_value = sample_failed_run_response
+        mock_client.list_run_tasks.return_value = sample_failed_tasks
+        mock_client.get_run_task.return_value = {
+            'creationTime': datetime(2024, 1, 1, 10, 5, 0, tzinfo=timezone.utc),
+            'stopTime': datetime(2024, 1, 1, 10, 25, 0, tzinfo=timezone.utc),
+        }
+        mock_get_run_engine_logs_internal.return_value = sample_log_events
+        mock_get_run_manifest_logs_internal.return_value = sample_log_events
+        mock_get_task_logs_internal.return_value = sample_log_events
+
+        await diagnose_run_failure(
+            ctx=mock_context,
+            run_id='run-12345',
+            detailed=True,
+            aws_region='eu-west-2',
+            aws_profile='research',
+        )
+
+        mock_get_omics_client.assert_called_once_with(
+            region_name='eu-west-2', profile_name='research'
+        )
+        for mock_logs in (
+            mock_get_run_engine_logs_internal,
+            mock_get_run_manifest_logs_internal,
+            mock_get_task_logs_internal,
+        ):
+            assert mock_logs.call_count >= 1
+            for call in mock_logs.call_args_list:
+                assert call.kwargs.get('region_name') == 'eu-west-2'
+                assert call.kwargs.get('profile_name') == 'research'
+
 
 class TestTimeWindowCalculation:
     """Test time window calculation functionality."""
@@ -776,6 +838,8 @@ class TestSafeDatetimeToIso:
         result = await diagnose_run_failure(
             ctx=mock_context,
             run_id='run-12345',
+            aws_region=None,
+            aws_profile=None,
             detailed=False,
         )
 
@@ -812,6 +876,8 @@ class TestSafeDatetimeToIso:
             end_time='2024-01-01T10:35:00+00:00',  # 5 minutes after stop time
             limit=50,
             start_from_head=False,
+            region_name=None,
+            profile_name=None,
         )
 
         # Verify task logs called with limit=50 and reduced time window
@@ -823,6 +889,8 @@ class TestSafeDatetimeToIso:
             end_time='2024-01-01T10:30:00+00:00',  # 5 minutes after task stop
             limit=50,
             start_from_head=False,
+            region_name=None,
+            profile_name=None,
         )
 
     @patch('awslabs.aws_healthomics_mcp_server.tools.troubleshooting.get_omics_client')
@@ -865,6 +933,8 @@ class TestSafeDatetimeToIso:
         result = await diagnose_run_failure(
             ctx=mock_context,
             run_id='run-12345',
+            aws_region=None,
+            aws_profile=None,
             detailed=True,
         )
 
@@ -896,6 +966,8 @@ class TestSafeDatetimeToIso:
             end_time='2024-01-01T10:35:00+00:00',  # 5 minutes after stop time
             limit=100,
             start_from_head=False,
+            region_name=None,
+            profile_name=None,
         )
 
         # Verify engine logs called with limit=100
@@ -905,6 +977,8 @@ class TestSafeDatetimeToIso:
             end_time='2024-01-01T10:35:00+00:00',  # 5 minutes after stop time
             limit=100,
             start_from_head=False,
+            region_name=None,
+            profile_name=None,
         )
 
         # Verify task logs called with limit=100 and full time window
@@ -916,6 +990,8 @@ class TestSafeDatetimeToIso:
             end_time='2024-01-01T10:30:00+00:00',  # 5 minutes after task stop
             limit=100,
             start_from_head=False,
+            region_name=None,
+            profile_name=None,
         )
 
     @patch('awslabs.aws_healthomics_mcp_server.tools.troubleshooting.get_omics_client')
