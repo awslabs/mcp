@@ -100,7 +100,7 @@ flowchart TD
     H -->|No| I(("⏳ Wait for PR review<br />or PR <b>Closed</b>"))
     H -->|Other PR Merged| V((❌ Close the release))
 
-    H -->|Yes| J["🏷️ <a href="https://github.com/awslabs/mcp/actions/workflows/release-merge-tag.yml">Release Merged</a><br/>Create & push signed tag<br/><i>YYYY.MM.YYYYMMDDHHIISS</i>"]
+    H -->|Yes| J["🏷️ <a href="https://github.com/awslabs/mcp/actions/workflows/release-merge-tag.yml">Release Merged</a><br/>Create tag<br/><i>YYYY.MM.YYYYMMDDHHIISS</i>"]
 
     J --> K[🚀 <a href="https://github.com/awslabs/mcp/actions/workflows/release.yml">Release Deploy</a><br/>Draft GitHub release]
     K --> L[🔍 Find changed packages<br/>Python/Node/Docker]
