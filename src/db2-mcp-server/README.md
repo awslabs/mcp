@@ -165,7 +165,7 @@ To pre-connect a single instance at startup, pass arguments after the package na
 | `--instance_identifier` | first DNS label of `db_endpoint` | RDS instance identifier |
 | `--database` | `DB2DB` | Db2 database name |
 | `--port` | `50443` (SSL) / `50000` (off) | Db2 port |
-| `--secret_arn` | RDS managed master secret | Secrets Manager ARN. **Repeatable.** `<arn>` sets a default; `<instance_identifier>=<arn>` pins an ARN to one instance. See below. |
+| `--secret_arn` | None (unpinned targets are refused) | Secrets Manager ARN. **Repeatable.** `<arn>` sets a default; `<instance_identifier>=<arn>` pins an ARN to one instance. See below. |
 | `--ssl_encryption` | `require` | `require` (SSL) or `off` (plain TCP) |
 | `--ssl_server_certificate` | — | Path to the RDS regional PEM bundle (required when `--ssl_encryption require`) |
 | `--ssl_hostname_validation` | `basic` | `basic` validates the cert hostname; `off` disables it (tunnel testing only) |
@@ -196,7 +196,7 @@ forbids the same thing for the same reason.
 --secret_arn arn:aws:secretsmanager:...:secret:fallback
 ```
 
-Resolution order: pinned ARN → bare default → the RDS managed master secret discovered via
+Resolution order: pinned ARN → bare default. An unpinned target with no bare default is refused (no fallback to the RDS managed master secret):
 `DescribeDBInstances`. At most one bare default may be given.
 
 ### Data types in results

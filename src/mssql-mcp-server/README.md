@@ -31,11 +31,11 @@ awslabs.mssql-mcp-server \
 
 ## Connection Methods
 
-- `MSSQL_PASSWORD` — Uses credentials from AWS Secrets Manager (MasterUserSecret by default)
+- `MSSQL_PASSWORD` — Uses credentials from AWS Secrets Manager (operator-configured `--secret_arn`)
 
 ### Using a custom Secrets Manager secret
 
-By default the server discovers the RDS instance's **MasterUserSecret** by calling
+By default the server uses the operator-configured secret. It no longer falls back to the RDS instance's **MasterUserSecret**: an unpinned target with no bare default is refused. Previously it discovered the RDS instance's **MasterUserSecret** by calling
 `describe_db_instances`. To connect as a different database user, create your own
 secret in AWS Secrets Manager and pass its ARN with `--secret_arn`:
 
@@ -77,9 +77,9 @@ instances:
 - `--secret_arn <arn>` — a bare ARN used as the default for any instance not
   pinned explicitly (at most one allowed).
 
-Resolution order: per-target ARN > bare default ARN > the instance's RDS-managed
-`MasterUserSecret`. The RDS `MasterUserSecret` is consulted for a given instance
-only when that instance has no per-target ARN and no bare default is configured.
+Resolution order: per-target ARN > bare default ARN. An unpinned target with no
+bare default is refused; there is no fallback to the instance's RDS-managed
+`MasterUserSecret`.
 
 ## TLS / SSL
 
