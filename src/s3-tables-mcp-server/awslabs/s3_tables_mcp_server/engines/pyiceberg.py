@@ -14,7 +14,9 @@
 
 """Engine for interacting with Iceberg tables using pyiceberg and daft (read-only)."""
 
+import io
 import pyarrow as pa
+import re
 from ..utils import pyiceberg_load_catalog
 from daft import Catalog as DaftCatalog
 from daft.session import Session
@@ -23,6 +25,18 @@ from pydantic import BaseModel
 
 # pyiceberg and daft imports
 from typing import Any, Dict, Optional
+
+
+# Daft scalar functions that read or write files or make network requests. The
+# planned query is checked for these before it is collected, as a second layer
+# behind the SQL allowlist in database.py. This is a denylist and only covers
+# lazily evaluated scalar functions: file or URL table sources (read_csv,
+# FROM '/path') appear as scan nodes, and Daft already opens them while planning,
+# so only the SQL allowlist protects against those. Keep this list in step with
+# Daft's I/O functions when Daft is upgraded.
+_IO_FUNCTION_PATTERN = re.compile(
+    r'\b(?:url_\w+|image_\w+|tokenize_\w+|\w*_file|file|file_size)\(', re.IGNORECASE
+)
 
 
 def convert_temporal_fields(rows: list[dict], arrow_schema: pa.Schema) -> list[dict]:
@@ -179,6 +193,21 @@ class PyIcebergEngine:
             result = self._session.sql(query)
             if result is None:
                 raise Exception('Query execution returned None result')
+            plan = io.StringIO()
+            # show_all=True adds the optimized plan, which is the only one that shows
+            # the body of a scalar subquery. It runs the optimizer and physical
+            # planning but evaluates no expressions. Planning does list scan tasks
+            # (Iceberg manifest reads), and collect() below plans again, so scan
+            # planning happens twice per query.
+            result.explain(show_all=True, file=plan)
+            # Scan the plan text as is. Daft prints string literals without escaping
+            # '"', so stripping quoted text could be gamed; string values that look
+            # like an I/O call, e.g. 'file(1)', are rejected too (fails closed).
+            io_call = _IO_FUNCTION_PATTERN.search(plan.getvalue())
+            if io_call:
+                raise ValueError(
+                    f'Function not allowed in read-only queries: {io_call.group(0)[:-1]}'
+                )
             df = result.collect()
             columns = df.column_names
             rows = df.to_pylist()
