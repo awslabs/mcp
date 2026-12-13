@@ -20,6 +20,7 @@ to identify application-level issues.
 
 import datetime
 import logging
+from collections import deque
 from typing import Any, Dict, Optional
 
 from botocore.exceptions import ClientError
@@ -28,6 +29,27 @@ from awslabs.ecs_mcp_server.utils.aws import get_aws_client
 from awslabs.ecs_mcp_server.utils.time_utils import calculate_time_window
 
 logger = logging.getLogger(__name__)
+
+
+def _filter_latest_log_events(logs, limit: int, **args) -> Dict[str, Any]:
+    """Return the newest ``limit`` events that match a FilterLogEvents request.
+
+    FilterLogEvents returns the oldest matches of the time window first, so follow
+    ``nextToken`` to the end of the window and keep only the last ``limit`` events,
+    the same events GetLogEvents returns without ``startFromHead``.
+    """
+    events = deque(maxlen=limit)
+    next_token = None
+    while True:
+        if next_token:
+            args["nextToken"] = next_token
+        page = logs.filter_log_events(limit=limit, **args)
+        events.extend(page.get("events", []))
+        token = page.get("nextToken")
+        if not token or token == next_token:
+            break
+        next_token = token
+    return {"events": list(events)}
 
 
 async def fetch_task_logs(
@@ -124,16 +146,16 @@ async def fetch_task_logs(
                                 actual_start_time.timestamp() * 1000
                             ),  # Convert to milliseconds
                             "endTime": int(actual_end_time.timestamp() * 1000),
-                            "limit": 1000,  # Adjust as needed
                         }
+                        limit = 1000  # Adjust as needed
 
                         if filter_pattern:
                             # GetLogEvents has no filterPattern; FilterLogEvents does.
                             args["logStreamNames"] = [args.pop("logStreamName")]
                             args["filterPattern"] = filter_pattern
-                            log_events = logs.filter_log_events(**args)
+                            log_events = _filter_latest_log_events(logs, limit, **args)
                         else:
-                            log_events = logs.get_log_events(**args)
+                            log_events = logs.get_log_events(limit=limit, **args)
 
                         # Process log events
                         for event in log_events["events"]:

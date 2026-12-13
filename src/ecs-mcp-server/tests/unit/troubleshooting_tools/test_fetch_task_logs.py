@@ -848,3 +848,40 @@ class TestFetchTaskLogsRequestsAreValid(TestFetchTaskLogsBase):
         call_args = logs_client.filter_log_events.call_args.kwargs
         assert call_args["filterPattern"] == "ERROR"
         assert call_args["logStreamNames"] == [f"ecs/web/{self.TASK_ID}"]
+
+    @pytest.mark.anyio
+    async def test_filter_pattern_keeps_the_newest_matches(self):
+        """FilterLogEvents pages oldest first, so follow nextToken and keep the newest."""
+        logs_client = self.logs_client()
+        start = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000) - 600_000
+        pages = [
+            {
+                "events": [
+                    {"timestamp": start + i, "message": f"ERROR old {i}"} for i in range(800)
+                ],
+                "nextToken": "page-2",
+            },
+            {
+                "events": [
+                    {"timestamp": start + 800 + i, "message": f"ERROR new {i}"} for i in range(400)
+                ],
+            },
+        ]
+        validate = logs_client.filter_log_events.side_effect
+        logs_client.filter_log_events.side_effect = lambda **kwargs: (
+            validate(**kwargs),
+            pages[1] if kwargs.get("nextToken") == "page-2" else pages[0],
+        )[1]
+
+        with self.mock_aws_clients({"logs": logs_client}):
+            result = await fetch_task_logs(
+                "test-cluster", task_id=self.TASK_ID, filter_pattern="ERROR"
+            )
+
+        assert logs_client.filter_log_events.call_count == 2
+        assert "nextToken" not in logs_client.filter_log_events.call_args_list[0].kwargs
+        assert logs_client.filter_log_events.call_args_list[1].kwargs["nextToken"] == "page-2"
+        messages = [entry["message"] for entry in result["log_entries"]]
+        assert len(messages) == 1000
+        assert messages[0] == "ERROR old 200"
+        assert messages[-1] == "ERROR new 399"
