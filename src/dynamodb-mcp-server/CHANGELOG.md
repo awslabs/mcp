@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- Generated Python data access layers now raise `ValueError` when a key field value contains `#`, preventing ambiguous composite keys. Regenerate existing layers before use; items with `#` in key field values require migration to delimiter-free values before the regenerated code can address them.
+
 ### Security
 
 - **CVE-2025-65896** — `asyncmy` (pulled in through `awslabs.mysql-mcp-server`)

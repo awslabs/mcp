@@ -14,7 +14,7 @@
 
 import boto3
 from botocore.exceptions import ClientError
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from pydantic import BaseModel
@@ -45,6 +45,14 @@ class EntityConfig:
     sk_builder: Callable[[Any], KeyType] | None = None
     sk_lookup_builder: Callable[..., KeyType] | None = None
     prefix_builder: Callable[..., str] | None = None  # Prefix is always string
+    pk_fields: tuple[str, ...] = ()
+    sk_fields: tuple[str, ...] = ()
+
+
+def _reject_key_delimiter(values: Iterable[Any]) -> None:
+    """Reject field values that make #-delimited keys ambiguous."""
+    if any(isinstance(value, str) and '#' in value for value in values):
+        raise ValueError("Key field values cannot contain '#'")
 
 
 class ConfigurableEntity(BaseModel):
@@ -59,18 +67,22 @@ class ConfigurableEntity(BaseModel):
 
     def pk(self) -> KeyType:
         """Get partition key value"""
-        return self.get_config().pk_builder(self)
+        config = self.get_config()
+        _reject_key_delimiter(getattr(self, name) for name in config.pk_fields)
+        return config.pk_builder(self)
 
     def sk(self) -> KeyType | None:
         """Get sort key value"""
         config = self.get_config()
         if config.sk_builder is None:
             return None
+        _reject_key_delimiter(getattr(self, name) for name in config.sk_fields)
         return config.sk_builder(self)
 
     @classmethod
     def build_pk_for_lookup(cls, *args, **kwargs) -> KeyType:
         """Build partition key for lookups"""
+        _reject_key_delimiter((*args, *kwargs.values()))
         if args:
             return cls.get_config().pk_lookup_builder(*args)
         else:
@@ -82,6 +94,7 @@ class ConfigurableEntity(BaseModel):
         config = cls.get_config()
         if config.sk_lookup_builder is None:
             return None
+        _reject_key_delimiter((*args, *kwargs.values()))
         if args:
             return config.sk_lookup_builder(*args)
         else:
@@ -91,6 +104,7 @@ class ConfigurableEntity(BaseModel):
     def get_sk_prefix(cls, **kwargs) -> str:
         """Get prefix for querying multiple items"""
         config = cls.get_config()
+        _reject_key_delimiter(kwargs.values())
         if config.prefix_builder:
             return config.prefix_builder(**kwargs)
         return f'{config.entity_type}#'

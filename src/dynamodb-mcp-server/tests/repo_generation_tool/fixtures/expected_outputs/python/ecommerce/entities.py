@@ -9,6 +9,8 @@ from typing import Any
 # User Entity Configuration
 USER_CONFIG = EntityConfig(
     entity_type='USER',
+    pk_fields=('user_id',),
+    sk_fields=(),
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: 'PROFILE',
@@ -34,6 +36,8 @@ class User(ConfigurableEntity):
 # UserAddress Entity Configuration
 USERADDRESS_CONFIG = EntityConfig(
     entity_type='ADDRESS',
+    pk_fields=('user_id',),
+    sk_fields=('address_id',),
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: f'ADDRESS#{entity.address_id}',
@@ -61,6 +65,8 @@ class UserAddress(ConfigurableEntity):
 # Product Entity Configuration
 PRODUCT_CONFIG = EntityConfig(
     entity_type='PRODUCT',
+    pk_fields=('product_id',),
+    sk_fields=(),
     pk_builder=lambda entity: f'PRODUCT#{entity.product_id}',
     pk_lookup_builder=lambda product_id: f'PRODUCT#{product_id}',
     sk_builder=lambda entity: 'DETAILS',
@@ -93,6 +99,8 @@ class Product(ConfigurableEntity):
 # ProductCategory Entity Configuration
 PRODUCTCATEGORY_CONFIG = EntityConfig(
     entity_type='CATEGORY',
+    pk_fields=('category_name',),
+    sk_fields=('product_id',),
     pk_builder=lambda entity: f'CATEGORY#{entity.category_name}',
     pk_lookup_builder=lambda category_name: f'CATEGORY#{category_name}',
     sk_builder=lambda entity: f'PRODUCT#{entity.product_id}',
@@ -116,6 +124,8 @@ class ProductCategory(ConfigurableEntity):
 # ProductReview Entity Configuration
 PRODUCTREVIEW_CONFIG = EntityConfig(
     entity_type='REVIEW',
+    pk_fields=('product_id',),
+    sk_fields=('review_id',),
     pk_builder=lambda entity: f'PRODUCT#{entity.product_id}',
     pk_lookup_builder=lambda product_id: f'PRODUCT#{product_id}',
     sk_builder=lambda entity: f'REVIEW#{entity.review_id}',
@@ -142,6 +152,8 @@ class ProductReview(ConfigurableEntity):
 # Order Entity Configuration
 ORDER_CONFIG = EntityConfig(
     entity_type='ORDER',
+    pk_fields=('order_id',),
+    sk_fields=(),
     pk_builder=lambda entity: f'ORDER#{entity.order_id}',
     pk_lookup_builder=lambda order_id: f'ORDER#{order_id}',
     sk_builder=lambda entity: 'DETAILS',
@@ -174,6 +186,8 @@ class Order(ConfigurableEntity):
 # OrderItem Entity Configuration
 ORDERITEM_CONFIG = EntityConfig(
     entity_type='ORDER_ITEM',
+    pk_fields=('order_id',),
+    sk_fields=('product_id',),
     pk_builder=lambda entity: f'ORDER#{entity.order_id}',
     pk_lookup_builder=lambda order_id: f'ORDER#{order_id}',
     sk_builder=lambda entity: f'ITEM#{entity.product_id}',
@@ -200,6 +214,11 @@ class OrderItem(ConfigurableEntity):
 # UserOrderHistory Entity Configuration
 USERORDERHISTORY_CONFIG = EntityConfig(
     entity_type='USER_ORDER',
+    pk_fields=('user_id',),
+    sk_fields=(
+        'order_date',
+        'order_id',
+    ),
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: f'ORDER#{entity.order_date}#{entity.order_id}',

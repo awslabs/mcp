@@ -437,6 +437,7 @@ class Jinja2Generator(BaseGenerator):
         # Deduplicate: remove sk_params that already appear in pk_params (e.g., same field in both templates)
         pk_param_set = set(processed_config['pk_params'])
         processed_config['sk_params'] = [p for p in sk_params_raw if p not in pk_param_set]
+        processed_config['sk_key_fields'] = sk_params_raw
 
         # Check if PK/SK are pure numeric field references
         processed_config['pk_is_numeric'] = self._check_template_is_pure_numeric(

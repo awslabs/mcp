@@ -1,12 +1,14 @@
 # Auto-generated entities
 from __future__ import annotations
 
-from base_repository import ConfigurableEntity, EntityConfig, KeyType
+from base_repository import ConfigurableEntity, EntityConfig, KeyType, _reject_key_delimiter
 
 
 # User Entity Configuration
 USER_CONFIG = EntityConfig(
     entity_type='USER',
+    pk_fields=('user_id',),
+    sk_fields=(),
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: 'PROFILE',
@@ -38,75 +40,91 @@ class User(ConfigurableEntity):
     @classmethod
     def build_gsi_pk_for_lookup_status_index(cls, status) -> KeyType:
         """Build GSI partition key for StatusIndex lookup operations"""
+        _reject_key_delimiter((status,))
         return f'STATUS#{status}'
 
     @classmethod
     def build_gsi_sk_for_lookup_status_index(cls, last_active) -> KeyType:
         """Build GSI sort key for StatusIndex lookup operations"""
+        _reject_key_delimiter((last_active,))
         return f'{last_active}'
 
     @classmethod
     def build_gsi_pk_for_lookup_location_index(cls, country) -> KeyType:
         """Build GSI partition key for LocationIndex lookup operations"""
+        _reject_key_delimiter((country,))
         return f'COUNTRY#{country}'
 
     @classmethod
     def build_gsi_sk_for_lookup_location_index(cls, city) -> KeyType:
         """Build GSI sort key for LocationIndex lookup operations"""
+        _reject_key_delimiter((city,))
         return f'CITY#{city}'
 
     @classmethod
     def build_gsi_pk_for_lookup_engagement_index(cls, engagement_level) -> KeyType:
         """Build GSI partition key for EngagementIndex lookup operations"""
+        _reject_key_delimiter((engagement_level,))
         return f'ENGAGEMENT#{engagement_level}'
 
     @classmethod
     def build_gsi_sk_for_lookup_engagement_index(cls, session_count) -> KeyType:
         """Build GSI sort key for EngagementIndex lookup operations"""
+        _reject_key_delimiter((session_count,))
         return session_count
 
     @classmethod
     def build_gsi_pk_for_lookup_age_group_index(cls, age_group) -> KeyType:
         """Build GSI partition key for AgeGroupIndex lookup operations"""
+        _reject_key_delimiter((age_group,))
         return f'AGE_GROUP#{age_group}'
 
     @classmethod
     def build_gsi_sk_for_lookup_age_group_index(cls, signup_date) -> KeyType:
         """Build GSI sort key for AgeGroupIndex lookup operations"""
+        _reject_key_delimiter((signup_date,))
         return f'{signup_date}'
 
     # GSI Key Builder Instance Methods
 
     def build_gsi_pk_status_index(self) -> KeyType:
         """Build GSI partition key for StatusIndex from entity instance"""
+        _reject_key_delimiter((self.status,))
         return f'STATUS#{self.status}'
 
     def build_gsi_sk_status_index(self) -> KeyType:
         """Build GSI sort key for StatusIndex from entity instance"""
+        _reject_key_delimiter((self.last_active,))
         return f'{self.last_active}'
 
     def build_gsi_pk_location_index(self) -> KeyType:
         """Build GSI partition key for LocationIndex from entity instance"""
+        _reject_key_delimiter((self.country,))
         return f'COUNTRY#{self.country}'
 
     def build_gsi_sk_location_index(self) -> KeyType:
         """Build GSI sort key for LocationIndex from entity instance"""
+        _reject_key_delimiter((self.city,))
         return f'CITY#{self.city}'
 
     def build_gsi_pk_engagement_index(self) -> KeyType:
         """Build GSI partition key for EngagementIndex from entity instance"""
+        _reject_key_delimiter((self.engagement_level,))
         return f'ENGAGEMENT#{self.engagement_level}'
 
     def build_gsi_sk_engagement_index(self) -> KeyType:
         """Build GSI sort key for EngagementIndex from entity instance"""
+        _reject_key_delimiter((self.session_count,))
         return self.session_count
 
     def build_gsi_pk_age_group_index(self) -> KeyType:
         """Build GSI partition key for AgeGroupIndex from entity instance"""
+        _reject_key_delimiter((self.age_group,))
         return f'AGE_GROUP#{self.age_group}'
 
     def build_gsi_sk_age_group_index(self) -> KeyType:
         """Build GSI sort key for AgeGroupIndex from entity instance"""
+        _reject_key_delimiter((self.signup_date,))
         return f'{self.signup_date}'
 
     # GSI Prefix Helper Methods

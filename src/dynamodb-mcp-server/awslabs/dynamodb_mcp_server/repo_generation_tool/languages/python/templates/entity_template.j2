@@ -1,6 +1,8 @@
 # {{ entity_name }} Entity Configuration
 {{ entity_name.upper() }}_CONFIG = EntityConfig(
     entity_type="{{ entity_config.entity_type }}",
+    pk_fields=({% for name in entity_config.pk_params %}"{{ name }}", {% endfor %}),
+    sk_fields=({% for name in entity_config.sk_key_fields %}"{{ name }}", {% endfor %}),
     {% if entity_config.pk_is_numeric -%}
     pk_builder=lambda entity: entity.{{ entity_config.pk_params[0] }},
     {%- else -%}
@@ -70,14 +72,17 @@ class {{ entity_name }}(ConfigurableEntity):
 
         Returns tuple of key values in order: ({{ gsi_mapping.pk_params | join(', ') }})
         """
+        _reject_key_delimiter(({% for name in gsi_mapping.pk_params %}{{ name }}, {% endfor %}))
         return ({% for tmpl in gsi_mapping.pk_templates %}f"{{ tmpl }}"{{ ", " if not loop.last else ("," if loop.length == 1 else "") }}{% endfor %})
     {%- elif gsi_mapping.pk_is_numeric -%}
     def build_gsi_pk_for_lookup_{{ gsi_mapping.safe_name }}(cls{% if gsi_mapping.pk_params | length > 0 %}, {{ gsi_mapping.pk_params | join(', ') }}{% endif %}) -> KeyType:
         """Build GSI partition key for {{ gsi_mapping.name }} lookup operations"""
+        _reject_key_delimiter(({% for name in gsi_mapping.pk_params %}{{ name }}, {% endfor %}))
         return {{ gsi_mapping.pk_params[0] }}
     {%- else -%}
     def build_gsi_pk_for_lookup_{{ gsi_mapping.safe_name }}(cls{% if gsi_mapping.pk_params | length > 0 %}, {{ gsi_mapping.pk_params | join(', ') }}{% endif %}) -> KeyType:
         """Build GSI partition key for {{ gsi_mapping.name }} lookup operations"""
+        _reject_key_delimiter(({% for name in gsi_mapping.pk_params %}{{ name }}, {% endfor %}))
         return f"{{ gsi_mapping.pk_template }}"
     {%- endif %}
 
@@ -89,14 +94,17 @@ class {{ entity_name }}(ConfigurableEntity):
 
         Returns tuple of key values in order: ({{ gsi_mapping.sk_params | join(', ') }})
         """
+        _reject_key_delimiter(({% for name in gsi_mapping.sk_params %}{{ name }}, {% endfor %}))
         return ({% for tmpl in gsi_mapping.sk_templates %}f"{{ tmpl }}"{{ ", " if not loop.last else ("," if loop.length == 1 else "") }}{% endfor %})
     {%- elif gsi_mapping.sk_is_numeric -%}
     def build_gsi_sk_for_lookup_{{ gsi_mapping.safe_name }}(cls{% if gsi_mapping.sk_params | length > 0 %}, {{ gsi_mapping.sk_params | join(', ') }}{% endif %}) -> KeyType:
         """Build GSI sort key for {{ gsi_mapping.name }} lookup operations"""
+        _reject_key_delimiter(({% for name in gsi_mapping.sk_params %}{{ name }}, {% endfor %}))
         return {{ gsi_mapping.sk_params[0] }}
     {%- else -%}
     def build_gsi_sk_for_lookup_{{ gsi_mapping.safe_name }}(cls{% if gsi_mapping.sk_params | length > 0 %}, {{ gsi_mapping.sk_params | join(', ') }}{% endif %}) -> KeyType:
         """Build GSI sort key for {{ gsi_mapping.name }} lookup operations"""
+        _reject_key_delimiter(({% for name in gsi_mapping.sk_params %}{{ name }}, {% endfor %}))
         return f"{{ gsi_mapping.sk_template }}"
     {%- endif %}
     {%- endif %}
@@ -111,14 +119,17 @@ class {{ entity_name }}(ConfigurableEntity):
 
         Returns tuple of key values in order: ({{ gsi_mapping.pk_params | join(', ') }})
         """
+        _reject_key_delimiter(({% for name in gsi_mapping.pk_params %}self.{{ name }}, {% endfor %}))
         return ({% for tmpl in gsi_mapping.pk_templates %}f"{{ tmpl | substitute_self_params(gsi_mapping.pk_params) }}"{{ ", " if not loop.last else ("," if loop.length == 1 else "") }}{% endfor %})
     {%- elif gsi_mapping.pk_is_numeric -%}
     def build_gsi_pk_{{ gsi_mapping.safe_name }}(self) -> KeyType:
         """Build GSI partition key for {{ gsi_mapping.name }} from entity instance"""
+        _reject_key_delimiter(({% for name in gsi_mapping.pk_params %}self.{{ name }}, {% endfor %}))
         return self.{{ gsi_mapping.pk_params[0] }}
     {%- else -%}
     def build_gsi_pk_{{ gsi_mapping.safe_name }}(self) -> KeyType:
         """Build GSI partition key for {{ gsi_mapping.name }} from entity instance"""
+        _reject_key_delimiter(({% for name in gsi_mapping.pk_params %}self.{{ name }}, {% endfor %}))
         return f"{{ gsi_mapping.pk_template | substitute_self_params(gsi_mapping.pk_params) }}"
     {%- endif %}
 
@@ -129,14 +140,17 @@ class {{ entity_name }}(ConfigurableEntity):
 
         Returns tuple of key values in order: ({{ gsi_mapping.sk_params | join(', ') }})
         """
+        _reject_key_delimiter(({% for name in gsi_mapping.sk_params %}self.{{ name }}, {% endfor %}))
         return ({% for tmpl in gsi_mapping.sk_templates %}f"{{ tmpl | substitute_self_params(gsi_mapping.sk_params) }}"{{ ", " if not loop.last else ("," if loop.length == 1 else "") }}{% endfor %})
     {%- elif gsi_mapping.sk_is_numeric -%}
     def build_gsi_sk_{{ gsi_mapping.safe_name }}(self) -> KeyType:
         """Build GSI sort key for {{ gsi_mapping.name }} from entity instance"""
+        _reject_key_delimiter(({% for name in gsi_mapping.sk_params %}self.{{ name }}, {% endfor %}))
         return self.{{ gsi_mapping.sk_params[0] }}
     {%- else -%}
     def build_gsi_sk_{{ gsi_mapping.safe_name }}(self) -> KeyType:
         """Build GSI sort key for {{ gsi_mapping.name }} from entity instance"""
+        _reject_key_delimiter(({% for name in gsi_mapping.sk_params %}self.{{ name }}, {% endfor %}))
         return f"{{ gsi_mapping.sk_template | substitute_self_params(gsi_mapping.sk_params) }}"
     {%- endif %}
     {%- endif %}
