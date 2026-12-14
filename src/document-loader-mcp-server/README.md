@@ -20,11 +20,11 @@ This MCP server provides tools to parse and extract content from various documen
 1. Install `uv` from [Astral](https://docs.astral.sh/uv/getting-started/installation/) or the [GitHub README](https://github.com/astral-sh/uv#installation)
 2. Install Python 3.10 or newer using `uv python install 3.10` (or a more recent version)
 
-### Optional: Slide Image Extraction
+### Optional: Slide Image Extraction and Legacy Office Files
 
-The `extract_slides_as_images` tool requires external system packages:
+The `extract_slides_as_images` tool, and `read_document` for legacy binary `.doc` and `.ppt` files, require external system packages:
 
-- **LibreOffice** (for PPTX/PPT → PDF conversion):
+- **LibreOffice** (for PPTX/PPT → PDF conversion, and DOC/PPT → DOCX/PPTX conversion before reading):
   - Ubuntu/Debian: `sudo apt install libreoffice`
   - macOS: `brew install --cask libreoffice`
   - Windows: [Download from libreoffice.org](https://www.libreoffice.org/download/)
@@ -63,7 +63,7 @@ For global configuration, edit `~/.kiro/settings/mcp.json`. For project-specific
 
 ## Available Tools
 
-- `read_document`: Extract content from various document formats by specifying file_path and file_type ('pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt')
+- `read_document`: Extract content from various document formats by specifying file_path and file_type ('pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt'). Legacy binary `.doc` and `.ppt` files are converted with [LibreOffice](https://www.libreoffice.org/) first, so reading them requires LibreOffice
 - `read_image`: Load image files for LLM viewing and analysis
 - `extract_slides_as_images`: Extract slides/pages as individual PNG images from PPTX, PPT, or PDF files. Requires [LibreOffice](https://www.libreoffice.org/) (for PPTX/PPT) and [poppler-utils](https://poppler.freedesktop.org/) (for PDF-to-image rendering)
 

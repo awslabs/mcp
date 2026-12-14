@@ -300,12 +300,42 @@ def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None
     return text_content.strip()
 
 
+# Legacy binary Office files are OLE2 compound files, which start with this signature.
+_OLE2_SIGNATURE = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
+# markitdown has no reader for binary Word and PowerPoint files, so soffice converts them
+# to the OOXML format first. Binary Excel files are left to markitdown, which reads them.
+_LEGACY_OFFICE_TARGETS = {'.doc': 'docx', '.ppt': 'pptx'}
+
+
+def _legacy_office_target(file_path: str) -> Optional[str]:
+    """Return the format soffice must convert a legacy binary Office file to, else None.
+
+    A file named .doc or .ppt that is not an OLE2 file, such as a renamed DOCX, is
+    left to markitdown as before.
+    """
+    target = _LEGACY_OFFICE_TARGETS.get(Path(file_path).suffix.lower())
+    if target is None:
+        return None
+    with open(file_path, 'rb') as f:
+        if f.read(len(_OLE2_SIGNATURE)) != _OLE2_SIGNATURE:
+            return None
+    return target
+
+
 def _convert_document_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> str:
     """Synchronous document conversion for thread pool execution."""
     _check_cancelled(cancel)
-    md = MarkItDown()
-    result = md.convert(file_path)
-    return result.text_content
+    target = _legacy_office_target(file_path)
+    if target is None:
+        return MarkItDown().convert(file_path).text_content
+
+    temp_dir = tempfile.mkdtemp(prefix='docloader_soffice_')
+    try:
+        converted_path = _convert_with_soffice(file_path, temp_dir, target, cancel=cancel)
+        _check_cancelled(cancel)
+        return MarkItDown().convert(converted_path).text_content
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def _load_image_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> Image:
@@ -423,6 +453,24 @@ async def _convert_with_markitdown(
         return DocumentReadResponse(
             status='error', content='', file_path=file_path, error_message=validation_error
         )
+
+    try:
+        needs_soffice = _legacy_office_target(file_path) is not None
+    except OSError as e:
+        error_msg = f'Error reading {file_type} {file_path}: {str(e)}'
+        logger.error(error_msg)
+        await ctx.error(error_msg)
+        return DocumentReadResponse(
+            status='error', content='', file_path=file_path, error_message=error_msg
+        )
+    if needs_soffice:
+        soffice_error = _check_soffice_available(
+            f'read legacy {Path(file_path).suffix.lower()} files'
+        )
+        if soffice_error:
+            return DocumentReadResponse(
+                status='error', content='', file_path=file_path, error_message=soffice_error
+            )
 
     try:
         # Run conversion in thread pool with timeout
@@ -625,7 +673,7 @@ def _find_soffice() -> Optional[str]:
     return None
 
 
-def _check_soffice_available() -> Optional[str]:
+def _check_soffice_available(purpose: str = 'use slide image extraction') -> Optional[str]:
     """Check if LibreOffice/OpenOffice soffice binary is available.
 
     Returns None if available, or an error message string if not.
@@ -633,7 +681,7 @@ def _check_soffice_available() -> Optional[str]:
     if _find_soffice() is None:
         return (
             'LibreOffice/OpenOffice (soffice) is not installed or not found. '
-            'Install it to use slide image extraction:\n'
+            f'Install it to {purpose}:\n'
             '- Ubuntu/Debian: sudo apt install libreoffice\n'
             '- macOS: brew install --cask libreoffice\n'
             '- Windows: https://www.libreoffice.org/download/'
@@ -690,8 +738,20 @@ def _convert_to_pdf_with_soffice(
     timeout_seconds: Optional[int] = None,
     cancel: Optional[_CancelToken] = None,
 ) -> str:
-    """Convert a PPTX file to PDF using LibreOffice/OpenOffice headless mode.
+    """Convert a PPTX file to PDF using LibreOffice/OpenOffice headless mode."""
+    return _convert_with_soffice(file_path, temp_dir, 'pdf', timeout_seconds, cancel)
 
+
+def _convert_with_soffice(
+    file_path: str,
+    temp_dir: str,
+    target_format: str,
+    timeout_seconds: Optional[int] = None,
+    cancel: Optional[_CancelToken] = None,
+) -> str:
+    """Convert a file to ``target_format`` using LibreOffice/OpenOffice headless mode.
+
+    ``target_format`` is a file extension without the dot, such as 'pdf' or 'docx'.
     soffice runs in its own process group. If it exceeds ``timeout_seconds`` or
     ``cancel`` fires, the whole process tree is killed, including processes
     soffice started, before TimeoutExpired or WorkCancelledError is raised.
@@ -705,7 +765,7 @@ def _convert_to_pdf_with_soffice(
         soffice_path,
         '--headless',
         '--convert-to',
-        'pdf',
+        target_format,
         file_path,
         '--outdir',
         temp_dir,
@@ -737,11 +797,12 @@ def _convert_to_pdf_with_soffice(
         raise
     if proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, cmd, output=stdout, stderr=stderr)
-    pdf_filename = Path(file_path).stem + '.pdf'
-    pdf_path = os.path.join(temp_dir, pdf_filename)
-    if not os.path.isfile(pdf_path):
-        raise FileNotFoundError(f'PDF file not found after soffice conversion: {pdf_path}')
-    return pdf_path
+    output_path = os.path.join(temp_dir, f'{Path(file_path).stem}.{target_format}')
+    if not os.path.isfile(output_path):
+        raise FileNotFoundError(
+            f'{target_format.upper()} file not found after soffice conversion: {output_path}'
+        )
+    return output_path
 
 
 class UnsafeOutputPathError(PermissionError):

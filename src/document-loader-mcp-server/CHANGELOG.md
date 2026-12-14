@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `read_document` now reads legacy binary Word (`.doc`) and PowerPoint (`.ppt`)
+  files. markitdown has no reader for them, so every such file failed with
+  "No converter attempted a conversion". They are now converted to DOCX or PPTX
+  with LibreOffice (soffice) and then read. Without LibreOffice, the error says
+  that it is needed. `.doc` and `.ppt` files that are really DOCX or PPTX are
+  read as before (#5313).
 - `read_document` now says when a PDF needs a password to open. It used to
   return `Error reading PDF file <path>: ` with nothing after the colon.
   PDFs that only restrict copying or printing are read as before.
