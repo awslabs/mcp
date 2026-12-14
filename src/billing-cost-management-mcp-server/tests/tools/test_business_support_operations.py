@@ -1065,7 +1065,7 @@ class TestSqlOffload:
 
         MCP_FORCE_SQL is read once at import into FORCE_SQL_CONVERSION, so the flag
         itself is patched; the session database is pointed at tmp_path so the test
-        can read the stored table back without touching the shared sessions folder.
+        can read the stored table back without using the process's session directory.
         """
         with (
             patch.object(sql_utils, 'FORCE_SQL_CONVERSION', True),
