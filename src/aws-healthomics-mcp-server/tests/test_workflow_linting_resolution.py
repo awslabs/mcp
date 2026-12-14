@@ -268,3 +268,62 @@ class TestLintWorkflowBundleResolution:
         assert 'error' in result
         assert 'traversal' in result['error']
         mock_get_linter.return_value.lint_workflow_bundle.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_s3_prefix_with_nested_directory_marker_materializes_bundle(self):
+        """S3 prefixes with nested directory placeholder keys ('tasks/') do not collide on disk."""
+        import subprocess
+
+        ctx = AsyncMock()
+        mock_s3 = MagicMock()
+        mock_session = MagicMock()
+        mock_session.client.return_value = mock_s3
+
+        mock_paginator = MagicMock()
+        mock_s3.get_paginator.return_value = mock_paginator
+        mock_paginator.paginate.return_value = [
+            {
+                'Contents': [
+                    {'Key': 'workflows/mywf/', 'Size': 0},
+                    {'Key': 'workflows/mywf/main.wdl', 'Size': len(SAMPLE_WDL)},
+                    {'Key': 'workflows/mywf/tasks/', 'Size': 0},
+                    {'Key': 'workflows/mywf/tasks/sub.wdl', 'Size': 25},
+                ]
+            }
+        ]
+
+        objects = {
+            'workflows/mywf/main.wdl': SAMPLE_WDL.encode('utf-8'),
+            'workflows/mywf/tasks/': b'',
+            'workflows/mywf/tasks/sub.wdl': b'version 1.0\ntask Sub { }',
+        }
+        mock_s3.get_object.side_effect = lambda Bucket, Key: {
+            'Body': MagicMock(read=MagicMock(return_value=objects[Key]))
+        }
+
+        fake_proc = subprocess.CompletedProcess(
+            args=['miniwdl'], returncode=0, stdout='valid', stderr=''
+        )
+
+        with (
+            patch(
+                'awslabs.aws_healthomics_mcp_server.utils.aws_utils.get_aws_session',
+                return_value=mock_session,
+            ),
+            patch(
+                'awslabs.aws_healthomics_mcp_server.tools.workflow_linting._run_wdl_check',
+                return_value=fake_proc,
+            ) as mock_run_wdl_check,
+        ):
+            result = await lint_workflow_bundle(
+                ctx=ctx,
+                workflow_files='s3://my-bucket/workflows/mywf/',
+                workflow_format='wdl',
+                main_workflow_file='main.wdl',
+            )
+
+        assert result['status'] == 'success'
+        assert result['files_processed'] == ['main.wdl', 'tasks/sub.wdl']
+        mock_run_wdl_check.assert_called_once()
+        fetched_keys = [call.kwargs['Key'] for call in mock_s3.get_object.call_args_list]
+        assert fetched_keys == ['workflows/mywf/main.wdl', 'workflows/mywf/tasks/sub.wdl']
