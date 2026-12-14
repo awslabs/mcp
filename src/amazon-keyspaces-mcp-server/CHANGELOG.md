@@ -18,3 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Initial project setup
+
+### Fixed
+
+- `describeTable` now reports the table's partition key and clustering columns, and
+  `analyzeQueryPerformance` uses them to detect full table scans and missing key filters
