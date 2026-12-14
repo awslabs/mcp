@@ -23,6 +23,7 @@ from awslabs.aws_transform_mcp_server.guidance_nudge import job_needs_check
 from awslabs.aws_transform_mcp_server.tool_utils import (
     READ_ONLY,
     error_result,
+    extract_job_status,
     failure_result,
     success_result,
 )
@@ -266,7 +267,7 @@ class JobStatusHandler:
                     f'jobId="{jobId}") for details.',
                 )
 
-            job_status = job.get('status', 'UNKNOWN') if isinstance(job, dict) else 'UNKNOWN'
+            job_status = extract_job_status(job) or 'UNKNOWN'
             is_terminal = job_status in _TERMINAL_JOB_STATUSES
 
             pending_tasks = _extract_pending_tasks(tasks)

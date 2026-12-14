@@ -56,8 +56,7 @@ class TestCreateJob:
                 'job': {
                     'jobId': 'job-001',
                     'jobName': 'Migration',
-                    'status': 'EXECUTING',
-                    'statusDetails': {'status': 'RUNNING'},
+                    'statusDetails': {'status': 'EXECUTING'},
                     'workspaceId': 'ws-1',
                 }
             },  # GetJob (poll)
@@ -74,7 +73,7 @@ class TestCreateJob:
         parsed = _parse(result)
 
         assert parsed['success'] is True
-        assert parsed['data']['job']['statusDetails']['status'] == 'RUNNING'
+        assert parsed['data']['job']['statusDetails']['status'] == 'EXECUTING'
         assert parsed['data']['job']['jobId'] == 'job-001'
         assert mock_fes.call_count == 4
 
@@ -94,6 +93,78 @@ class TestCreateJob:
             'jobId': 'job-001',
         }
         assert calls[3][0][0] == 'ListMessages'
+
+    @patch(f'{_MOD}.asyncio.sleep', new_callable=AsyncMock)
+    @patch(f'{_MOD}.call_transform_api', new_callable=AsyncMock)
+    @patch(f'{_MOD}.is_fes_available', return_value=True)
+    async def test_waits_while_job_is_starting(
+        self, _mock_configured, mock_fes, mock_sleep, handler, ctx
+    ):
+        """create_job keeps polling GetJob while statusDetails.status is transitional."""
+        mock_fes.side_effect = [
+            {'jobId': 'job-001'},  # CreateJob
+            {},  # StartJob
+            {'job': {'jobId': 'job-001', 'statusDetails': {'status': 'CREATED'}}},
+            {'job': {'jobId': 'job-001', 'statusDetails': {'status': 'STARTING'}}},
+            {'job': {'jobId': 'job-001', 'statusDetails': {'status': 'ASSESSING'}}},
+            {'job': {'jobId': 'job-001', 'statusDetails': {'status': 'PLANNING'}}},
+            {'messageIds': []},  # ListMessages
+        ]
+
+        result = await handler.create_job(
+            ctx,
+            workspaceId='ws-1',
+            jobName='Migration',
+            objective='Migrate code',
+            intent='modernize',
+        )
+        parsed = _parse(result)
+
+        assert parsed['success'] is True
+        assert parsed['data']['job']['statusDetails']['status'] == 'PLANNING'
+        ops = [c[0][0] for c in mock_fes.call_args_list]
+        assert ops == [
+            'CreateJob',
+            'StartJob',
+            'GetJob',
+            'GetJob',
+            'GetJob',
+            'GetJob',
+            'ListMessages',
+        ]
+        assert mock_sleep.await_count == 3
+
+    @patch(f'{_MOD}._POLL_MAX_WAIT', 9)
+    @patch(f'{_MOD}.asyncio.sleep', new_callable=AsyncMock)
+    @patch(f'{_MOD}.call_transform_api', new_callable=AsyncMock)
+    @patch(f'{_MOD}.is_fes_available', return_value=True)
+    async def test_stops_polling_at_max_wait(
+        self, _mock_configured, mock_fes, mock_sleep, handler, ctx
+    ):
+        """A job still STARTING at the wait limit is returned as STARTING."""
+        starting = {'job': {'jobId': 'job-001', 'statusDetails': {'status': 'STARTING'}}}
+        mock_fes.side_effect = [
+            {'jobId': 'job-001'},  # CreateJob
+            {},  # StartJob
+            starting,
+            starting,
+            starting,
+            {'messageIds': []},  # ListMessages
+        ]
+
+        result = await handler.create_job(
+            ctx,
+            workspaceId='ws-1',
+            jobName='Migration',
+            objective='Migrate code',
+            intent='modernize',
+        )
+        parsed = _parse(result)
+
+        assert parsed['success'] is True
+        assert parsed['data']['job']['statusDetails']['status'] == 'STARTING'
+        ops = [c[0][0] for c in mock_fes.call_args_list]
+        assert ops.count('GetJob') == 3
 
     @patch(f'{_MOD}.is_fes_available', return_value=False)
     async def test_not_configured(self, _mock_configured, handler, ctx):

@@ -27,11 +27,11 @@ from awslabs.aws_healthomics_mcp_server.utils.aws_utils import (
 from awslabs.aws_healthomics_mcp_server.utils.content_resolver import resolve_single_content
 from awslabs.aws_healthomics_mcp_server.utils.error_utils import handle_tool_error
 from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
-    LocalFileAccessDisabledError,
     require_local_output_access,
 )
 from awslabs.aws_healthomics_mcp_server.utils.path_utils import write_zip_to_local
 from awslabs.aws_healthomics_mcp_server.utils.s3_utils import write_zip_to_s3
+from awslabs.aws_healthomics_mcp_server.utils.zip_entry_names import validate_zip_entry_names
 from botocore.exceptions import ClientError, NoCredentialsError
 from loguru import logger
 from mcp.server.mcpserver import Context
@@ -47,7 +47,7 @@ async def package_workflow(
     ctx: Context,
     main_file_content: str = Field(
         ...,
-        description='Content of the main workflow file. Accepts inline content, a local file path, or an S3 URI (s3://bucket/key). Local file paths are supported only when the server runs over stdio.',
+        description='Content of the main workflow file. Accepts inline content, a local file path, or an S3 URI (s3://bucket/key). Local file paths are supported only when the server runs over stdio, inside the allowed folders (HEALTHOMICS_ALLOWED_LOCAL_DIRS).',
     ),
     main_file_name: str = Field(
         'main.wdl',
@@ -55,7 +55,7 @@ async def package_workflow(
     ),
     additional_files: Optional[Dict[str, str]] = Field(
         None,
-        description='Dictionary of additional files (filename: content). Values accept inline content, local file paths, or S3 URIs. Local file paths are supported only when the server runs over stdio.',
+        description='Dictionary of additional files (filename: content). Values accept inline content, local file paths, or S3 URIs. Local file paths are supported only when the server runs over stdio, inside the allowed folders (HEALTHOMICS_ALLOWED_LOCAL_DIRS).',
     ),
     output_path: Optional[str] = Field(
         default=None,
@@ -63,7 +63,7 @@ async def package_workflow(
             'Optional file path or S3 URI (s3://bucket/key) where the ZIP output '
             'will be written. When provided, the response contains only summary '
             'metadata instead of the full base64-encoded ZIP content. Local file paths are '
-            'supported only when the server runs over stdio.'
+            'supported only when the server runs over stdio, inside the allowed folders (HEALTHOMICS_ALLOWED_LOCAL_DIRS).'
         ),
     ),
     expected_bucket_owner: Optional[str] = Field(
@@ -93,9 +93,21 @@ async def package_workflow(
     """
     try:
         try:
-            require_local_output_access(output_path)
-        except LocalFileAccessDisabledError as e:
+            require_local_output_access(output_path, required_suffix='.zip')
+        except ValueError as e:
+            # LocalFileAccessDisabledError, LocalPathNotAllowedError, or a bad path.
             return json.dumps(await handle_tool_error(ctx, e, 'Error writing packaged workflow'))
+
+        # Check the ZIP entry names before reading any content or calling S3.
+        try:
+            if additional_files and main_file_name in additional_files:
+                raise ValueError(
+                    f'additional_files key {main_file_name[:100]!r} is the same as '
+                    'main_file_name, so it would replace the main file in the ZIP'
+                )
+            validate_zip_entry_names([main_file_name, *(additional_files or {})])
+        except ValueError as e:
+            return await handle_tool_error(ctx, e, 'Error packaging workflow')
 
         try:
             resolved_main = await resolve_single_content(main_file_content, mode='text')
@@ -112,8 +124,11 @@ async def package_workflow(
             except (ValueError, FileNotFoundError, PermissionError) as e:
                 return await handle_tool_error(ctx, e, 'Error resolving additional file content')
 
-        # Create ZIP file
-        zip_data = create_zip_file(files)
+        # Create ZIP file (checks the entry names again)
+        try:
+            zip_data = create_zip_file(files)
+        except ValueError as e:
+            return await handle_tool_error(ctx, e, 'Error packaging workflow')
 
         # If output_path is provided, write ZIP to the specified destination
         if output_path is not None:
