@@ -1063,7 +1063,11 @@ class TestExecuteQueryPlanCheck:
     def test_literal_only_url_upload_writes_when_run_without_the_check(self, tmp_path, template):
         """Positive control for test_plan_check_does_not_run_literal_only_io_calls."""
         engine = self._engine_with_real_session()
-        engine._session.sql(template.format(target=tmp_path / 'upload')).collect()
+        session = engine._session
+        assert session is not None
+        result = session.sql(template.format(target=tmp_path / 'upload'))
+        assert result is not None
+        result.collect()
         assert any(path.is_file() for path in tmp_path.rglob('*'))
 
     def test_url_upload_query_writes_when_run_without_the_check(self, tmp_path):
@@ -1075,7 +1079,11 @@ class TestExecuteQueryPlanCheck:
         engine = self._engine_with_real_session()
         target = tmp_path / 'upload'
         query = f"SELECT (SELECT max(length(url_upload(a, '{target}'))) FROM t) AS m"
-        engine._session.sql(query).collect()
+        session = engine._session
+        assert session is not None
+        result = session.sql(query)
+        assert result is not None
+        result.collect()
         assert any(path.is_file() for path in tmp_path.rglob('*'))
 
     def test_string_literal_that_looks_like_io_call_is_rejected(self):
