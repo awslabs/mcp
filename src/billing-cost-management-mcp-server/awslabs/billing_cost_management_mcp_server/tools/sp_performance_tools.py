@@ -127,7 +127,7 @@ RATE BASIS (all three operations):
   by subtracting other Cost Explorer figures.
 
 SORTING (sort_by; get_savings_plans_coverage and get_savings_plans_utilization_details):
-- An object (or JSON string) `{"Key": "...", "SortOrder": "ASCENDING" or "DESCENDING"}`.
+- An object `{"Key": "...", "SortOrder": "ASCENDING" or "DESCENDING"}`.
 - Order of operations: the API sorts every matching item by the key first, then pages;
   max_items=N keeps the first N of that sorted order. So sort_by + max_items=N returns the
   top N items by the key across everything that matches, not N arbitrary items sorted
@@ -175,7 +175,9 @@ get_savings_plans_utilization is not paginated and takes neither parameter):
   `total` is returned only when the whole query came back in one page. It is omitted from a
   multi-page, partial, or next_token continuation result; for the overall figure over the same
   window, use the `total` of get_savings_plans_utilization. Coverage has no `total`; the
-  GetSavingsPlansCoverage API does not return one.""",
+  GetSavingsPlansCoverage API does not return one.
+
+`metrics`, `group_by`, `filter`, `sort_by`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def sp_performance(
     ctx: Context,
@@ -198,15 +200,15 @@ async def sp_performance(
         start_date: Start date in YYYY-MM-DD format (inclusive). Defaults to 30 days ago if not provided. Must be within the last 13 months.
         end_date: End date in YYYY-MM-DD format (exclusive). Defaults to today if not provided. Savings Plans data for the last 2-3 days (counting today) is not processed yet: a start_date in those days returns a DataUnavailableException, and a window reaching into them leaves them out.
         granularity: Time granularity of the data (DAILY, MONTHLY or HOURLY). Defaults to DAILY. HOURLY needs the Cost Explorer hourly granularity opt-in and start_date and end_date in YYYY-MM-DDTHH:MM:SSZ format (YYYY-MM-DD dates return a ValidationException), so pass both dates explicitly with HOURLY. For coverage, ignored when group_by is provided (granularity and group_by are mutually exclusive).
-        metrics: Metrics to retrieve, as a list or a JSON string. For coverage, only 'SpendCoveredBySavingsPlans' is valid.
-        group_by: Optional grouping of results as a list or a JSON string. For coverage, supports SERVICE, REGION, or INSTANCE_TYPE_FAMILY (NOT LINKED_ACCOUNT). Each entry is {"Type": ..., "Key": ...}; there is no "Value" field.
-        filter: Optional filter to apply to the results as an object or a JSON string. Coverage filter dimensions: LINKED_ACCOUNT, REGION, SERVICE, INSTANCE_TYPE_FAMILY. And needs >=2 operands; for one condition pass the leaf object directly. Values are case-sensitive; see FILTER VALUES in the tool description.
+        metrics: Metrics to retrieve, as a list. For coverage, only 'SpendCoveredBySavingsPlans' is valid.
+        group_by: Optional grouping of results as a list. For coverage, supports SERVICE, REGION, or INSTANCE_TYPE_FAMILY (NOT LINKED_ACCOUNT). Each entry is {"Type": ..., "Key": ...}; there is no "Value" field.
+        filter: Optional filter to apply to the results as an object. Coverage filter dimensions: LINKED_ACCOUNT, REGION, SERVICE, INSTANCE_TYPE_FAMILY. And needs >=2 operands; for one condition pass the leaf object directly. Values are case-sensitive; see FILTER VALUES in the tool description.
         max_items: Total number of items to return across all pages. Omit it to fetch every
             page. Coverage and utilization details only. With sort_by, these are the first N
             items in the requested SortOrder (the top N), not N items sorted afterwards.
         next_token: The pagination.next_token from a previous response; continue with otherwise
             identical parameters. Coverage and utilization details only.
-        sort_by: Optional sort as an object or a JSON string, e.g. {"Key": "CoveragePercentage", "SortOrder": "ASCENDING"}.
+        sort_by: Optional sort as an object, e.g. {"Key": "CoveragePercentage", "SortOrder": "ASCENDING"}.
             Applied before max_items, so sort_by + max_items=N returns the top N.
             Coverage and utilization details only (ignored by get_savings_plans_utilization);
             the valid keys differ per operation (see SORTING).

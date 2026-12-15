@@ -158,11 +158,13 @@ passing `pagination.next_token` back as `next_token`, or say in the answer that 
 partial. `pagination.items_returned` counts the items in this response, not every item that exists.
 
 Example 1: {}
-Example 2 (filter by type): {"billing_view_types": "[\\"PRIMARY\\", \\"CUSTOM\\"]"}
+Example 2 (filter by type): {"billing_view_types": ["PRIMARY", "CUSTOM"]}
 Example 3 (filter by owner): {"owner_account_id": "123456789012"}
-Example 4 (filter by name): {"names": "[{\\"searchOption\\": \\"STARTS_WITH\\", \\"searchValue\\": \\"MyView\\"}]"}
+Example 4 (filter by name): {"names": [{"searchOption": "STARTS_WITH", "searchValue": "MyView"}]}
 Example 5 (time range covering all of January 2024): {"active_after_inclusive": "2024-01-01", "active_before_inclusive": "2024-01-31T23:59:59"}
-Example 6 (filter by ARNs): {"arns": "[\\"arn:aws:billing::123456789012:billingview/custom-view-abc123\\"]"}""",
+Example 6 (filter by ARNs): {"arns": ["arn:aws:billing::123456789012:billingview/custom-view-abc123"]}
+
+`arns`, `billing_view_types`, `names`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def list_billing_views(
     ctx: Context,
@@ -189,12 +191,12 @@ async def list_billing_views(
             Must be provided together with active_after_inclusive, later than it and in
             the same UTC calendar month. A date-only value means 00:00:00 of that day;
             use YYYY-MM-DDT23:59:59 to include the whole day.
-        arns: Optional list (or JSON string) of billing view ARNs to filter by.
+        arns: Optional list of billing view ARNs to filter by.
             Maximum 10 items.
-        billing_view_types: Optional list (or JSON string) of billing view types.
+        billing_view_types: Optional list of billing view types.
             Valid values: PRIMARY, BILLING_GROUP, CUSTOM, BILLING_TRANSFER,
             BILLING_TRANSFER_SHOWBACK.
-        names: Optional list (or JSON string) of StringSearch objects.
+        names: Optional list of StringSearch objects.
             Each object has searchOption (valid value: STARTS_WITH) and searchValue
             (1-128 characters). Fixed number of 1 item. The prefix match is case-sensitive.
         owner_account_id: Optional owner account ID to filter by (12-digit AWS account ID).

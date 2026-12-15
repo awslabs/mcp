@@ -37,6 +37,7 @@ from botocore import xform_name
 from botocore.exceptions import ClientError
 from fastmcp import Context, FastMCP
 from functools import lru_cache
+from pydantic import StrictInt
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 
@@ -71,9 +72,10 @@ This tool supports the following operations:
 7. get_idle_recommendations: Get idle resource recommendations across supported resource types
 
 Each call is scoped to one region (the `region` parameter) and one account, and can be
-narrowed with `filters`, a JSON array of {"name": ..., "values": [...]}.
-`account_ids` accepts at most ONE account ID, as a JSON array: '["123456789012"]' (a bare
-ID is accepted too). Two or more are rejected; make one call per account. Omit it to get
+narrowed with `filters`, a list of {"name": ..., "values": [...]}.
+`account_ids` accepts at most ONE account ID, as a list: ["123456789012"] (a bare
+ID is accepted too). Write the ID as a string: a number loses a leading zero.
+Two or more are rejected; make one call per account. Omit it to get
 the caller's own account. From an organization's management account or delegated
 administrator, set it to target a member account (or the management account).
 Accepted filter names:
@@ -107,8 +109,8 @@ Auto Scaling groups). The tool folds near-misses (e.g. `overprovisioned`, `findi
 the right spelling and echoes the result as `applied_filters`. If the API still rejects a
 filter, the error lists `valid_filters`.
 
-To look up specific resources, pass `resource_arns` as a JSON array of ARNs (e.g.
-'["arn:aws:ec2:us-east-1:123456789012:instance/i-0abc"]'). This is sent as the
+To look up specific resources, pass `resource_arns` as a list of ARNs (e.g.
+["arn:aws:ec2:us-east-1:123456789012:instance/i-0abc"]). This is sent as the
 operation's ARN parameter (instanceArns, autoScalingGroupArns, volumeArns, functionArns,
 serviceArns, or resourceArns for RDS and idle) so only those resources are returned,
 instead of paging the full list. All ARNs must be in one region; when `region` is
@@ -132,8 +134,8 @@ Its `filters` accept the filter names `Finding` (values: Idle, Unattached, Unuse
 `ResourceType`. Finding and ResourceType values are matched case-insensitively and
 normalized to the idle enum spelling (e.g. ebsvolume is sent as EBSVolume, idle as Idle).
 Idle results are sorted by estimated monthly savings after discounts, highest first, by
-default. To change it, pass `order_by` as a JSON object, e.g.
-'{"dimension": "SavingsValue", "order": "Asc"}' (dimension: SavingsValue or
+default. To change it, pass `order_by` as an object, e.g.
+{"dimension": "SavingsValue", "order": "Asc"} (dimension: SavingsValue or
 SavingsValueAfterDiscount; order: Asc or Desc). Only get_idle_recommendations accepts
 `order_by`.
 
@@ -153,10 +155,10 @@ or PublicPricing.
 
 EC2, Auto Scaling group, and RDS recommendations rank options within the current CPU
 architecture by default (cpuVendorArchitectures CURRENT). To get Graviton options, pass
-`cpu_vendor_architectures` as a JSON array, e.g. '["AWS_ARM64"]' (Graviton only). Values:
-CURRENT, AWS_ARM64. '["CURRENT", "AWS_ARM64"]' ranks both architectures in one pool and
+`cpu_vendor_architectures` as a list, e.g. ["AWS_ARM64"] (Graviton only). Values:
+CURRENT, AWS_ARM64. ["CURRENT", "AWS_ARM64"] ranks both architectures in one pool and
 still returns only the top options (usually all Graviton); to compare x86 with Graviton,
-make one call without the parameter and one with '["AWS_ARM64"]'. This is a per-request
+make one call without the parameter and one with ["AWS_ARM64"]. This is a per-request
 preference, not an account setting; the result echoes it as
 `applied_recommendation_preferences`, and each recommendation's
 `effective_recommendation_preferences.cpuVendorArchitectures` reflects it. Only
@@ -171,7 +173,9 @@ PAGINATION:
   resources with the highest savings is the default order with max_items=10.
 - If the response has `complete_dataset: false`, call again with a larger `max_items`,
   continue with `pagination.next_token` (and otherwise identical parameters), or state in
-  the answer that the result is partial.""",
+  the answer that the result is partial.
+
+`filters`, `account_ids`, `resource_arns`, `order_by`, `cpu_vendor_architectures`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def compute_optimizer(
     ctx: Context,
@@ -179,7 +183,7 @@ async def compute_optimizer(
     region: Optional[str] = None,
     max_items: Optional[int] = None,
     filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
-    account_ids: Optional[Union[str, List[str]]] = None,
+    account_ids: Optional[Union[str, List[Union[str, StrictInt]]]] = None,
     next_token: Optional[str] = None,
     resource_arns: Optional[Union[str, List[str]]] = None,
     order_by: Optional[Union[str, Dict[str, Any]]] = None,
@@ -193,16 +197,16 @@ async def compute_optimizer(
         region: AWS region to query (e.g., 'us-west-2'). Defaults to AWS_REGION env var or us-east-1.
         max_items: Total number of items to return across all pages. Omit it to fetch
             every page.
-        filters: Optional filter expression as a list or a JSON string
-        account_ids: Optional list (or JSON string) with a single AWS account ID, e.g. '["123456789012"]',
-            or the bare ID
+        filters: Optional filter expression as a list
+        account_ids: Optional list with a single AWS account ID, e.g. ["123456789012"],
+            or the bare ID. Write the ID as a string: a number loses a leading zero
         next_token: The pagination.next_token from a previous response; continue with
             otherwise identical parameters.
-        resource_arns: Optional list (or JSON string) of resource ARNs to return recommendations for
-        order_by: get_idle_recommendations only. Optional object (or JSON string)
+        resource_arns: Optional list of resource ARNs to return recommendations for
+        order_by: get_idle_recommendations only. Optional object
             {"dimension": "SavingsValue"|"SavingsValueAfterDiscount", "order": "Asc"|"Desc"};
             defaults to SavingsValueAfterDiscount, Desc
-        cpu_vendor_architectures: EC2, Auto Scaling group, and RDS only. Optional list (or JSON string)
+        cpu_vendor_architectures: EC2, Auto Scaling group, and RDS only. Optional list
             of CURRENT and/or AWS_ARM64, sent as
             recommendationPreferences.cpuVendorArchitectures; the API defaults to CURRENT
 
@@ -544,7 +548,7 @@ def _parse_resource_arns(resource_arns: Optional[Union[str, List[str]]]) -> Opti
     return parsed or None
 
 
-def _parse_account_ids(account_ids: Union[str, List[str]]) -> List[str]:
+def _parse_account_ids(account_ids: Union[str, List[Union[str, StrictInt]]]) -> List[str]:
     """Parse account_ids into the list of ID strings the API expects.
 
     Bare IDs are accepted too, alone or separated by commas or spaces. They are kept as
@@ -817,7 +821,7 @@ def _normalize_filters(operation: str, filters: Any) -> Tuple[Any, Optional[Dict
 def _build_request_params(
     operation: str,
     filters: Optional[Union[str, List[Dict[str, Any]]]],
-    account_ids: Optional[Union[str, List[str]]],
+    account_ids: Optional[Union[str, List[Union[str, StrictInt]]]],
     resource_arns: Optional[List[str]],
     arn_param: str,
     cpu_vendor_architectures: Optional[List[str]] = None,

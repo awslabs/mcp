@@ -480,7 +480,7 @@ SAVINGS TOTALS:
   option, and Payer/Linked scope, so a sum is inflated further.
 
 CRITICAL PARAMETER REQUIREMENTS:
-- 'filters' is an object (a JSON string also works)
+- 'filters' is an object
 - 'max_items' must be integer (not string)
 
 PAGINATION (list_recommendations, list_recommendation_summaries, list_efficiency_metrics):
@@ -514,11 +514,11 @@ list_efficiency_metrics parameters:
   forward to that window, so the returned time_period/start_date may be later
   than requested.
 - 'group_by' (optional): 'AccountId' or 'Region' only. Omit to aggregate across all.
-- 'order_by' (optional): object or JSON string {"dimension": "Score"|"Savings"|"Spend",
+- 'order_by' (optional): an object {"dimension": "Score"|"Savings"|"Spend",
   "order": "Asc"|"Desc"} for top/worst-performer and directional-sort questions.
 - Does NOT accept 'filters'.
 
-Sorting: 'order_by' (object or JSON string {"dimension": ..., "order": "Asc"|"Desc"}) is also
+Sorting: 'order_by' (an object {"dimension": ..., "order": "Asc"|"Desc"}) is also
 accepted by 'list_recommendations'. Valid dimensions: EstimatedMonthlySavings,
 EstimatedMonthlyCost, RestartNeeded, ImplementationEffort, AccountId, RollbackPossible,
 Region, ResourceType, ActionType, ResourceArn, ResourceId, EstimatedSavingsPercentage.
@@ -552,7 +552,7 @@ Deduplication (list_recommendations, 'include_all_recommendations'):
   savings by what rightsizing or removing the covered resources would already save),
   so its per-type counts and savings need not match list_recommendations.
 
-Available Filter Parameters (pass as an object or a JSON string):
+Available Filter Parameters (pass them in an object):
 - resourceTypes: ['Ec2Instance', 'LambdaFunction', 'EbsVolume', 'EcsService', 'Ec2AutoScalingGroup', 'Ec2InstanceSavingsPlans', 'ComputeSavingsPlans', 'SageMakerSavingsPlans', 'Ec2ReservedInstances', 'RdsReservedInstances', 'OpenSearchReservedInstances', 'RedshiftReservedInstances', 'ElastiCacheReservedInstances', 'RdsDbInstanceStorage', 'RdsDbInstance', 'AuroraDbClusterStorage', 'DynamoDbReservedCapacity', 'MemoryDbReservedInstances', 'NatGateway', 'DynamoDBTable', 'ElastiCacheCluster', 'MemoryDBCluster', 'DocumentDBCluster', 'WorkSpaces', 'SageMakerEndpoint']
   For Database Savings Plans purchase recommendations, use sp-recommendation with
   savings_plans_type DATABASE_SP. One rejected value fails the whole request. For a value
@@ -605,7 +605,8 @@ Each recommendation includes:
 - The estimated monthly savings
 - The current state of the resource
 - The recommended state of the resource
-""",
+
+`filters`, `order_by`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def cost_optimization_hub(
     ctx: Context,
@@ -632,8 +633,8 @@ async def cost_optimization_hub(
         max_items: Total items to return for list_recommendations,
             list_recommendation_summaries and list_efficiency_metrics. Omit to fetch every
             page. In ranking_mode='performance', the most ranked groups to return.
-        filters: Optional filter expression as an object or a JSON string (not supported by list_efficiency_metrics).
-            Scope to accounts with accountIds, e.g. '{"accountIds": ["123456789012"]}'
+        filters: Optional filter expression as an object (not supported by list_efficiency_metrics).
+            Scope to accounts with accountIds, e.g. {"accountIds": ["123456789012"]}
         group_by: Optional grouping parameter. For list_recommendation_summaries any
             of the recommendation dimensions, or 'TagKey:<tag key>'; for
             list_efficiency_metrics only AccountId or Region.
@@ -655,7 +656,7 @@ async def cost_optimization_hub(
             ('YYYY-MM-DD' or 'YYYY-MM'). Defaults to a ~90-day lookback when omitted.
         end_date: Exclusive window end for list_efficiency_metrics ('YYYY-MM-DD'
             or 'YYYY-MM'). Defaults to today when omitted.
-        order_by: Optional ordering as an object or a JSON string ``{"dimension": ..., "order":
+        order_by: Optional ordering as an object ``{"dimension": ..., "order":
             "Asc"|"Desc"}``. For list_efficiency_metrics the dimension is one of
             Score/Savings/Spend; also accepted by list_recommendations. In
             ranking_mode='performance' order_by does NOT drive the fetch — only its

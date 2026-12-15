@@ -22,6 +22,8 @@ replaced by a recorder; the test compares the AWS requests each form produces.
 import fastmcp
 import json
 import pytest
+import re
+from awslabs.billing_cost_management_mcp_server import server as top_level
 from awslabs.billing_cost_management_mcp_server.tools import (
     aws_pricing_tools,
     billing_conductor_tools,
@@ -36,6 +38,9 @@ from awslabs.billing_cost_management_mcp_server.tools import (
     free_tier_usage_tools,
     ri_performance_tools,
     sp_performance_tools,
+)
+from awslabs.billing_cost_management_mcp_server.utilities.aws_service_base import (
+    empty_json_as_text,
 )
 from typing import Any, Dict, List, Tuple
 from unittest.mock import MagicMock, patch
@@ -390,6 +395,34 @@ def _requests(clients: Dict[str, MagicMock]) -> List[str]:
     return out
 
 
+def _decoded(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _response(text: str) -> Any:
+    """The tool result, comparable across the two input forms.
+
+    cost-optimization echoes its arguments under data.operation_parameters in the form the
+    caller sent them, so those echoed values are compared decoded. MagicMock ids are dropped.
+    """
+    text = re.sub(r"id='[0-9]+'", "id=''", text)
+    try:
+        result = json.loads(text)
+    except ValueError:
+        return text
+    data = result.get('data') if isinstance(result, dict) else None
+    if isinstance(data, dict) and isinstance(data.get('operation_parameters'), dict):
+        data['operation_parameters'] = {
+            k: _decoded(v) for k, v in data['operation_parameters'].items()
+        }
+    return result
+
+
 async def _call(server: Any, tool: str, arguments: Dict[str, Any]) -> Tuple[List[str], str]:
     """Call the served tool with boto3 recorded; return the AWS requests and the result text."""
     clients: Dict[str, MagicMock] = {}
@@ -424,6 +457,7 @@ async def test_structured_value_sends_the_same_request_as_its_json_string(case):
     assert as_string, f'the JSON-string form made no AWS request: {string_text}'
     assert as_string != without, f'{param} did not reach the AWS request'
     assert as_value == as_string, f'structured form differs: {value_text}'
+    assert _response(value_text) == _response(string_text)
 
 
 @pytest.mark.asyncio
@@ -487,3 +521,121 @@ async def test_wrong_structured_shape_is_rejected_before_any_request(case):
     assert requests == []
     assert param in text
     assert 'validation error' in text
+
+
+def _item_schema(param: str, value: Any) -> Dict[str, Any]:
+    """The schema the array branch should give each item."""
+    if param == 'account_ids':
+        return {'anyOf': [{'type': 'string'}, {'type': 'integer'}]}
+    if value and isinstance(value[0], dict):
+        return {'additionalProperties': True, 'type': 'object'}
+    return {'type': 'string'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', CASES, ids=[_case_id(c) for c in CASES])
+async def test_advertised_schema_gives_the_item_and_object_shape(case):
+    """The array branch names its item type and the object branch stays an open object."""
+    server, tool, _, param, value = case
+    served = await server.get_tool(tool)
+    assert served is not None
+    branches = served.parameters['properties'][param]['anyOf']
+    if isinstance(value, list):
+        array = next(b for b in branches if b.get('type') == 'array')
+        assert array['items'] == _item_schema(param, value)
+    else:
+        obj = next(b for b in branches if b.get('type') == 'object')
+        assert obj.get('additionalProperties') is True
+
+
+LIST_CASES = [c for c in CASES if isinstance(c[4], list)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', LIST_CASES, ids=[_case_id(c) for c in LIST_CASES])
+async def test_list_item_of_the_wrong_type_is_rejected_before_any_request(case):
+    """A list whose item has the wrong type is an argument error naming the parameter."""
+    server, tool, base, param, value = case
+    if param == 'account_ids':
+        wrong: Any = [True]  # numbers are accepted; a boolean is not
+    elif isinstance(value[0], dict):
+        wrong = ['not-an-object']
+    else:
+        wrong = [123]
+    requests, text = await _call(server, tool, {**base, param: wrong})
+    assert requests == []
+    assert param in text
+    assert 'validation error' in text
+
+
+@pytest.mark.asyncio
+async def test_account_ids_as_numbers_sends_the_same_request_as_its_json_string():
+    """A list of numeric account IDs is sent as strings, the same as its JSON text."""
+    server = compute_optimizer_tools.compute_optimizer_server
+    base = {'operation': 'get_ec2_instance_recommendations'}
+    as_string, string_text = await _call(
+        server, 'compute-optimizer', {**base, 'account_ids': '[123456789012]'}
+    )
+    as_value, value_text = await _call(
+        server, 'compute-optimizer', {**base, 'account_ids': [123456789012]}
+    )
+    assert as_string, string_text
+    assert as_value == as_string, value_text
+    assert '"accountIds": ["123456789012"]' in as_value[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'ids', [[True], [123456789012.0], [1.5]], ids=['bool', 'whole-float', 'float']
+)
+async def test_account_ids_rejects_booleans_and_floats_in_both_forms(ids):
+    """Booleans and floats are rejected as a list, as they are as JSON text."""
+    server = compute_optimizer_tools.compute_optimizer_server
+    base = {'operation': 'get_ec2_instance_recommendations'}
+    as_value, value_text = await _call(server, 'compute-optimizer', {**base, 'account_ids': ids})
+    as_string, string_text = await _call(
+        server, 'compute-optimizer', {**base, 'account_ids': json.dumps(ids)}
+    )
+    assert as_value == [], value_text
+    assert as_string == [], string_text
+
+
+@pytest.mark.parametrize(
+    'value, expected',
+    [
+        ([], '[]'),
+        ({}, '{}'),
+        (['a'], ['a']),
+        ({'k': 'v'}, {'k': 'v'}),
+        ('', ''),
+        ('[]', '[]'),
+        (None, None),
+        (0, 0),
+    ],
+)
+def test_empty_json_as_text_rewrites_only_an_empty_list_or_dict(value, expected):
+    """Only an empty list or dict becomes its JSON text; everything else is returned as is."""
+    assert empty_json_as_text(value) == expected
+
+
+async def _top_level_server() -> Any:
+    """The top-level server with every tool server mounted (setup() is not idempotent)."""
+    if await top_level.mcp.get_tool('list-billing-groups') is None:
+        top_level.setup()
+    return top_level.mcp
+
+
+@pytest.mark.asyncio
+async def test_top_level_server_accepts_both_forms_and_rejects_the_wrong_shape():
+    """Through the top-level server and its middleware, both forms send one request."""
+    mcp = await _top_level_server()
+    value = {'Statuses': ['ACTIVE']}
+    as_string, _ = await _call(mcp, 'list-billing-groups', {'filters': json.dumps(value)})
+    as_value, value_text = await _call(mcp, 'list-billing-groups', {'filters': value})
+    assert as_string
+    assert as_value == as_string, value_text
+    requests, text = await _call(mcp, 'list-billing-groups', {'filters': ['ACTIVE']})
+    assert requests == []
+    error = json.loads(text)  # the top-level middleware's argument-error envelope
+    assert error['error_type'] == 'validation_error'
+    assert {p['parameter'] for p in error['data']['invalid_parameters']} == {'filters'}

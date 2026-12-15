@@ -357,7 +357,9 @@ Pagination (both operations):
 - If the result has complete_dataset: false, it is partial: call again with a larger
   max_items, continue with next_token, or say the result is partial.
 - total_cost_and_usage comes from the first page only and isn't repeated on continuation
-  calls.""",
+  calls.
+
+`group_by`, `filter`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def cost_comparison(
     ctx: Context,
@@ -383,8 +385,8 @@ async def cost_comparison(
         comparison_start_date: Comparison period start date in YYYY-MM-DD format (must be first day of month)
         comparison_end_date: Comparison period end date in YYYY-MM-DD format (must be first day of next month)
         metric_for_comparison: The metric to compare, exact case. getCostAndUsageComparisons: AmortizedCost, BlendedCost, NetAmortizedCost, NetUnblendedCost, NormalizedUsageAmount, UnblendedCost, UsageQuantity. getCostComparisonDrivers: the five *Cost metrics only
-        group_by: Optional grouping of results as a list or a JSON string (e.g., '[{"Type": "DIMENSION", "Key": "SERVICE"}]')
-        filter: Optional Cost Explorer Expression as an object or a JSON string. Keys and values match exactly, including case; MatchOptions only EQUALS/CASE_SENSITIVE (plus ABSENT, without Values, for Tags and CostCategories); no RESOURCE_ID; at most 200 values in total
+        group_by: Optional grouping of results as a list (e.g., [{"Type": "DIMENSION", "Key": "SERVICE"}])
+        filter: Optional Cost Explorer Expression as an object. Keys and values match exactly, including case; MatchOptions only EQUALS/CASE_SENSITIVE (plus ABSENT, without Values, for Tags and CostCategories); no RESOURCE_ID; at most 200 values in total
         max_items: Total comparisons or drivers to return. None fetches every page.
         next_token: Pagination token from a previous response
         billing_view_arn: Optional ARN of a specific billing view

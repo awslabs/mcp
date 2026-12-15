@@ -48,7 +48,7 @@ are also valid.
 
 Parameters:
 - features: the single feature to retrieve (required).
-- filters: JSON, one PREFERENCE_KEY filter whose values are `credit/{creditId}` (digits only; `creditId`
+- filters: a list with one PREFERENCE_KEY filter whose values are `credit/{creditId}` (digits only; `creditId`
   comes from the `credits` tool). Whether it is allowed depends on the feature:
   - CREDIT_PREFERENCE_OPTIONS: REQUIRED (without it the call fails with ValidationException). Only the
     first value is read and the rest are ignored, so it returns one credit per call.
@@ -124,7 +124,9 @@ Example 1: {"features": "RI_SHARING"}
 Example 2 (history): {"features": "RI_SHARING_HISTORY"}
 Example 3 (credit sharing): {"features": "CREDIT_SHARING"}
 Example 4 (one credit): {"features": "CREDIT_PREFERENCE_OPTIONS",
-  "filters": "[{\\"name\\": \\"PREFERENCE_KEY\\", \\"value\\": [\\"credit/4242\\"]}]"}""",
+  "filters": [{"name": "PREFERENCE_KEY", "value": ["credit/4242"]}]}
+
+`filters`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def get_billing_preferences(
     ctx: Context,
@@ -138,7 +140,7 @@ async def get_billing_preferences(
     Args:
         ctx: The MCP context object.
         features: The single billing feature to retrieve (required).
-        filters: PREFERENCE_KEY filter as a list or a JSON string. Required for CREDIT_PREFERENCE_OPTIONS,
+        filters: PREFERENCE_KEY filter as a list. Required for CREDIT_PREFERENCE_OPTIONS,
             optional for CREDIT_LEVEL_SHARING, rejected by every other feature.
         max_items: Optional total number of rows to return. Omit it to fetch every page.
         next_token: Pagination token from a previous response.

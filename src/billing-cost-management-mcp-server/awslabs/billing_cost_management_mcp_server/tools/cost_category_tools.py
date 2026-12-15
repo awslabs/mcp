@@ -181,10 +181,10 @@ You can filter with:
   seconds, or YYYY-MM-DD (read as midnight UTC), to return only categories active at
   that time. Defaults to current date. Each version starts on the
   first day of a month.
-- supported_resource_types: JSON array to filter by resource type support.
+- supported_resource_types: a list to filter by resource type support.
   Valid values: "billing:rispgroupsharing", "billing:billingview",
   "billing:creditsharing". At most 5 values.
-  Example: '["billing:billingview"]'
+  Example: ["billing:billingview"]
   Returns only categories that support every listed type. A value of the form
   `service:type` (letters, digits, `-`, `/` or `_` on each side of one colon) that is
   not a known type returns no categories, not an error. Any other value, such as
@@ -205,7 +205,9 @@ Limits: 50 cost categories per management account, 500 rules per category (API),
 
 Example 1 - List all current categories: {}
 Example 2 - List categories active on a date: {"effective_on": "2024-06-01"}
-Example 3 - Filter by billing view support: {"supported_resource_types": "[\\"billing:billingview\\"]"}""",
+Example 3 - Filter by billing view support: {"supported_resource_types": ["billing:billingview"]}
+
+`supported_resource_types`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def list_cost_category_definitions(
     ctx: Context,
@@ -219,7 +221,7 @@ async def list_cost_category_definitions(
     Args:
         ctx: The MCP context object
         effective_on: Optional ISO 8601 datetime or YYYY-MM-DD to filter by active date
-        supported_resource_types: Optional list (or JSON string) of resource type strings
+        supported_resource_types: Optional list of resource type strings
         max_items: Total cost categories to return. None fetches every page.
         next_token: Pagination token from previous response
 

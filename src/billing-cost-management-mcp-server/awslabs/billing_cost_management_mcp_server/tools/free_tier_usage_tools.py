@@ -74,7 +74,7 @@ SUMMARY (`data.summary`):
 - forecast_exceeds_limit_items lists rows still under the limit whose month-end forecast (forecastedUsageAmount) reaches 99.9% or more of it, highest first. The forecast is month-to-date usage projected in a straight line to month end, so early in the month it can greatly overstate. Rows already at the limit are not repeated there.
 - Each item is one row, with its `forecast`, `region` and `free_tier_type`, and `forecast_percentage` when the forecast is at least the actual usage (the API defaults the forecast to 0, and a forecast below actual usage is not a real one). One service can have a row per region, so read `region` before saying which limit is reached. free_tier_type tells whether the offer ends ("12 Months Free", "Free Trial") or does not ("Always Free"); an empty one says neither.
 
-FILTER (optional object or JSON string):
+FILTER (optional object):
 - Shape: {"Dimensions": {"Key": "SERVICE", "Values": ["AmazonSNS"], "MatchOptions": ["EQUALS"]}}. MatchOptions is required and takes exactly one option. A row matches if it matches any of the Values.
 - Combine filters with {"And": [...]} or {"Or": [...]} (at least 2 filters each) or {"Not": {...}}. Each object holds exactly one of Dimensions, And, Or, Not.
 - Keys SERVICE, OPERATION, USAGE_TYPE, REGION, FREE_TIER_TYPE and DESCRIPTION take EQUALS, STARTS_WITH, ENDS_WITH or CONTAINS. Matching ignores case and spaces, so "awslambda" matches "AWS Lambda".
@@ -102,7 +102,8 @@ FREE PLAN (accounts created on or after July 15, 2025, which choose a Free or a 
    - An empty list means no activities are available to the account.
 
 This tool is read-only: it cannot change the account's plan.
-   """,
+
+`filter`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def free_tier_usage(
     ctx: Context,
@@ -117,7 +118,7 @@ async def free_tier_usage(
         ctx: The MCP context object
         operation: The operation to perform: 'get_free_tier_usage', 'get_account_plan_state' or
             'list_account_activities'
-        filter: Optional filter as an object or a JSON string, in the shape the description gives.
+        filter: Optional filter as an object, in the shape the description gives.
         max_items: Total rows to return (usage rows or activities). None fetches every page.
         next_token: Continuation token from a previous response.
 

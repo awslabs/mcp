@@ -498,7 +498,7 @@ Supported operations (pass via the `operation` parameter):
 13. list_tags_for_resource: Tags for a resource (e.g. an automation rule).
     Params: resource_arn (required)
 
-Filter parameters (`filters`) are a list of {name, values} objects (a JSON string also works).
+Filter parameters (`filters`) are a list of {name, values} objects.
 Valid filter names by operation:
 - list_automation_events / list_automation_event_summaries: AccountId, ResourceType,
   EventType, EventStatus
@@ -524,7 +524,7 @@ Filter values:
   ResourceTagsKey and ResourceTagsValue each search keys and values, so a key filter also
   matches tag values and the reverse. EBS volume types are lowercased for you.
 
-Rule criteria (`criteria`, preview operations) is an object (or JSON string) of the form
+Rule criteria (`criteria`, preview operations) is an object of the form
 {"<field>": [{"comparison": "<operator>", "values": [...]}]}. Text fields: `region`,
 `resourceArn`, `ebsVolumeType`, `restartNeeded`; they take String* operators (StringEquals,
 StringLike, StringEqualsIgnoreCase, ...). Number fields: `ebsVolumeSizeInGib`,
@@ -552,8 +552,10 @@ Examples:
 - {"operation": "get_enrollment_configuration"}
 - {"operation": "get_automation_event", "event_id": "abc123"}
 - {"operation": "list_automation_events", "regions": ["us-east-1", "eu-west-1"]}
-- {"operation": "list_automation_events", "filters": "[{\\"name\\": \\"EventStatus\\", \\"values\\": [\\"Complete\\"]}]"}
-- {"operation": "list_automation_rule_preview", "rule_type": "AccountRule", "recommended_action_types": "[\\"UpgradeEbsVolumeType\\"]"}""",
+- {"operation": "list_automation_events", "filters": [{"name": "EventStatus", "values": ["Complete"]}]}
+- {"operation": "list_automation_rule_preview", "rule_type": "AccountRule", "recommended_action_types": ["UpgradeEbsVolumeType"]}
+
+`filters`, `recommended_action_types`, `organization_scope`, `criteria`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def compute_optimizer_automation(
     ctx: Context,
@@ -585,7 +587,7 @@ async def compute_optimizer_automation(
         event_id: Automation event ID (get_automation_event, list_automation_event_steps).
         rule_arn: Automation rule ARN (get_automation_rule).
         resource_arn: Resource ARN (list_tags_for_resource).
-        filters: Optional list (or JSON string) of {name, values} filter objects.
+        filters: Optional list of {name, values} filter objects.
         start_time: Optional inclusive start datetime for list_automation_events (UTC;
             YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS, trailing Z allowed).
         end_time: Optional exclusive end datetime for list_automation_events (UTC;
@@ -593,10 +595,10 @@ async def compute_optimizer_automation(
         start_date: Optional inclusive start date for list_automation_event_summaries.
         end_date: Optional exclusive end date for list_automation_event_summaries.
         rule_type: Rule type for the preview operations ('OrganizationRule'/'AccountRule').
-        recommended_action_types: List (or JSON string) of action types for the preview operations.
-        organization_scope: Optional object (or JSON string) {accountIds: [...]} for the preview operations.
+        recommended_action_types: List of action types for the preview operations.
+        organization_scope: Optional object {accountIds: [...]} for the preview operations.
             Required when rule_type is OrganizationRule.
-        criteria: Optional object (or JSON string) of rule criteria for the preview operations:
+        criteria: Optional object of rule criteria for the preview operations:
             {"<field>": [{"comparison": "<operator>", "values": [...]}]}. See the tool
             description for the fields and operators.
         max_items: Total number of items to return across all pages (per region when
@@ -761,7 +763,7 @@ async def dispatch_regional(
             ctx,
             client,
             str(rule_type),
-            recommended_action_types or '',
+            recommended_action_types,
             organization_scope,
             criteria,
             max_items,
@@ -771,7 +773,7 @@ async def dispatch_regional(
             ctx,
             client,
             str(rule_type),
-            recommended_action_types or '',
+            recommended_action_types,
             organization_scope,
             criteria,
             max_items,
@@ -861,7 +863,7 @@ async def dispatch_multi_region(
                 ctx,
                 client,
                 str(rule_type),
-                recommended_action_types or '',
+                recommended_action_types,
                 organization_scope,
                 criteria,
                 max_items,
@@ -875,7 +877,7 @@ async def dispatch_multi_region(
                 ctx,
                 client,
                 str(rule_type),
-                recommended_action_types or '',
+                recommended_action_types,
                 organization_scope,
                 criteria,
                 max_items,
@@ -1287,7 +1289,7 @@ def _validate_parseable_params(
 
     if operation in _PREVIEW_API_NAMES:
         request = _rule_preview_request(
-            str(rule_type), recommended_action_types or '', organization_scope, criteria
+            str(rule_type), recommended_action_types, organization_scope, criteria
         )
         # organizationScope is optional in the model, but AWS rejects an OrganizationRule
         # without it in every region.
