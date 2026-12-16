@@ -381,7 +381,7 @@
       "description": "Data accessors to search through enterprise's Q index",
       "icon": "\ud83e\udd16",
       "id": "amazon-qindex-mcp-server",
-      "name": "Amazon Q index MCP Server",
+      "name": "Amazon Q index MCP Server (Deprecated)",
       "source_path": "src/amazon-qindex-mcp-server/",
       "subcategory": "Knowledge & Search",
       "tags": [
@@ -564,6 +564,27 @@
         "mysql",
         "aurora",
         "rds-data-api",
+        "sql-database",
+        "autonomous",
+        "data-operations"
+      ],
+      "workflows": [
+        "autonomous"
+      ]
+    },
+    {
+      "category": "Data & Analytics",
+      "description": "Amazon RDS for Db2 operations via Secrets Manager authentication",
+      "icon": "\ud83d\udcca",
+      "id": "db2-mcp-server",
+      "name": "Amazon RDS for Db2 MCP Server",
+      "source_path": "src/db2-mcp-server/",
+      "subcategory": "SQL & NoSQL Databases",
+      "tags": [
+        "data-analytics",
+        "db2",
+        "rds",
+        "secrets-manager",
         "sql-database",
         "autonomous",
         "data-operations"

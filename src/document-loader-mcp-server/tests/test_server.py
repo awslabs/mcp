@@ -32,6 +32,7 @@ from awslabs.document_loader_mcp_server.server import (
     validate_output_dir,
 )
 from fastmcp.utilities.types import Image
+from pathlib import Path
 from tests.test_document_parsing import DocumentTestGenerator, MockContext
 from unittest.mock import MagicMock, patch
 
@@ -145,13 +146,12 @@ async def test_mcp_tool_functions():
     print('✓ read_document (XLSX) tool working')
 
     # Test XLS document using consolidated read_document tool
-    xls_path = (
-        generator.generate_sample_xlsx()
-    )  # Use same generator, just test different file_type
+    xls_path = str(Path(__file__).parent / 'fixtures' / 'test.xls')
     xls_result = await call_mcp_tool('read_document', xls_path, 'xls')
     assert isinstance(xls_result, DocumentReadResponse)
-    assert xls_result.status == 'success'
-    assert len(xls_result.content) > 0
+    assert xls_result.status == 'success', xls_result.error_message
+    assert '## 09060124-b5e7-4717-9d07-3c046eb' in xls_result.content
+    assert '6ff4173b-42a5-4784-9b19-f49caff4d93d' in xls_result.content
     print('✓ read_document (XLS) tool working')
 
     # Test PPTX document using consolidated read_document tool
@@ -270,6 +270,17 @@ async def test_error_handling():
         # Clean up the temporary file
         if os.path.exists(temp_file_path):
             os.unlink(temp_file_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('suffix', ['.pdf', '.docx', '.xlsx', '.pptx'])
+async def test_read_image_rejects_document_files(tmp_path, suffix):
+    """read_image only loads image files, not the document types read_document handles."""
+    document_path = tmp_path / f'not_an_image{suffix}'
+    document_path.write_bytes(b'not an image')
+
+    with pytest.raises(ValueError, match='Unsupported image type'):
+        await call_mcp_tool('read_image', str(document_path))
 
 
 @pytest.mark.asyncio
@@ -1098,8 +1109,9 @@ def test_convert_to_pdf_with_soffice_success():
         with patch('awslabs.document_loader_mcp_server.server._find_soffice') as mock_find:
             mock_find.return_value = '/usr/bin/soffice'
 
-            with patch('awslabs.document_loader_mcp_server.server.subprocess.run') as mock_run:
-                mock_run.return_value = MagicMock(returncode=0)
+            with patch('awslabs.document_loader_mcp_server.server.subprocess.Popen') as mock_popen:
+                mock_popen.return_value = MagicMock(returncode=0)
+                mock_popen.return_value.communicate.return_value = (b'', b'')
 
                 # Create a fake PDF output file that soffice would produce
                 pdf_path = os.path.join(temp_dir, 'test.pdf')
@@ -1108,32 +1120,37 @@ def test_convert_to_pdf_with_soffice_success():
 
                 result = _convert_to_pdf_with_soffice('/input/test.pptx', temp_dir)
                 assert result == pdf_path
-                mock_run.assert_called_once()
-                # Verify timeout is passed to subprocess.run
-                call_kwargs = mock_run.call_args[1]
+                mock_popen.assert_called_once()
+                # Verify a timeout is passed to the wait on soffice
+                call_kwargs = mock_popen.return_value.communicate.call_args[1]
                 assert 'timeout' in call_kwargs
                 print('✓ _convert_to_pdf_with_soffice succeeds')
 
 
 def test_convert_to_pdf_with_soffice_custom_timeout():
-    """Test _convert_to_pdf_with_soffice passes custom timeout to subprocess.run."""
+    """Test _convert_to_pdf_with_soffice enforces a custom timeout and stops soffice."""
+    import subprocess
     import tempfile
 
     with tempfile.TemporaryDirectory() as temp_dir:
         with patch('awslabs.document_loader_mcp_server.server._find_soffice') as mock_find:
             mock_find.return_value = '/usr/bin/soffice'
 
-            with patch('awslabs.document_loader_mcp_server.server.subprocess.run') as mock_run:
-                mock_run.return_value = MagicMock(returncode=0)
+            with patch('awslabs.document_loader_mcp_server.server.subprocess.Popen') as mock_popen:
+                with patch(
+                    'awslabs.document_loader_mcp_server.server._kill_process_tree'
+                ) as mock_kill:
+                    mock_popen.return_value.communicate.side_effect = subprocess.TimeoutExpired(
+                        'soffice', 1
+                    )
 
-                pdf_path = os.path.join(temp_dir, 'test.pdf')
-                with open(pdf_path, 'w') as f:
-                    f.write('fake pdf')
-
-                _convert_to_pdf_with_soffice('/input/test.pptx', temp_dir, timeout_seconds=60)
-                call_kwargs = mock_run.call_args[1]
-                assert call_kwargs['timeout'] == 60
-                print('✓ _convert_to_pdf_with_soffice passes custom timeout')
+                    with pytest.raises(subprocess.TimeoutExpired) as excinfo:
+                        _convert_to_pdf_with_soffice(
+                            '/input/test.pptx', temp_dir, timeout_seconds=1
+                        )
+                    assert excinfo.value.timeout == 1
+                    mock_kill.assert_called_once_with(mock_popen.return_value)
+                    print('✓ _convert_to_pdf_with_soffice enforces custom timeout')
 
 
 def test_convert_to_pdf_with_soffice_not_found():
@@ -1153,8 +1170,9 @@ def test_convert_to_pdf_with_soffice_no_output():
         with patch('awslabs.document_loader_mcp_server.server._find_soffice') as mock_find:
             mock_find.return_value = '/usr/bin/soffice'
 
-            with patch('awslabs.document_loader_mcp_server.server.subprocess.run') as mock_run:
-                mock_run.return_value = MagicMock(returncode=0)
+            with patch('awslabs.document_loader_mcp_server.server.subprocess.Popen') as mock_popen:
+                mock_popen.return_value = MagicMock(returncode=0)
+                mock_popen.return_value.communicate.return_value = (b'', b'')
                 # Don't create the PDF file — simulates soffice failing silently
                 with pytest.raises(FileNotFoundError, match='PDF file not found'):
                     _convert_to_pdf_with_soffice('/input/test.pptx', temp_dir)
@@ -1178,7 +1196,7 @@ def test_extract_slides_sync_pdf():
             assert 'slide_2.png' in result[1]
             mock_page1.save.assert_called_once()
             mock_page2.save.assert_called_once()
-            mock_convert.assert_called_once_with('/test/doc.pdf', dpi=200)
+            mock_convert.assert_called_once_with('/test/doc.pdf', dpi=200, timeout=30)
             print('✓ _extract_slides_sync works for PDF')
 
 
@@ -1202,7 +1220,7 @@ def test_extract_slides_sync_pptx():
                 assert len(result) == 1
                 assert 'slide_1.png' in result[0]
                 mock_soffice.assert_called_once()
-                mock_convert.assert_called_once_with('/tmp/converted.pdf', dpi=200)
+                mock_convert.assert_called_once_with('/tmp/converted.pdf', dpi=200, timeout=30)
                 print('✓ _extract_slides_sync works for PPTX')
 
 
@@ -1274,6 +1292,109 @@ async def test_extract_slides_general_exception():
                     assert result.status == 'error'
                     assert 'Conversion failed' in result.error_message
                     print('✓ extract_slides_as_images general exception covered')
+
+
+def test_output_dir_containment_enforced_under_ci_env(tmp_path):
+    """Regression: the write path (output_dir) stays sandboxed under ambient CI env.
+
+    Companion to ``test_sandbox_enforced_under_ci_env_end_to_end`` (read path).
+    ``extract_slides_as_images`` validates ``output_dir`` via
+    ``validate_output_dir`` -> ``_is_within_base_directory`` -> ``_get_base_directory``,
+    the same helper the ``CI`` / ``GITHUB_ACTIONS`` / ``PYTEST_CURRENT_TEST`` bypass
+    affected. Pre-fix, the bypass widened the base to ``/`` so any ``output_dir``
+    was accepted (arbitrary-directory write). This asserts write-path containment
+    holds regardless of ambient CI signals.
+    """
+    from pathlib import Path
+
+    base_dir = tmp_path / 'sandbox'
+    base_dir.mkdir()
+
+    env = {
+        'DOCUMENT_BASE_DIR': str(base_dir),
+        'CI': 'true',
+        'GITHUB_ACTIONS': 'true',
+        'PYTEST_CURRENT_TEST': 'x',
+    }
+    with patch.dict(os.environ, env, clear=True):
+        # An output_dir OUTSIDE the sandbox is denied even with CI env present.
+        outside = tmp_path / 'evil_output'
+        error = validate_output_dir(str(outside))
+        assert error is not None
+        assert 'Access denied' in error
+
+        # An output_dir INSIDE the sandbox is allowed.
+        inside = base_dir / 'slides_out'
+        assert validate_output_dir(str(inside)) is None
+
+    # With no base configured, the default is the resolved cwd even under CI.
+    # Use a controlled cwd (not '/') so the check is platform-neutral and not
+    # dependent on where the suite runs.
+    with patch.dict(os.environ, {'CI': 'true'}, clear=True):
+        original_cwd = Path.cwd()
+        cwd_dir = tmp_path / 'cwd'
+        cwd_dir.mkdir()
+        os.chdir(cwd_dir)
+        try:
+            outside = tmp_path / 'evil_output'  # sibling of cwd, outside it
+            assert validate_output_dir(str(outside)) is not None
+        finally:
+            os.chdir(original_cwd)
+    print('✓ output_dir containment enforced under ambient CI env')
+
+
+def _write_pdf(path: Path, encrypt=None) -> str:
+    """Write a one-page PDF containing 'Hello', optionally encrypted."""
+    from reportlab.pdfgen import canvas
+
+    pdf = canvas.Canvas(str(path), encrypt=encrypt)
+    pdf.drawString(72, 720, 'Hello')
+    pdf.save()
+    return str(path)
+
+
+@pytest.mark.asyncio
+async def test_read_document_pdf_needing_password_says_so(tmp_path):
+    """A PDF that needs a password to open gets an error that names the cause."""
+    from reportlab.lib.pdfencrypt import StandardEncryption
+
+    locked = _write_pdf(tmp_path / 'locked.pdf', StandardEncryption('secret'))
+
+    result = await call_mcp_tool('read_document', locked, 'pdf')
+
+    assert result.status == 'error'
+    assert result.error_message == (
+        f'Error reading PDF file {locked}: '
+        'the PDF needs a password to open. Remove the password and try again.'
+    )
+
+
+@pytest.mark.asyncio
+async def test_read_document_pdf_with_owner_password_only_still_reads(tmp_path):
+    """A PDF that restricts copying but opens without a password is still read."""
+    from reportlab.lib.pdfencrypt import StandardEncryption
+
+    restricted = _write_pdf(
+        tmp_path / 'restricted.pdf',
+        StandardEncryption('', ownerPassword='owner', canCopy=0),  # pragma: allowlist secret
+    )
+
+    result = await call_mcp_tool('read_document', restricted, 'pdf')
+
+    assert result.status == 'success'
+    assert 'Hello' in result.content
+
+
+def test_is_pdf_password_error_direct_and_wrapped():
+    """The password error is recognised whether raised directly or wrapped by pdfplumber."""
+    from awslabs.document_loader_mcp_server.server import _is_pdf_password_error
+    from pdfminer.pdfdocument import PDFPasswordIncorrect
+    from pdfplumber.utils.exceptions import PdfminerException
+
+    assert _is_pdf_password_error(PDFPasswordIncorrect())
+    assert _is_pdf_password_error(PdfminerException(PDFPasswordIncorrect()))
+    assert not _is_pdf_password_error(PdfminerException(ValueError('bad xref')))
+    assert not _is_pdf_password_error(ValueError('not a PDF'))
 
 
 if __name__ == '__main__':
