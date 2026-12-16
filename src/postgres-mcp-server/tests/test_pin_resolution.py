@@ -327,11 +327,19 @@ class TestInstancePath:
 class TestPgWireAndIam:
     """PW-*: what each Postgres-protocol method takes from the pin."""
 
-    async def test_iam_secret_still_needs_a_password_field(self, env):
-        """PW-2: the IAM path reads the secret and keeps requiring a password field."""
+    async def test_iam_accepts_a_username_only_pin(self, env):
+        """PW-2: IAM takes the username from the pin without requiring a password."""
         env.secrets.payloads[IAM_SECRET] = {'username': 'app_iam'}
         pin('clustera', IAM_SECRET)
         result = await connect(connection_method=PG_IAM, cluster_identifier='clustera')
+        assert result['cluster_identifier'] == 'clustera'
+        assert_authenticated_with(env, PG_IAM, IAM_SECRET)
+
+    async def test_password_auth_rejects_a_username_only_pin(self, env):
+        """PW-2: password authentication still requires a password in the pin."""
+        env.secrets.payloads[IAM_SECRET] = {'username': 'app_iam'}
+        pin('clustera', IAM_SECRET)
+        result = await connect(connection_method=PG_WIRE, cluster_identifier='clustera')
         assert result['status'] == 'Failed'
         assert 'password' in result['error']
 
