@@ -81,6 +81,26 @@ def format_job_response(response: object) -> object:
     return {k: job[k] for k in _JOB_FIELDS if k in job}
 
 
+def extract_job_status(response: object) -> str:
+    """Return the job status from a GetJob response, or '' if it has none.
+
+    GetJob returns ``{"job": JobInfo}``, and JobInfo carries the status at
+    ``statusDetails.status``. JobInfo has no top-level ``status`` member, so
+    reading ``job["status"]`` always yields nothing.
+    """
+    if not isinstance(response, dict):
+        return ''
+    job = response.get('job', response.get('jobInfo', response))
+    if not isinstance(job, dict):
+        return ''
+    details = job.get('statusDetails')
+    if isinstance(details, dict):
+        status = details.get('status')
+        if isinstance(status, str):
+            return status
+    return ''
+
+
 _TASK_LIST_FIELDS = (
     'taskId',
     'title',
