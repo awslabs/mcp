@@ -29,6 +29,7 @@ from awslabs.billing_cost_management_mcp_server.tools.cost_explorer_operations i
     get_usage_forecast,
 )
 from datetime import datetime, timedelta, timezone
+from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -1473,7 +1474,7 @@ class TestForecastPeriodNote:
 
 def _interval_forecast(*bounds, total='6.25'):
     """Build a DAILY forecast response with one (mean, lower, upper) row per period."""
-    response = {
+    response: Dict[str, Any] = {
         'ForecastResultsByTime': [
             {
                 'TimePeriod': {'Start': f'2026-07-{10 + i}', 'End': f'2026-07-{11 + i}'},
@@ -1648,11 +1649,11 @@ class TestTotalForecast:
         assert result['status'] == 'success'
         assert 'TotalForecast' not in result['data']
 
-    @pytest.mark.parametrize('total', [None, 'n/a'])
+    @pytest.mark.parametrize('total', [None, 'n/a', 'nan', 'inf'])
     async def test_mean_falls_back_to_sum_of_period_means(
         self, mock_context, mock_ce_client, total
     ):
-        """Without a usable Total.Amount the mean is the sum of the period means."""
+        """Without a usable (present, numeric, finite) Total.Amount the mean is the sum of means."""
         mock_ce_client.get_cost_forecast.return_value = _interval_forecast(
             *_THREE_DAYS, total=total
         )
