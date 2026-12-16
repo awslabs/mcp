@@ -14,7 +14,9 @@
 
 """Tests for the Redshift MCP Server tools."""
 
+import math
 import pytest
+import re
 import sys
 import time
 from awslabs.redshift_mcp_server import clusters as clusters_module
@@ -24,10 +26,15 @@ from awslabs.redshift_mcp_server.consts import (
     ACCESS_MODE_READ_ONLY,
     ACCESS_MODE_READ_WRITE,
     LOG_LEVEL_DEFAULT,
+    MAX_OPEN_TRANSACTIONS_PER_TARGET_DEFAULT,
+    MAX_RESULT_ROWS_DEFAULT,
+    SESSION_KEEPALIVE_DEFAULT,
+    SESSION_KEEPALIVE_MAX,
 )
 from awslabs.redshift_mcp_server.models import (
     ClusterKey,
     QueryResult,
+    RedshiftCatalog,
     RedshiftCluster,
     RedshiftColumn,
     RedshiftDatabase,
@@ -40,6 +47,11 @@ from awslabs.redshift_mcp_server.review.models import (
     ReviewResult,
 )
 from awslabs.redshift_mcp_server.server import (
+    _CATALOG_DATABASES_EXPRESS_ONLY,
+    _CATALOGS_EXPRESS_ONLY,
+    _CHUNK_CHARS,
+    _SKILL_USAGE,
+    GUIDE_POINTER,
     ConfirmWrite,
     _current_settings,
     _execute_query_annotations,
@@ -48,12 +60,14 @@ from awslabs.redshift_mcp_server.server import (
     _tool_failed,
     _write_confirmation,
     execute_query_tool,
+    list_catalogs_tool,
     list_clusters_tool,
     list_columns_tool,
     list_databases_tool,
     list_schemas_tool,
     list_tables_tool,
     mcp,
+    retrieve_skill_file_tool,
     review_cluster_tool,
 )
 from awslabs.redshift_mcp_server.settings import (
@@ -61,11 +75,21 @@ from awslabs.redshift_mcp_server.settings import (
     max_result_rows,
     session_keepalive,
 )
+from awslabs.redshift_mcp_server.transactions import NamedTransactionManager
 from botocore.exceptions import ClientError, NoRegionError
 from datetime import datetime
-from helpers import _fake_cluster
+from helpers import _fake_batch, _fake_cluster
 from mcp.server.mcpserver import Context, Elicit, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+from mcp.types import CallToolResult, TextContent
+from pathlib import Path
+
+
+# Found from this file rather than from the server, so the tests read the files as shipped.
+SKILL_DIR = (
+    Path(__file__).parents[1] / 'awslabs' / 'redshift_mcp_server' / 'skills' / 'redshift-guide'
+)
+REFERENCES = sorted(f'references/{path.name}' for path in (SKILL_DIR / 'references').glob('*.md'))
 
 
 class TestWriteConfirmation:
@@ -163,6 +187,28 @@ class TestWriteConfirmation:
 
         assert isinstance(result, Elicit)
         assert f'against shared ({cluster_type}):dev?' in result.message
+
+    @pytest.mark.parametrize(
+        ('database_name', 'runs_in'),
+        [
+            pytest.param('awsdatacatalog', 'dev', id='glue-runs-in-dev'),
+            pytest.param(
+                'mybucket@s3tablescatalog', 'mybucket@s3tablescatalog', id='external-database'
+            ),
+        ],
+    )
+    def test_the_prompt_names_the_database_an_express_statement_runs_in(
+        self, mocker, database_name, runs_in
+    ):
+        """An external database is where the statement runs; any other name runs it in `dev`."""
+        self._configure(mocker, ACCESS_MODE_READ_WRITE, False)
+
+        result = _write_confirmation(
+            self._ctx(mocker), 'Express', 'express', database_name, 'DELETE FROM t'
+        )
+
+        assert isinstance(result, Elicit)
+        assert f'against Express (express):{runs_in}?' in result.message
 
     def test_a_write_inside_a_transaction_is_not_described_as_final(self, mocker):
         """Inside a transaction the write is not final until it is committed."""
@@ -318,10 +364,45 @@ class TestCurrentSettings:
         assert '`UNSAFE_SKIP_WRITE_CONFIRMATION`: true' in settings
         assert 'get their agreement yourself' in settings
 
-    def test_the_instructions_end_with_the_settings(self):
-        """The instructions are the one place the block appears, so the caller reads it once."""
+    def test_the_instructions_lead_with_the_pointer_and_then_the_settings(self):
+        """A client that keeps only the start of the instructions still shows both."""
         assert mcp.instructions is not None
-        assert mcp.instructions.endswith(_current_settings())
+        assert mcp.instructions.startswith(f'{GUIDE_POINTER}\n{_current_settings()}')
+
+    # SESSION_KEEPALIVE at its bound; the two unbounded caps beyond any real setting.
+    @pytest.mark.parametrize(
+        'access_mode, skip, keepalive, transactions, rows',
+        [
+            (
+                ACCESS_MODE_READ_ONLY,
+                False,
+                SESSION_KEEPALIVE_DEFAULT,
+                MAX_OPEN_TRANSACTIONS_PER_TARGET_DEFAULT,
+                MAX_RESULT_ROWS_DEFAULT,
+            ),
+            (ACCESS_MODE_READ_WRITE, True, SESSION_KEEPALIVE_MAX, 1_000, 1_000_000),
+        ],
+        ids=['defaults', 'longest'],
+    )
+    def test_the_pointer_and_the_settings_end_within_the_first_2048_chars(
+        self, mocker, access_mode, skip, keepalive, transactions, rows
+    ):
+        """Some clients keep only the first 2,048 characters of the instructions."""
+        mocker.patch('awslabs.redshift_mcp_server.server.ACCESS_MODE', access_mode)
+        mocker.patch('awslabs.redshift_mcp_server.server.SKIP_WRITE_CONFIRMATION', skip)
+        mocker.patch(
+            'awslabs.redshift_mcp_server.server.session_keepalive', return_value=keepalive
+        )
+        mocker.patch(
+            'awslabs.redshift_mcp_server.server.max_open_transactions_per_target',
+            return_value=transactions,
+        )
+        mocker.patch('awslabs.redshift_mcp_server.server.max_result_rows', return_value=rows)
+
+        lead = f'{GUIDE_POINTER}\n{_current_settings()}'
+
+        assert f'`MAX_RESULT_ROWS`: {rows}\n' in lead
+        assert len(lead) <= 2048
 
 
 @pytest.mark.asyncio
@@ -332,7 +413,9 @@ async def test_tool_annotations():
     tests do not set ACCESS_MODE.
     """
     expected_titles = {
+        'retrieve_skill_file': 'Retrieve Redshift guide',
         'list_clusters': 'List Redshift clusters and workgroups',
+        'list_catalogs': 'List Redshift catalogs',
         'list_databases': 'List Redshift databases',
         'list_schemas': 'List Redshift schemas',
         'list_tables': 'List Redshift tables',
@@ -351,7 +434,8 @@ async def test_tool_annotations():
         assert annotations.read_only_hint is True
         assert annotations.destructive_hint is False
         assert annotations.idempotent_hint is True
-        assert annotations.open_world_hint is True
+        # The guide tool reads only files this package ships; the rest reach the AWS account.
+        assert annotations.open_world_hint is (name != 'retrieve_skill_file')
 
 
 @pytest.mark.asyncio
@@ -381,13 +465,220 @@ async def test_every_tool_taking_a_cluster_requires_its_type():
         tool for tool in tools if 'cluster_identifier' in tool.input_schema['properties']
     ]
 
-    assert len(taking_a_cluster) == 6
+    assert len(taking_a_cluster) == 7
     for tool in taking_a_cluster:
         assert 'cluster_type' in tool.input_schema['required'], tool.name
         assert tool.input_schema['properties']['cluster_type']['enum'] == [
             'provisioned',
             'serverless',
+            'express',
         ]
+
+
+@pytest.mark.asyncio
+async def test_express_is_accepted_as_a_cluster_type(mocker):
+    """The schema admits `express`, and the value reaches the layer below unchanged."""
+    discover = mocker.patch(
+        'awslabs.redshift_mcp_server.server.discover_catalogs', return_value=[]
+    )
+
+    await mcp.call_tool(
+        'list_catalogs', {'cluster_identifier': 'Express', 'cluster_type': 'express'}
+    )
+
+    discover.assert_called_once_with(
+        cluster_identifier='Express', database_name='dev', cluster_type='express'
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('tool', 'last'),
+    [
+        ('list_clusters', 'with type express.'),
+        ('list_databases', '"<bucket>@s3tablescatalog"."<namespace>"."<table>"`.'),
+        ('list_schemas', 'returns no schemas and no error.'),
+    ],
+)
+async def test_the_express_text_ends_within_the_first_1024_chars(tool, last):
+    """Some clients keep only the first 1,024 characters of a tool description."""
+    tools = {listed.name: listed for listed in await mcp.list_tools()}
+    description = tools[tool].description
+
+    assert description is not None
+    assert description.index(last) + len(last) <= 1024
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_scoped_database_id_reaches_the_wire_under_its_field_name(mocker):
+    """Read from the `id` column, the field still goes out as `database_id`.
+
+    Tool results are serialized by alias, so an alias of `id` reached the caller as `id`, under
+    a name the tool description does not use.
+    """
+    mocker.patch(
+        'awslabs.redshift_mcp_server.server.discover_databases',
+        return_value=RedshiftDatabase.from_redshift_response(
+            {
+                'ColumnMetadata': [{'name': 'database_name'}, {'name': 'id'}],
+                'Records': [[{'stringValue': 'dev@my_catalog'}, {'stringValue': 'db-1'}]],
+            }
+        ),
+    )
+
+    result = await mcp.call_tool(
+        'list_databases',
+        {
+            'cluster_identifier': 'Express',
+            'cluster_type': 'express',
+            'database_catalog_name': 'my_catalog',
+        },
+    )
+    tools = {tool.name: tool for tool in await mcp.list_tools()}
+
+    assert isinstance(result, CallToolResult)
+    assert result.structured_content is not None
+    (database,) = result.structured_content['result']
+    assert database['database_id'] == 'db-1'
+    assert 'id' not in database
+    output_schema = tools['list_databases'].output_schema
+    assert output_schema is not None
+    fields = output_schema['$defs']['RedshiftDatabase']['properties']
+    assert 'database_id' in fields
+    assert 'id' not in fields
+
+
+class TestTheGuide:
+    """retrieve_skill_file serves the guide and its references, and nothing else in the package."""
+
+    @pytest.mark.asyncio
+    async def test_it_lists_with_the_usage_note_and_optional_arguments(self):
+        """The guide comes back from the call; the description only says when to make it."""
+        tools = {tool.name: tool for tool in await mcp.list_tools()}
+        tool = tools['retrieve_skill_file']
+
+        assert len(tools) == 9
+        assert tool.description == _SKILL_USAGE
+        # A structured copy would send every file twice.
+        assert tool.output_schema is None
+        assert set(tool.input_schema['properties']) == {'file', 'chunk'}
+        assert not tool.input_schema.get('required')
+        chunk = tool.input_schema['properties']['chunk']
+        assert (chunk['default'], chunk['minimum']) == (1, 1)
+
+    def test_the_usage_note_lists_each_file_of_more_than_one_chunk_with_its_count(self):
+        """The model plans one parallel call per chunk from this list."""
+        counts = {
+            file: math.ceil(len((SKILL_DIR / file).read_text(encoding='utf-8')) / _CHUNK_CHARS)
+            for file in REFERENCES
+        }
+        listed = re.findall(r'`(references/[^`]+)` \((\d+) chunks\)', _SKILL_USAGE)
+
+        assert listed
+        assert listed == [(file, str(count)) for file, count in counts.items() if count > 1]
+
+    @pytest.mark.asyncio
+    async def test_the_pointer_comes_first_in_the_instructions_and_every_other_tool(self):
+        """A client may show the model the instructions alone, or a tool's description alone."""
+        others = [tool for tool in await mcp.list_tools() if tool.name != 'retrieve_skill_file']
+
+        assert len(GUIDE_POINTER) <= 160
+        assert mcp.instructions is not None
+        assert mcp.instructions.startswith(GUIDE_POINTER)
+        assert len(others) == 8
+        for tool in others:
+            assert tool.description and tool.description.startswith(GUIDE_POINTER), tool.name
+
+    @pytest.mark.asyncio
+    async def test_no_argument_returns_the_guide_without_its_frontmatter(self):
+        """Called directly as well, where only the signature supplies the default."""
+        skill = (SKILL_DIR / 'SKILL.md').read_text(encoding='utf-8')
+        body = skill.split('---\n', 2)[2]
+
+        assert skill.startswith('---\nname: redshift-guide\n')
+        assert await retrieve_skill_file_tool() == body
+        result = await mcp.call_tool('retrieve_skill_file', {})
+        assert isinstance(result, CallToolResult)
+        assert result.content == [TextContent(type='text', text=body)]
+        assert result.structured_content is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('file', REFERENCES)
+    async def test_each_reference_comes_back_whole_across_its_chunks(self, file):
+        """Joined, byte for byte what the package ships; each chunk within Kiro IDE's 30,000 chars."""
+        expected = (SKILL_DIR / file).read_text(encoding='utf-8')
+        count = math.ceil(len(expected) / _CHUNK_CHARS)
+        served = [await retrieve_skill_file_tool(file=file, chunk=n) for n in range(1, count + 1)]
+        # Every chunk but the last ends naming the next.
+        lines = [f'\n\n[Continued in chunk {n} of {count}.]' for n in range(2, count + 1)] + ['']
+
+        assert all(len(text) <= 30_000 for text in served)
+        assert all(text.endswith(line) for text, line in zip(served, lines))
+        assert ''.join(text.removesuffix(line) for text, line in zip(served, lines)) == expected
+        with pytest.raises(ToolError) as refused:
+            await retrieve_skill_file_tool(file=file, chunk=count + 1)
+        assert str(refused.value) == f'Chunk {count + 1} not found: {file} ends at chunk {count}.'
+
+    @pytest.mark.asyncio
+    async def test_each_chunk_served_is_logged_by_its_path_and_number(self, mocker):
+        """The end-to-end guide scenario grades the server log by these lines."""
+        info = mocker.patch('awslabs.redshift_mcp_server.server.logger.info')
+
+        await retrieve_skill_file_tool()
+        await retrieve_skill_file_tool(file='references/redshift-storage-remediation.md')
+        with pytest.raises(ToolError):
+            await retrieve_skill_file_tool(file='SKILL.md')
+
+        assert [logged.args[0] for logged in info.call_args_list] == [
+            'Serving skill file SKILL.md chunk 1 of 1',
+            'Serving skill file references/redshift-storage-remediation.md chunk 1 of 2',
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'file',
+        [
+            '../SKILL.md',
+            'references/../SKILL.md',
+            'references/../../server.py',
+            '/etc/passwd',
+            str(SKILL_DIR / REFERENCES[0]),
+            f'{REFERENCES[0]}\x00',
+            f'{REFERENCES[0]}\n\x1b[2K',
+            'SKILL.md',
+            'README.md',
+            REFERENCES[0].removeprefix('references/'),
+            REFERENCES[0].upper(),
+            f'./{REFERENCES[0]}',
+            'references/',
+            '',
+        ],
+    )
+    async def test_anything_but_a_listed_reference_is_refused(self, file):
+        """The refusal lists what is there, and echoes the request with control characters escaped."""
+        with pytest.raises(ToolError) as refused:
+            await retrieve_skill_file_tool(file=file)
+
+        message = str(refused.value)
+        assert message == (
+            f'Skill file not found: {file!r}. Available files: {", ".join(REFERENCES)}'
+        )
+        assert message.isprintable()
+
+    def test_every_reference_the_files_cite_exists_and_the_guide_cites_every_reference(self):
+        """A dangling citation sends the model to a refusal; an uncited reference is never read."""
+        pattern = r'references/[A-Za-z0-9._-]+\.md'
+        guide = (SKILL_DIR / 'SKILL.md').read_text(encoding='utf-8')
+        files = [guide, *((SKILL_DIR / file).read_text(encoding='utf-8') for file in REFERENCES)]
+
+        assert set(re.findall(pattern, guide)) == set(re.findall(pattern, '\n'.join(files)))
+        assert set(re.findall(pattern, guide)) == set(REFERENCES)
+
+    def test_the_skill_directory_holds_only_the_served_files_and_the_readme(self):
+        """Hatch ships everything under the package, so a stray file here reaches every install."""
+        files = {path.relative_to(SKILL_DIR).as_posix() for path in SKILL_DIR.rglob('*')}
+
+        assert files == {'SKILL.md', 'README.md', 'references', *REFERENCES}
 
 
 class TestListClustersTool:
@@ -568,6 +859,9 @@ class TestListToolsForwardTheirArguments:
     @pytest.mark.asyncio
     async def test_each_list_tool_forwards_the_names_it_was_given(self, mocker):
         """Swapped or dropped, a listing answered for another database, schema or table."""
+        catalogs = mocker.patch(
+            'awslabs.redshift_mcp_server.server.discover_catalogs', return_value=[]
+        )
         databases = mocker.patch(
             'awslabs.redshift_mcp_server.server.discover_databases', return_value=[]
         )
@@ -581,13 +875,20 @@ class TestListToolsForwardTheirArguments:
             'awslabs.redshift_mcp_server.server.discover_columns', return_value=[]
         )
 
+        await list_catalogs_tool(Context(), 'c1', 'express', 'analytics')
         await list_databases_tool(Context(), 'c1', 'serverless', 'analytics')
         await list_schemas_tool(Context(), 'c1', 'serverless', 'analytics')
         await list_tables_tool(Context(), 'c1', 'serverless', 'analytics', 'sales')
         await list_columns_tool(Context(), 'c1', 'serverless', 'analytics', 'sales', 'orders')
 
+        catalogs.assert_called_once_with(
+            cluster_identifier='c1', database_name='analytics', cluster_type='express'
+        )
         databases.assert_called_once_with(
-            cluster_identifier='c1', database_name='analytics', cluster_type='serverless'
+            cluster_identifier='c1',
+            database_name='analytics',
+            database_catalog_name=None,
+            cluster_type='serverless',
         )
         schemas.assert_called_once_with(
             cluster_identifier='c1', schema_database_name='analytics', cluster_type='serverless'
@@ -604,6 +905,112 @@ class TestListToolsForwardTheirArguments:
             column_schema_name='sales',
             column_table_name='orders',
             cluster_type='serverless',
+        )
+
+
+class TestListCatalogsTool:
+    """Tests for the list_catalogs MCP tool."""
+
+    @pytest.mark.asyncio
+    async def test_list_catalogs_tool_success(self, mocker):
+        """Test successful catalog discovery."""
+        mock_discover_catalogs = mocker.patch(
+            'awslabs.redshift_mcp_server.server.discover_catalogs'
+        )
+        mock_discover_catalogs.return_value = [
+            RedshiftCatalog(
+                catalog_name='my_rms_catalog',
+                catalog_type='aws:redshift',
+                catalog_id='123456789012:my_rms_catalog',
+            ),
+            RedshiftCatalog(
+                catalog_name='my_bucket@s3tablescatalog',
+                catalog_type='my-s3-tables-connection',
+                catalog_id='123456789012:my_bucket@s3tablescatalog',
+            ),
+        ]
+
+        result = await list_catalogs_tool(Context(), 'Express', 'express', 'dev')
+
+        # Verify return type and structure
+        assert isinstance(result, list)
+        assert len(result) == 2
+        assert all(isinstance(catalog, RedshiftCatalog) for catalog in result)
+
+        # Verify catalog properties
+        assert result[0].catalog_name == 'my_rms_catalog'
+        assert result[0].catalog_type == 'aws:redshift'
+        assert result[0].catalog_id == '123456789012:my_rms_catalog'
+        assert result[1].catalog_name == 'my_bucket@s3tablescatalog'
+        assert result[1].catalog_id == '123456789012:my_bucket@s3tablescatalog'
+
+    @pytest.mark.asyncio
+    async def test_list_catalogs_tool_empty(self, mocker):
+        """Test when no catalogs are found."""
+        mock_discover_catalogs = mocker.patch(
+            'awslabs.redshift_mcp_server.server.discover_catalogs'
+        )
+        mock_discover_catalogs.return_value = []
+
+        result = await list_catalogs_tool(Context(), 'Express', 'express', 'dev')
+
+        # Verify return type
+        assert isinstance(result, list)
+        assert len(result) == 0
+
+    @pytest.mark.asyncio
+    async def test_list_catalogs_tool_error(self, mocker):
+        """Test list_catalogs_tool error handling."""
+        from unittest.mock import Mock
+
+        mock_ctx = Mock()
+
+        mocker.patch(
+            'awslabs.redshift_mcp_server.server.discover_catalogs',
+            side_effect=Exception('Catalog error'),
+        )
+
+        with pytest.raises(Exception, match='Catalog error'):
+            await list_catalogs_tool(mock_ctx, 'Express', 'express')
+
+
+@pytest.mark.parametrize('cluster_type', ['provisioned', 'serverless'])
+class TestCatalogListingIsExpressOnly:
+    """Provisioned and Serverless refuse SHOW CATALOGS and SHOW DATABASES FROM CATALOG."""
+
+    @pytest.mark.asyncio
+    async def test_list_catalogs_refuses_before_any_call(self, mocker, cluster_type):
+        """The refusal names the listing that works there, and nothing reaches the cluster."""
+        discover = mocker.patch('awslabs.redshift_mcp_server.server.discover_catalogs')
+
+        with pytest.raises(ToolError) as raised:
+            await list_catalogs_tool(Context(), 'c1', cluster_type, 'dev')
+
+        assert str(raised.value) == _CATALOGS_EXPRESS_ONLY
+        assert 'list_databases' in str(raised.value)
+        discover.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_catalog_scoped_database_listing_refuses_before_any_call(
+        self, mocker, cluster_type
+    ):
+        """Only the catalog argument is refused; the target's own listing still runs."""
+        discover = mocker.patch(
+            'awslabs.redshift_mcp_server.server.discover_databases', return_value=[]
+        )
+
+        with pytest.raises(ToolError) as raised:
+            await list_databases_tool(Context(), 'c1', cluster_type, 'dev', 'my_catalog')
+
+        assert str(raised.value) == _CATALOG_DATABASES_EXPRESS_ONLY
+        discover.assert_not_called()
+
+        assert await list_databases_tool(Context(), 'c1', cluster_type, 'dev', None) == []
+        discover.assert_called_once_with(
+            cluster_identifier='c1',
+            database_name='dev',
+            database_catalog_name=None,
+            cluster_type=cluster_type,
         )
 
 
@@ -677,6 +1084,35 @@ class TestListDatabasesTool:
 
         with pytest.raises(Exception, match='DB error'):
             await list_databases_tool(mock_ctx, 'test-cluster', 'provisioned')
+
+    @pytest.mark.asyncio
+    async def test_list_databases_tool_catalog_scoped(self, mocker):
+        """Test the catalog argument reaching discover_databases."""
+        mock_discover_databases = mocker.patch(
+            'awslabs.redshift_mcp_server.server.discover_databases'
+        )
+        # Validated from a mapping rather than constructed: pyright reads the positional None
+        # defaults of the six older fields as required, so the constructor would need them all.
+        mock_discover_databases.return_value = [
+            RedshiftDatabase.model_validate(
+                {
+                    'database_name': 'dev@my_catalog',
+                    'database_type': 'shared',
+                    'database_id': 'db-1',
+                    'catalog_name': 'my_catalog',
+                }
+            ),
+        ]
+
+        result = await list_databases_tool(Context(), 'Express', 'express', 'dev', 'my_catalog')
+
+        # The catalog reaches the discovery function, which is what selects the statement.
+        assert mock_discover_databases.call_args.kwargs['database_catalog_name'] == 'my_catalog'
+
+        assert len(result) == 1
+        assert result[0].database_name == 'dev@my_catalog'
+        assert result[0].database_id == 'db-1'
+        assert result[0].catalog_name == 'my_catalog'
 
 
 class TestListSchemasTool:
@@ -763,6 +1199,7 @@ class TestListTablesTool:
                 table_name='users',
                 table_acl='user=admin',
                 table_type='TABLE',
+                table_subtype='REGULAR TABLE',
                 remarks='User data table',
             ),
             RedshiftTable(
@@ -771,6 +1208,7 @@ class TestListTablesTool:
                 table_name='user_view',
                 table_acl='user=admin',
                 table_type='VIEW',
+                table_subtype=None,
                 remarks='User view',
             ),
         ]
@@ -939,6 +1377,139 @@ class TestExecuteQueryTool:
         assert forwarded.call_args.kwargs[other] is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('database_name', 'runs_in'),
+        [
+            pytest.param('awsdatacatalog', 'dev', id='glue-runs-in-dev'),
+            pytest.param(
+                'mybucket@s3tablescatalog', 'mybucket@s3tablescatalog', id='external-database'
+            ),
+        ],
+    )
+    async def test_an_express_statement_is_forwarded_against_the_database_it_runs_in(
+        self, mocker, database_name, runs_in
+    ):
+        """The forwarded database keys and caps the transaction, and reaches the Data API."""
+        forwarded = mocker.patch(
+            'awslabs.redshift_mcp_server.server.execute_query',
+            return_value={'columns': [], 'rows': [], 'row_count': 0, 'query_id': 'q'},
+        )
+
+        await execute_query_tool(
+            Context(),
+            ConfirmWrite(confirmed=True),
+            cluster_identifier='Express',
+            cluster_type='express',
+            database_name=database_name,
+            sql=None,
+            begin_transaction='load',
+        )
+
+        assert forwarded.call_args.kwargs['database_name'] == runs_in
+        assert forwarded.call_args.kwargs['pass_external_database'] is True
+
+    @pytest.mark.asyncio
+    async def test_an_express_transaction_is_keyed_capped_and_sent_per_the_database_it_runs_in(
+        self, mocker
+    ):
+        """Through the tool and the layers under it, one database decides all three.
+
+        With a cap of one, a second transaction on the same external database is refused before
+        anything is sent, while one given a name without `@` runs in `dev`, a target of its own.
+        """
+        manager = NamedTransactionManager(max_open_per_target=1)
+        mocker.patch('awslabs.redshift_mcp_server.redshift.transaction_manager', manager)
+        mocker.patch('awslabs.redshift_mcp_server.server.ACCESS_MODE', ACCESS_MODE_READ_ONLY)
+        client = mocker.Mock()
+        client.batch_execute_statement.side_effect = [
+            {'Id': 'batch-id', 'Status': 'FINISHED', 'SessionId': 'session-1'},
+            {'Id': 'batch-id', 'Status': 'FINISHED', 'SessionId': 'session-2'},
+            AssertionError('submitted more often than scripted'),
+        ]
+        client.describe_statement.side_effect = [
+            _fake_batch(['FINISHED', 'FINISHED'], session_id='session-1'),
+            _fake_batch(['FINISHED', 'FINISHED'], session_id='session-2'),
+            AssertionError('described more often than scripted'),
+        ]
+        mocker.patch(
+            'awslabs.redshift_mcp_server.redshift.client_manager.redshift_data_client',
+            return_value=client,
+        )
+
+        async def begin(database_name, name):
+            return await execute_query_tool(
+                Context(),
+                ConfirmWrite(confirmed=True),
+                cluster_identifier='Express',
+                cluster_type='express',
+                database_name=database_name,
+                sql=None,
+                begin_transaction=name,
+                in_transaction=None,
+                commit_transaction=None,
+                rollback_transaction=None,
+            )
+
+        await begin('mybucket@s3tablescatalog', 'one')
+        with pytest.raises(ToolError, match='Too many open transactions'):
+            await begin('mybucket@s3tablescatalog', 'two')
+        await begin('awsdatacatalog', 'three')
+
+        express = ClusterKey('Express', 'express')
+        assert manager.find(express, 'mybucket@s3tablescatalog', 'one') is not None
+        assert manager.find(express, 'dev', 'three') is not None
+        requests = [call.kwargs for call in client.batch_execute_statement.call_args_list]
+        assert [request['Database'] for request in requests] == [
+            'mybucket@s3tablescatalog',
+            'dev',
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('identifier', 'cluster_type', 'target_key'),
+        [
+            pytest.param('test-cluster', 'provisioned', 'ClusterIdentifier', id='provisioned'),
+            pytest.param('test-workgroup', 'serverless', 'WorkgroupName', id='serverless'),
+        ],
+    )
+    async def test_a_provisioned_or_serverless_statement_runs_in_the_database_passed(
+        self, mocker, identifier, cluster_type, target_key
+    ):
+        """Only Express runs a name without `@` in `dev`; the other two get the name passed.
+
+        Passed the database the Express tests pass, and read off the request the Data API
+        receives, so a `dev` substituted at any layer from the tool down fails here.
+        """
+        mocker.patch(
+            'awslabs.redshift_mcp_server.clusters.discover_clusters',
+            return_value=[_fake_cluster(identifier=identifier, type=cluster_type)],
+        )
+        client = mocker.Mock()
+        client.batch_execute_statement.return_value = {'Id': 'batch-id', 'Status': 'FINISHED'}
+        client.describe_statement.return_value = _fake_batch(['FINISHED'] * 4)
+        mocker.patch(
+            'awslabs.redshift_mcp_server.redshift.client_manager.redshift_data_client',
+            return_value=client,
+        )
+
+        await execute_query_tool(
+            Context(),
+            ConfirmWrite(confirmed=True),
+            cluster_identifier=identifier,
+            cluster_type=cluster_type,
+            database_name='awsdatacatalog',
+            sql='SELECT 1',
+            begin_transaction=None,
+            in_transaction=None,
+            commit_transaction=None,
+            rollback_transaction=None,
+        )
+
+        (request,) = [call.kwargs for call in client.batch_execute_statement.call_args_list]
+        assert request['Database'] == 'awsdatacatalog'
+        assert request[target_key] == identifier
+
+    @pytest.mark.asyncio
     async def test_execute_query_tool_success(self, mocker):
         """Test successful query execution."""
         mock_execute_query = mocker.patch('awslabs.redshift_mcp_server.server.execute_query')
@@ -1010,6 +1581,7 @@ class TestExecuteQueryTool:
             commit_transaction=None,
             rollback_transaction=None,
             cluster_type='serverless',
+            pass_external_database=True,
         )
 
     @pytest.mark.asyncio

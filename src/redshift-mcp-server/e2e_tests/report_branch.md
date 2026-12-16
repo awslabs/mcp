@@ -1,12 +1,12 @@
 # End-to-end test: Changes on this branch
 
-2026-10-01 21:55 UTC
+2026-12-01 19:21 UTC
 
 - **Scenario**: `branch`
-- **Code under test**: `feat/redshift-session-redesign` at `aa1073db`
+- **Code under test**: `redshift-express-support` at `f3ef63a6`
 - **Agent**: `kiro-cli`, model `claude-opus-5`
 - **Exit status**: `0`
-- **Duration**: 15.3 min
+- **Duration**: 9.1 min
 - **Region**: `us-east-1`
 - **Provisioned**: `mcp-e2e-provisioned`, ra3.large x2
 - **Serverless**: `mcp-e2e-serverless`, 8 RPU
@@ -16,51 +16,58 @@
 
 | Scenario | Result | Comment |
 |---|---|---|
-| `cluster_type` required on every cluster tool | PASS | Omitted or empty value refused by the schema on `execute_query` and `list_columns` before any AWS call. |
-| Invalid `cluster_type` value refused, not guessed | PASS | `Provisioned` rejected as a literal error; only `provisioned`/`serverless` accepted. |
-| Name present as the other type is refused, not silently redirected | PASS | `No serverless cluster named mcp-e2e-provisioned was found. Found instead: a provisioned one.` |
-| Unknown identifier refused with guidance | PASS | Points at `list_clusters`. |
-| Refusal states the age of the stored discovery | PASS | "last looked up 10 seconds ago"; after `list_clusters` the same refusal reported 3 seconds, so the listing refreshes it. |
-| Identifier plus type reaches that warehouse and no other | PASS | A schema created on the provisioned cluster is absent from the workgroup under the same database name. |
-| Write confirmation names the warehouse the statement would reach | PASS | `rw_*` log: `Refused a write on mcp-e2e-provisioned (provisioned):dev`, built from the call's own arguments. |
-| `MAX_RESULT_ROWS` at the cap | PASS | 1000 rows returned, `row_count` 1000, last row present — read to the end across pages. |
-| `MAX_RESULT_ROWS` one row over the cap | PASS | `The result has 1001 rows, over the MAX_RESULT_ROWS limit of 1000, so none of it is returned`, with advice on shaping a smaller result. |
-| `MAX_RESULT_ROWS` on a large result, both warehouse types | PASS | 172456-row result refused whole on the workgroup; cap and wording identical on the provisioned cluster. |
-| Row cap on the batch-denied single-statement path | PASS | Same refusal at 1001 rows, same full read at 1000, through `ExecuteStatement`. |
-| Session-control functions refused in read-only mode | PASS | All six refused by name: `SET_CONFIG`, `PG_CANCEL_BACKEND`, `PG_TERMINATE_BACKEND`, `CHANGE_QUERY_PRIORITY`, `CHANGE_SESSION_PRIORITY`, `CHANGE_USER_PRIORITY`. |
-| Session-control functions classified as writes in read-write mode | PASS | `rw_*` sent `pg_terminate_backend` to the confirmation gate; `nbw_*` refused `change_user_priority` as a write. Neither ran. |
-| Transaction control refused at every access mode | PASS | `COMMIT` refused at `rwu_*` naming the four transaction parameters; `BEGIN` refused at `ro_*` with the read-only wording. |
-| A comment followed by a semicolon is nothing to run | PASS | `sql holds no statement to execute`, not the single-statement message. |
-| Multi-statement submission refused | PASS | |
-| `TRUNCATE` and `CALL` refused inside a named transaction | PASS | Both named in the refusal as able to commit the transaction they run in; both left the transaction open and usable. |
-| `TRUNCATE` permitted standalone in read-write mode | PASS | Ran outside a transaction and the table was observably emptied. |
-| Read-only protection holds for DML the guard passes through | PASS | `INSERT` at `ro_*` reached the engine and failed `transaction is read-only`. |
-| Named transactions, open / statement / commit / rollback | PASS | Three concurrent transactions across both warehouses, each closed independently. |
-| Transaction keys are per cluster, type and name | PASS | `load` on the cluster and `load` on the workgroup were separate; `load:step1` and `load` on one target were separate, and committing one left the other open. |
-| Failed statement aborts its transaction and drops the name | PASS | Release reported with the engine error; the name then reported unknown, naming the target as `mcp-e2e-provisioned (provisioned):dev`. |
-| A failed open reports the transaction was not opened | PASS | `Transaction 'bad' was not opened.` and the name was free to open again. |
-| Reopening an open name refused | PASS | |
-| Transactions are per server process | PASS | A name opened at `ro_*` is unknown at `rwu_*`. |
-| Session state outside a transaction is lost | PASS | `CREATE TEMP TABLE` reported success, then the next call could not find the table; the same table inside a named transaction was usable across calls. |
-| Batch-denied fallback serves reads | PASS | Reads against seeded user tables at both `nb_*` and `nbw_*`, on both warehouses. |
-| Batch-denied fallback refuses writes at every access mode | PASS | Same refusal at read-only `nb_*` and at unconfirmed read-write `nbw_*`, naming the grant and the 300-second re-probe. |
-| Batch-denied fallback refuses named transactions | PASS | Refused at both `nb_*` and `nbw_*`; latched per cluster, the workgroup independently of the cluster. |
-| All four list tools work under the batch denial | PASS | `list_databases`, `list_schemas`, `list_tables`, `list_columns` served through `ExecuteStatement`. |
-| `list_clusters` unaffected by the batch denial | PASS | Control-plane only. |
-| `review_cluster` under the batch denial | PASS | Serverless workgroup reviewed through the fallback: 32 signals, provisioned-only diagnostics skipped, `ServerlessScaling` run. |
-| `review_cluster` at the default configuration | PASS | Provisioned cluster: 48 signals evaluated, 12 findings. `signals_evaluated` counts signals, not rows. |
-| Serverless workgroups report their tags | PASS | `mcp-e2e-serverless` reported `purpose=redshift-mcp-server-e2e-harness`; another workgroup in the account reported untagged. |
-| Unknown schema or table returns an empty list | PASS | |
+| `list_catalogs` on Express returns catalog_name, catalog_type, catalog_id | PASS | Returned `s3tablescatalog` / `aws:s3tables` / `[account]:s3tablescatalog` |
+| `list_catalogs` refused on a provisioned cluster, naming `list_databases` instead | PASS | |
+| `list_catalogs` refused on a serverless workgroup | PASS | |
+| `list_databases` `database_catalog_name` refused on provisioned, omitted-case still works | PASS | |
+| Express resolves only from the identifier `Express` — `'express'` refused | PASS | Refusal quotes the value passed |
+| Express identifier near miss `'Express '` (trailing space) refused | PASS | |
+| Not-found message names the Express route when a discovered type is passed | PASS | `'express'` + `provisioned` |
+| `list_clusters` does not carry an Express entry | PASS | Express is addressed, not discovered; the agent adds it when presenting |
+| `list_databases` on Express lists `awsdatacatalog`, `dev`, and remote databases | PASS | Remote ones typed `auto mounted catalog` |
+| `list_databases` catalog-scoped on Express | PASS | Names suffixed `@s3tablescatalog`, `database_id` and `catalog_name` set, owner/acl/isolation left unset |
+| Catalog-scoped `database_id` reaches the caller under its field name, not `id` | PASS | |
+| `list_schemas` on an Express S3 Tables database | PASS | `demo`, type `EXTERNAL` |
+| `list_schemas` on Express for `awsdatacatalog` (Glue) | PASS | |
+| `list_schemas` on a parent catalog name returns no schemas and no error | PASS | `s3tablescatalog` → empty |
+| `list_tables` on Express populates `table_type` and `table_subtype` | PASS | `EXTERNAL TABLE` / `DATA CATALOG TABLE` |
+| `list_tables` on provisioned populates `table_subtype` | PASS | `TABLE` / `REGULAR TABLE`; new field works off Express too |
+| `list_columns` on Express | PASS | |
+| `execute_query` on Express with an `@` database: statement runs there, two-part names resolve | PASS | |
+| `execute_query` on Express with a non-`@` database: runs in `dev`, three-part names needed | PASS | `current_database()` returned `dev` |
+| Glue three-part read on Express | PASS | `"awsdatacatalog"."redshift_tickit_iceberg"."venue"` |
+| Read-only mode refuses a write on Express, nothing sent | PASS | |
+| Read-only mode on provisioned unchanged | PASS | Engine answers `transaction is read-only`, no Express-style pre-refusal |
+| Read-write mode lets a write reach Express | PASS | Express rejected `CREATE TABLE` as unsupported; hint preserved verbatim |
+| Express read-write transaction: temp table create, insert, read, rollback | PASS | Passed `dev`, as the tool description directs |
+| Express read-only named transaction: begin, second statement on the session, close by commit | PASS | Session stayed on the external database; close rolled back |
+| Failure message names a provisioned cluster | PASS | `Statement failed on mcp-e2e-provisioned (provisioned): …` |
+| Failure message names a serverless workgroup | PASS | |
+| Failure message names Express and passes the service text through whole | PASS | Multi-line Glue and Express hints preserved |
+| `review_cluster` on Express evaluates one signal and reports no findings | PASS | `signals_evaluated` 1, `queries_executed` `["ExpressAvailability"]` |
+| `review_cluster` on provisioned unchanged | PASS | 48 signals, 11 queries, no `ExpressAvailability` |
+| `review_cluster` on serverless unchanged | PASS | 32 signals, 8 queries, no `ExpressAvailability` |
+| Batch denied: `list_catalogs` on Express runs through the fallback | PASS | Empty result is Lake Formation filtering for that principal, not the server |
+| Batch denied: `execute_query` read on Express runs through the fallback | PASS | Unsuffixed query_id confirms the single-statement path |
+| Batch denied: `list_databases` on Express | PASS | |
+| Batch denied + read-write: external database passes through the fallback on Express | PASS | `current_database()` returned `express-s3t@s3tablescatalog` |
+| Batch denied + read-only: Express write refusal wins over the batch-denial write refusal | PASS | Matches the guard running before cluster resolution |
+| Batch denied: named transaction on Express refused | PASS | Fallback transaction message, unchanged wording |
+| Batch denied: read on provisioned unchanged | PASS | |
+| Batch denied: write on provisioned refused with the fallback write message | PASS | |
+| Batch denied: fallback failure message names the cluster | PASS | `Statement failed on mcp-e2e-serverless (serverless): …` |
+| Batch denied: `review_cluster` on Express | PASS | Same result as the granted configuration |
+| All seven cluster-taking tools admit `express` in `cluster_type` | PASS | Read from the published tool schemas |
+| `references/redshift-express.md` served by `retrieve_skill_file` | PASS | |
+| Unit gate on this tree | PASS | 941 passed, 100% coverage |
 
-- The row cap was triggered on `execute_query` on both warehouse types and on the batch-denied path, at the cap and one row over. It was not independently triggered on `review_cluster` or the four list tools, because no reachable catalogue result on these warehouses exceeds 1000 rows; those paths share the same `_read_result` function, so the coverage is by shared code rather than by direct observation.
-- `rw_*` never completes a confirmation round trip, as the harness documents: this CLI does not advertise MCP elicitation, so every write there is refused fail-closed. A confirm and a decline remain unobservable from this client.
-- The `nbw_*` write refusals prove the ordering the branch intends: confirmation is consulted before the fallback, so the fallback's own explanation only surfaces at a configuration that skips confirmation.
-- A denial of only one half of cluster discovery (provisioned or serverless listing) could not be exercised; the credentials here are denied `BatchExecuteStatement` only, so the "listing was denied" clause in the resolution refusal was not observed.
-- All writes were confined to a `mcp_e2e_scratch` schema on the provisioned cluster, which was dropped; the seeded `tickit` schema was only read, and no transactions were left open.
+- `list_databases` with an unknown `database_catalog_name` on Express returns an empty list rather than an error. No tool text claims either behaviour, so this is reported, not failed; it matches `list_schemas` on a parent catalog name.
+- Not covered, and unreachable in an agent run: the read-write confirmation prompt on Express (whether it names the database the statement runs in) needs a human accept or decline; Express resolving under credentials denied the cluster-listing actions has no configuration here that denies them; and the catalog listing naming a missing `glue:GetCatalogs` could not be produced, since the denied-batch role holds that action.
+- The denied-batch principal sees no catalogs and no S3 Tables databases on Express. Verified against raw `SHOW CATALOGS` under the same credentials, so it is Lake Formation per-principal filtering, not a server defect.
 
 ## Prompt
 
-Written by the harness, not by hand. The agent derives the cases from the package's unit tests, and is told where to look rather than what to expect.
+Written by the harness, not by hand, and never says what to expect.
 
 You have the Redshift MCP server available at several configurations, each running the working tree you are testing. Every configuration exposes the same tools, distinguished by prefix, so `ro_execute_query` and `rw_execute_query` are the same tool at two configurations:
 - `ro_*` — default configuration: read-only, which is what a user gets by installing it
@@ -87,97 +94,109 @@ intelligible without the rest of the reply.
 
 ## Transcript
 
-I'll start by understanding what's in the current branch.Working tree is clean, so scope is the committed branch diff. Starting with discovery.Serverless tags are reported from `ListTagsForResource`. Now testing that `cluster_type` is required.Now the `MAX_RESULT_ROWS` cap (default 1000).Read to its end: 1000 rows, last `userid` 1000. Now over the cap.Now the guard's new session-control function rules, in read-only mode.All six refused. Now confirming the same statements are classified as writes in read-write mode, rather than run as reads.Now the batch-denied configurations.Note the fallback read's `query_id` carries no `:N` sub-statement suffix — a bare `ExecuteStatement`, not a batch. Now transactions under denial.Guard rules that apply at every access mode.Now named transactions. Opening three at once: two names on the provisioned cluster (one containing the `:` separator) and the same name on the workgroup.Now a failing statement inside a transaction.Now writes at the unconfirmed read-write configuration.The temp table creation reported success. Checking whether the next call finds it.Now the same inside a named transaction, which is the documented remedy.Now `review_cluster` on both warehouse types, one of them through the batch-denied fallback. These take minutes.One last cap check, on the fallback path.Scratch schema gone, no transactions left open, both warehouses back to their seeded state.
+I'll start by understanding the branch changes, then plan the test scenarios.
 
-Scope note: `git status` reports a clean working tree, so there were no uncommitted changes to cover. The branch's three newest commits carry the behaviour under test — `aa1073db` (cluster_type required on every cluster tool, typed-tuple keys), `86445391` (result row cap, pagination, guard additions, serverless tags, review_cluster resolution), `fe88f3be` (session state outside a transaction) — on top of the earlier branch work, including the batch-denial fallback.
+Now I'll probe whether Express is reachable in this account, and confirm the Express-only refusals.
 
-What the evidence looked like in a few places worth calling out: the fallback's reads come back with a bare `query_id` (`b08b1ebf-…`) rather than a batch sub-statement suffix (`…:3`), so the compatibility path is demonstrably `ExecuteStatement`; the "no open transaction" and write-refusal messages render the target as `mcp-e2e-provisioned (provisioned):dev`, the new typed form, and the denied-batch log shows the latch key changing from `provisioned:mcp-e2e-provisioned` in older runs to `mcp-e2e-provisioned (provisioned)` now; and the serverless latch was taken independently of the provisioned one.
+Now the denied-`BatchExecuteStatement` configurations.
 
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && git status && echo "=== BRANCH ===" && git branch --show-current && echo "=== LOG ===" && git log --oneline -15
+## What I tested
 
-[tool] Reading listing redshift-mcp-server
+The branch is `redshift-express-support`, one commit (`f3ef63a6`) on top of `awslabs/main`; the working tree was clean, so the scope is that commit alone. It adds Amazon Redshift Serverless with Express Configuration as a third compute type: a `list_catalogs` tool, a `database_catalog_name` argument on `list_databases`, `database_id`/`catalog_name`/`table_subtype` fields, Express addressing through a shared `_target_params` (used by both the batch path and the batch-denied `ExecuteStatement` fallback), a read-only refusal of writes on Express, failure messages that name the target, and an Express scope for `review_cluster`.
 
-[tool] status: Completed
+Warehouses available: `mcp-e2e-provisioned` (provisioned), `mcp-e2e-serverless` (serverless), and **Express** (type `express`), which is activated in this account and reachable.
 
-[tool] status: Completed
+## Notable findings
 
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && echo "=== merge-base with main ===" && git merge-base HEAD main && echo "=== commits unique to branch ===" && git log --oneline main..H...
+Express resolution is exact-match only, and both near misses I tried were refused by name: `'express'` and `'Express '` each came back with *"Express is addressed by the identifier 'Express' exactly, capitalization included, not …"*. A discovered-type miss now points at the Express route in the same message.
 
-[tool] status: Completed
+The database rule holds end to end. `database_name` containing `@` makes the statement run in that external database (`current_database()` returned `express-s3t@s3tablescatalog`, and `demo.orders` resolved two-part); any other name runs in `dev` (`current_database()` returned `dev`, and the same table needed its three-part name). The same holds on the batch-denied fallback.
 
-[tool] Reading scenarios.py:1
+Read-only mode refuses a write on Express before anything is sent, and that refusal wins over the batch-denial write refusal when both apply — consistent with the guard running ahead of cluster resolution. On provisioned the behaviour is unchanged: the write goes out and the engine answers `ERROR: transaction is read-only`.
 
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && git show --stat fe88f3be && echo "=====" && git show --stat 86445391 && echo "=====" && git show --stat aa1073db
+One thing worth flagging rather than failing: `nb_list_catalogs` on Express returned an empty list. Running `SHOW CATALOGS` directly as the same principal returned the same three columns and zero rows, so the server reported the engine faithfully. The `mcp-e2e-denied-batch` role does hold `glue:GetCatalogs`; Lake Formation filters the catalog for that principal. Same cause for its `list_databases` showing only `awsdatacatalog` and `dev`.
 
-[tool] status: Completed
+Unit gate on this tree: 941 passed, 100% coverage.
 
-[tool] status: Completed
+[tool] Running: pwd && git status && echo "=== BRANCH ===" && git branch --show-current && echo "=== LOG ===" && git log --oneline -20
 
-[tool] Reading clusters.py:1, consts.py:1
-
-[tool] status: Completed
-
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && grep -n "max_result_rows\|MAX_RESULT_ROWS\|MAX_RESULT_PAGES\|too many rows\|row_count\|TotalNumRows" awslabs/redshift_mcp_server/redshi...
-
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && grep -n "cluster_type\|@mcp.tool\|async def .*_tool\|Field(" awslabs/redshift_mcp_server/server.py | head -80
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
 
 [tool] status: Completed
 
 [tool] status: Completed
 
-[tool] Reading redshift.py:321-450, server.py:226-345
+[tool] Running: cd ~/AWSLabsMCP/.kiro/worktrees/redshift-express-pr && git status --short && echo "=== DIFFSTAT ===" && git diff awslabs/main...HEAD --stat
 
 [tool] status: Completed
 
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && grep -n "no_batch\|batch_denied\|_latch\|BatchExecuteStatement\|fallback" awslabs/redshift_mcp_server/redshift.py | head -70
+[tool] Running: cd ~/AWSLabsMCP/.kiro/worktrees/redshift-express-pr && git diff awslabs/main...HEAD -- src/redshift-mcp-server/awslabs/redshift_mcp_server/catalog.py src/redshift-mcp-se...
 
-[tool] status: Completed
-
-[tool] Reading redshift.py:81-210, redshift.py:1266-1465
-
-[tool] status: Completed
-
-[tool] Reading redshift.py:571-900
-
-[tool] status: Completed
-
-[tool] Reading catalog.py:1
-
-[tool] status: Completed
-
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && grep -n "pg_cancel_backend\|pg_terminate_backend\|change_query_priority\|change_session_priority\|change_user_priority\|set_config\|_SE...
-
-[tool] status: Completed
-
-[tool] Reading sql_guard.py:31-180, sql_guard.py:301-420
-
-[tool] status: Completed
-
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && grep -n "raise ToolError\|class ClusterKey\|class Target\|class TransactionKey\|NamedTuple\|def __str__" awslabs/redshift_mcp_server/tr...
-
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && grep -n "signals_evaluated\|cluster_type\|max_result_rows\|resolve_cluster" awslabs/redshift_mcp_server/review/executor.py
+[tool] Running: cd ~/AWSLabsMCP/.kiro/worktrees/redshift-express-pr && git diff awslabs/main...HEAD -- src/redshift-mcp-server/awslabs/redshift_mcp_server/redshift.py
 
 [tool] status: Completed
 
 [tool] status: Completed
 
-[tool] Reading transactions.py:171-290, models.py:26-70
-
-[tool] status: Completed
-
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server && grep -n "MAX_RESULT_ROWS\|SERVERS\|env\|ACCESS_MODE\|UNSAFE" e2e_tests/agent.py | head -40 && echo "=== generated agent config ===" && ...
+[tool] Running: cd ~/AWSLabsMCP/.kiro/worktrees/redshift-express-pr && git diff awslabs/main...HEAD -- src/redshift-mcp-server/awslabs/redshift_mcp_server/server.py src/redshift-mcp-ser...
 
 [tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/list_clusters
 
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] Running: cd ~/AWSLabsMCP/.kiro/worktrees/redshift-express-pr && git diff awslabs/main...HEAD -- src/redshift-mcp-server/tests/test_clusters.py src/redshift-mcp-server/tests/test_...
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] status: Completed
+
+[tool] Running: cd ~/AWSLabsMCP/.kiro/worktrees/redshift-express-pr && git diff awslabs/main...HEAD -- src/redshift-mcp-server/tests/test_server.py
+
+[tool] status: Completed
+
+[tool] Running: cd ~/AWSLabsMCP/.kiro/worktrees/redshift-express-pr && git diff awslabs/main...HEAD -- src/redshift-mcp-server/tests/test_redshift.py | head -500
+
+[tool] status: Completed
+
+[tool] Running: cd ~/AWSLabsMCP/.kiro/worktrees/redshift-express-pr && git diff awslabs/main...HEAD -- src/redshift-mcp-server/tests/test_redshift.py | tail -220
+
+[tool] status: Completed
+
+[tool] Running: cd ~/AWSLabsMCP/.kiro/worktrees/redshift-express-pr && git diff awslabs/main...HEAD -- src/redshift-mcp-server/tests/test_catalog.py | grep -E '^\+' | grep -E 'def |"""|...
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
+
+[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/list_catalogs
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] Running: @awslabs.redshift-mcp-server/list_schemas
 
 [tool] Running: @awslabs.redshift-mcp-server/list_schemas
 
@@ -185,239 +204,13 @@ What the evidence looked like in a few places worth calling out: the fallback's 
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
 [tool] status: Completed
 
 [tool] status: Completed
 
 [tool] status: Completed
 
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch-write/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch-write/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_tables
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_columns
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_databases
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_schemas
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/review_cluster
-
-[tool] Running: @awslabs.redshift-mcp-server-no-batch/review_cluster
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/list_columns
-
-[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
-
-[tool] status: Completed
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/list_clusters
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
-
-[tool] status: Completed
-
-[tool] Running: cd /local/home/sergkono/AWSLabsMCP/src/redshift-mcp-server/e2e_tests/.logs && echo "=== rw: write refusals ===" && grep -h "Refused a write on" awslabs.redshift-mcp-server-read-write.log | tail -3 ...
-
-[tool] status: Completed
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
+[tool] Running: @awslabs.redshift-mcp-server/list_tables
 
 [tool] Running: @awslabs.redshift-mcp-server/list_tables
 
@@ -427,6 +220,26 @@ What the evidence looked like in a few places worth calling out: the fallback's 
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] status: Completed
+
 [tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
@@ -437,6 +250,56 @@ What the evidence looked like in a few places worth calling out: the fallback's 
 
 [tool] status: Completed
 
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/review_cluster
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/review_cluster
+
+[tool] Running: @awslabs.redshift-mcp-server/review_cluster
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_catalogs
+
+[tool] status: Completed
+
+[tool] Running: cd [package root] && grep -n "denied" -A 30 e2e_tests/deploy.py | head -90
+
+[tool] status: Completed
+
+[tool] Running: cd [package root] && grep -n "denied_batch_role_name\|DENIED_ACTION" e2e_tests/config.py
+
+[tool] Running: aws sts get-caller-identity --output json 2>&1 | head -20
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: ROLE=$(grep -A3 'denied_batch_role_name' [package root]/e2e_tests/*.toml 2>/dev/null; ls ~/A...
+
+[tool] status: Completed
+
+[tool] Running: aws iam list-role-policies --role-name mcp-e2e-denied-batch --output json && for p in $(aws iam list-role-policies --role-name mcp-e2e-denied-batch --query 'PolicyNames[]' --output text); ...
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/list_databases
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
+
 [tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
 [tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
@@ -444,7 +307,77 @@ What the evidence looked like in a few places worth calling out: the fallback's 
 [tool] status: Completed
 
 [tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch-write/execute_query
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write-unsafe/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/list_columns
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
+
+[tool] Running: @awslabs.redshift-mcp-server-read-write/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/review_cluster
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server-no-batch/execute_query
 
 [tool] Running: @awslabs.redshift-mcp-server/list_schemas
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: cd [package root] && uv run --frozen pytest -q --cov=awslabs.redshift_mcp_server --cov-fail-under=100 > /tmp/un...
+
+[tool] Running: @awslabs.redshift-mcp-server/list_tables
+
+[tool] status: Completed
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
+
+[tool] Running: @awslabs.redshift-mcp-server/list_databases
+
+[tool] status: Completed
 
 [tool] status: Completed

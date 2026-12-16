@@ -13,9 +13,19 @@
 # limitations under the License.
 """Tests for server error handling and edge cases."""
 
+import asyncio
 import json
 import pytest
-from awslabs.postgres_mcp_server.connection.db_connection_map import ConnectionMethod, DatabaseType
+import subprocess
+import sys
+import textwrap
+from awslabs.postgres_mcp_server import server as server_module
+from awslabs.postgres_mcp_server.connection.db_connection_map import (
+    ConnectionMethod,
+    DatabaseType,
+    DBConnectionMap,
+)
+from awslabs.postgres_mcp_server.connection.psycopg_pool_connection import PsycopgPoolConnection
 from awslabs.postgres_mcp_server.server import (
     ConnectionValidationError,
     DummyCtx,
@@ -26,7 +36,14 @@ from awslabs.postgres_mcp_server.server import (
     main,
     run_query,
 )
+from mcp.shared.memory import create_client_server_memory_streams
 from unittest.mock import AsyncMock, MagicMock, patch
+
+
+if sys.version_info < (3, 11):
+    from exceptiongroup import BaseExceptionGroup
+else:
+    from builtins import BaseExceptionGroup
 
 
 class TestRunQueryErrorHandling:
@@ -45,7 +62,6 @@ class TestRunQueryErrorHandling:
                 ctx=ctx,
                 connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='test-cluster',
-                db_endpoint='test.endpoint.com',
                 database='testdb',
             )
 
@@ -74,7 +90,6 @@ class TestRunQueryErrorHandling:
                 ctx=ctx,
                 connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='test-cluster',
-                db_endpoint='test.endpoint.com',
                 database='testdb',
                 query_parameters=parameters,
             )
@@ -287,6 +302,7 @@ class TestConnectToDatabaseErrorHandling:
             # validation actually runs (was_cached is decided by object identity
             # against the pre-call snapshot).
             mock_map.list_connections.return_value = []
+            mock_map.get.return_value = None
 
             result = await connect_to_database(
                 region='us-east-1',
@@ -301,12 +317,11 @@ class TestConnectToDatabaseErrorHandling:
             result_dict = json.loads(result)
             assert result_dict['status'] == 'Failed'
             assert 'over-privileged' in result_dict['error']
-            # The rejected connection must be evicted by object identity (not
-            # by a key rebuilt from the caller-supplied args, which can diverge
-            # from the resolved key the connection was stored under). See
-            # test_rejected_superuser_evicted_despite_key_mismatch for the
-            # behavioral (real-map) proof.
-            mock_map.remove_connection.assert_called_once_with(mock_connection)
+            # The rejected connection was never cached: connect_to_database
+            # caches a new connection only after the guardrail passes, so a
+            # concurrent tool call can never reach it.
+            mock_map.get_or_set.assert_not_called()
+            mock_map.set.assert_not_called()
             # And the rejected connection is closed, not just unmapped.
             mock_connection.close.assert_awaited_once()
 
@@ -314,14 +329,11 @@ class TestConnectToDatabaseErrorHandling:
     async def test_rejected_superuser_evicted_despite_key_mismatch(self):
         """Behavioral guardrail-bypass regression, exercised against a REAL map.
 
-        internal_create_connection stores the connection under the AWS-resolved
-        endpoint/port, which can differ from the caller-supplied db_endpoint/port
-        (e.g. an empty db_endpoint that the resolver fills in, or a non-5432
-        port). If eviction rebuilt the map key from the caller args, the rejected
-        superuser connection would survive under its resolved key and stay
-        reachable via run_query — defeating the 'enforce' guardrail. This test
-        deliberately stores the connection under a resolved key that does NOT
-        match the caller args, then asserts it is gone after rejection.
+        The connection resolves to an AWS key that differs from the
+        caller-supplied db_endpoint (an empty db_endpoint the resolver fills
+        in). A rejected superuser connection must not be reachable under that
+        resolved key afterwards; connect_to_database never caches it at all,
+        because it caches only after the guardrail passes.
         """
         from awslabs.postgres_mcp_server.server import db_connection_map
 
@@ -363,7 +375,16 @@ class TestConnectToDatabaseErrorHandling:
         def fake_create(**kwargs):
             # Mimic internal_create_connection: store under the RESOLVED key,
             # which differs from the caller-supplied (empty) endpoint.
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            # Mimic the real target identity; connect_to_database asks for an
+            # uncached connection (store=False) and caches it only after the
+            # guardrail passes.
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, mock_response)
 
         # Ensure a clean slate in the shared real map.
@@ -434,6 +455,7 @@ class TestConnectToDatabaseErrorHandling:
         ):
             mock_connect.return_value = (mock_connection, mock_response)
             mock_map.list_connections.return_value = []  # fresh path (identity snapshot)
+            mock_map.get.return_value = None
 
             result = await connect_to_database(
                 region='us-east-1',
@@ -448,8 +470,8 @@ class TestConnectToDatabaseErrorHandling:
         result_dict = json.loads(result)
         assert result_dict['status'] == 'Failed'
         assert 'over-privileged' in result_dict['error']
-        # Eviction and the (failing) close were both attempted.
-        mock_map.remove_connection.assert_called_once_with(mock_connection)
+        # It was never cached, and the (failing) close was attempted.
+        mock_map.get_or_set.assert_not_called()
         mock_connection.close.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -612,7 +634,13 @@ class TestConnectToDatabaseErrorHandling:
         mock_connection.close = AsyncMock()
 
         def fake_create(**kwargs):
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, '{"cluster_identifier": "test-cluster-warn"}')
 
         db_connection_map.remove_connection(mock_connection)
@@ -678,7 +706,13 @@ class TestConnectToDatabaseErrorHandling:
         mock_connection.close = AsyncMock()
 
         def fake_create(**kwargs):
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, '{"cluster_identifier": "test-cluster-clean"}')
 
         db_connection_map.remove_connection(mock_connection)
@@ -749,7 +783,13 @@ class TestConnectToDatabaseErrorHandling:
         mock_connection.close = AsyncMock()
 
         def fake_create(**kwargs):
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, '{"cluster_identifier": "test-cluster-advisory"}')
 
         db_connection_map.remove_connection(mock_connection)
@@ -817,7 +857,13 @@ class TestConnectToDatabaseErrorHandling:
         mock_connection.close = AsyncMock()
 
         def fake_create(**kwargs):
-            db_connection_map.set(method, cluster, resolved_endpoint, database, mock_connection)
+            mock_connection.target_cluster_identifier = cluster
+            mock_connection.target_endpoint = resolved_endpoint
+            mock_connection.target_database = database
+            if kwargs.get('store', True):
+                db_connection_map.set(
+                    method, cluster, resolved_endpoint, database, mock_connection
+                )
             return (mock_connection, '{"cluster_identifier": "test-cluster-noadvisory"}')
 
         db_connection_map.remove_connection(mock_connection)
@@ -949,26 +995,461 @@ class TestMainStartupValidation:
         assert exc.value.code == 1
         mock_run.assert_not_called()
 
+    def test_serving_loop_startup_is_opt_in_on_the_connection_class(self):
+        """Only a class that sets requires_serving_loop defers startup validation.
 
-class TestCreateClusterBootstrapExemption:
-    """Guard the create_cluster bootstrap exemption from the guardrail.
+        A MagicMock auto-creates attributes, so the check has to read the class.
+        Otherwise every mocked startup connection would skip the synchronous path.
+        """
+        connection = PsycopgPoolConnection(
+            host='test.endpoint',
+            port=5432,
+            database='postgres',
+            readonly=True,
+            secret_arn='',
+            db_user='test-user',
+            region='us-east-1',
+            is_test=True,
+        )
+        assert server_module._startup_validation_uses_serving_loop(connection) is True
+        assert server_module._startup_validation_uses_serving_loop(MagicMock()) is False
 
-    A cluster the MCP just created must be immediately usable: it only has the
-    rds_superuser master and no least-privilege role yet, so create_cluster /
-    create_cluster_worker cache that master connection WITHOUT running the
-    least-privilege guardrail. These tests pin that behavior so a newly created
-    cluster is never auto-rejected (enforce) or auto-warned (warn) — even under
-    the strictest policy, validate_connection must not be invoked on the
-    bootstrap connection.
 
-    NOTE: this is the current/interim bootstrap behavior. It is expected to
-    change with the tracked validate-on-create-with-exemption follow-up; update
-    these tests when that lands.
+class TestPsycopgStartupLifespan:
+    """Regression coverage for loop ownership of startup PG-wire connections."""
+
+    @pytest.fixture(autouse=True)
+    def preserve_startup_configuration(self):
+        """Restore configuration changed by main(), including failed startup paths."""
+        with patch.multiple(
+            server_module,
+            readonly_query=server_module.readonly_query,
+            privilege_check_policy=server_module.privilege_check_policy,
+            configured_ca_bundle=server_module.configured_ca_bundle,
+            configured_sslmode=server_module.configured_sslmode,
+            configured_secret_arns=server_module.configured_secret_arns.copy(),
+            startup_pg_wire_connection=server_module.startup_pg_wire_connection,
+        ):
+            yield
+
+    def test_mcp_is_constructed_with_server_lifespan(self):
+        """Serving uses the lifespan passed to MCPServer, not a direct call.
+
+        Tests that enter server_lifespan() themselves stay green if the
+        constructor argument is deleted. The low-level server is built with
+        that argument, so this pins the wiring mcp.run() actually uses.
+        """
+        assert server_module.mcp.settings.lifespan is server_module.server_lifespan
+
+    def test_startup_validation_and_first_query_share_mcp_loop(self):
+        """A startup PG-wire pool is never bound to a temporary asyncio.run loop."""
+
+        class AsyncContextManager:
+            def __init__(self, value):
+                self.value = value
+
+            async def __aenter__(self):
+                return self.value
+
+            async def __aexit__(self, *_):
+                return False
+
+        executed_sql = []
+
+        class Cursor:
+            def __init__(self):
+                self.description = None
+                self.rows = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return False
+
+            async def execute(self, sql, *_):
+                executed_sql.append(sql)
+                if sql == server_module.POSTGRES_PRIVILEGE_QUERY:
+                    self.description = [
+                        ('is_superuser',),
+                        ('is_bypassrls',),
+                        ('is_rds_superuser',),
+                    ]
+                    self.rows = [(False, False, False)]
+                else:
+                    self.description = [('one',)]
+                    self.rows = [(1,)]
+
+            async def fetchall(self):
+                return self.rows
+
+        class WireConnection:
+            async def execute(self, *_):
+                pass
+
+            def transaction(self):
+                return AsyncContextManager(self)
+
+            def cursor(self):
+                return Cursor()
+
+        # The stand-in pool is loop-agnostic. The real aiorwlock on
+        # PsycopgPoolConnection is what this test exercises: validation
+        # acquires it on the serving loop, and the tool call reuses that
+        # same lock. Dropping the lock would make the cross-loop regression
+        # invisible.
+        class Pool:
+            name = 'test-pool'
+            size = 1
+            idle = 1
+            min_size = 1
+            max_size = 10
+
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            async def open(self, *_):
+                pass
+
+            async def close(self):
+                pass
+
+            def connection(self, timeout=15.0):
+                return AsyncContextManager(WireConnection())
+
+        connection = PsycopgPoolConnection(
+            host='test.endpoint',
+            port=5432,
+            database='postgres',
+            readonly=True,
+            secret_arn='',
+            db_user='test-user',
+            region='us-east-1',
+            is_test=True,
+            sslmode='require',
+        )
+        connection_map = DBConnectionMap()
+        connection_map.set(
+            ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
+            'test-cluster',
+            'test.endpoint',
+            'postgres',
+            connection,
+        )
+
+        def create_connection(**_):
+            return connection, '{}'
+
+        def run_on_mcp_loop():
+            async def first_tool_call(*_args, **_kwargs):
+                result = await server_module.run_query(
+                    sql='SELECT 1',
+                    ctx=DummyCtx(),
+                    connection_method=ConnectionMethod.PG_WIRE_IAM_PROTOCOL,
+                    cluster_identifier='test-cluster',
+                    db_endpoint='test.endpoint',
+                    database='postgres',
+                )
+                assert result == [{'one': 1}]
+
+            async def serve():
+                async with create_client_server_memory_streams() as (_, streams):
+                    lowlevel = server_module.mcp._lowlevel_server
+                    await lowlevel.run(*streams, lowlevel.create_initialization_options())
+
+            with patch('mcp.server.lowlevel.server.serve_dual_era_loop', first_tool_call):
+                asyncio.run(serve())
+
+        with (
+            patch(
+                'awslabs.postgres_mcp_server.server.internal_create_connection',
+                side_effect=create_connection,
+            ),
+            patch(
+                'awslabs.postgres_mcp_server.connection.psycopg_pool_connection.AsyncConnectionPool',
+                Pool,
+            ),
+            patch('awslabs.postgres_mcp_server.server.db_connection_map', connection_map),
+            patch('awslabs.postgres_mcp_server.server.mcp.run', side_effect=run_on_mcp_loop),
+            patch(
+                'sys.argv',
+                [
+                    'server.py',
+                    '--region',
+                    'us-east-1',
+                    '--db_type',
+                    'APG',
+                    '--connection_method',
+                    'PG_WIRE_IAM_PROTOCOL',
+                    '--db_cluster_arn',
+                    'arn:aws:rds:us-east-1:123456789012:cluster:test-cluster',
+                    '--db_endpoint',
+                    'test.endpoint',
+                    '--database',
+                    'postgres',
+                    '--privilege_check',
+                    'enforce',
+                ],
+            ),
+        ):
+            server_module.main()
+
+        assert executed_sql == [server_module.POSTGRES_PRIVILEGE_QUERY, 'SELECT 1']
+        assert connection_map.map == {}
+
+    @pytest.mark.asyncio
+    async def test_registered_lifespan_without_startup_connection_serves_and_cleans_up(self):
+        """Dynamic-connect startup still enters the registered lifespan and closes its map."""
+        events = []
+
+        async def close():
+            events.append('closed')
+
+        connection = MagicMock()
+        connection.close = close
+        connection_map = DBConnectionMap()
+        connection_map.set(ConnectionMethod.RDS_API, 'cluster', 'endpoint', 'db', connection)
+
+        async def serve(*_args, **_kwargs):
+            assert _kwargs['lifespan_state'] == {}
+            events.append('served')
+
+        async def unexpected_validation(*_args):
+            pytest.fail('No startup connection should be validated')
+
+        with (
+            patch.object(server_module, 'startup_pg_wire_connection', None),
+            patch.object(server_module, 'db_connection_map', connection_map),
+            patch.object(server_module, 'validate_connection', unexpected_validation),
+            patch('mcp.server.lowlevel.server.serve_dual_era_loop', serve),
+        ):
+            async with create_client_server_memory_streams() as (_, streams):
+                lowlevel = server_module.mcp._lowlevel_server
+                await lowlevel.run(*streams, lowlevel.create_initialization_options())
+
+        assert events == ['served', 'closed']
+        assert connection_map.map == {}
+
+    @pytest.mark.asyncio
+    async def test_registered_lifespan_propagates_unexpected_validation_error(self):
+        """An unexpected validation bug prevents serving, propagates, and closes the pool."""
+        events = []
+
+        async def close():
+            events.append('closed')
+
+        connection = MagicMock()
+        connection.close = close
+        connection_map = DBConnectionMap()
+        connection_map.set(ConnectionMethod.PG_WIRE_PROTOCOL, 'c', 'e', 'db', connection)
+        failure = RuntimeError('unexpected validation failure')
+
+        async def validate(*_args):
+            raise failure
+
+        async def serve(*_args, **_kwargs):
+            pytest.fail('Serving must not start after validation fails')
+
+        with (
+            patch.object(server_module, 'startup_pg_wire_connection', connection),
+            patch.object(server_module, 'db_connection_map', connection_map),
+            patch.object(server_module, 'validate_connection', validate),
+            patch('mcp.server.lowlevel.server.serve_dual_era_loop', serve),
+        ):
+            async with create_client_server_memory_streams() as (_, streams):
+                lowlevel = server_module.mcp._lowlevel_server
+                with pytest.raises(RuntimeError) as caught:
+                    await lowlevel.run(*streams, lowlevel.create_initialization_options())
+            assert server_module.startup_pg_wire_connection is None
+
+        assert caught.value is failure
+        assert events == ['closed']
+        assert connection_map.map == {}
+
+    def test_enforce_refusal_exits_cleanly_through_real_stdio(self):
+        """A real stdio startup refusal exits 1 after cleanup without grouped tracebacks."""
+        program = textwrap.dedent("""\
+            import sys
+            from awslabs.postgres_mcp_server import server
+            from awslabs.postgres_mcp_server.connection.db_connection_map import ConnectionMethod
+            from awslabs.postgres_mcp_server.connection.psycopg_pool_connection import PsycopgPoolConnection
+
+            connection = PsycopgPoolConnection(
+                host='test.endpoint', port=5432, database='postgres', readonly=True,
+                secret_arn='', db_user='test-user', region='us-east-1', is_test=True,
+            )
+            async def execute_query(sql, parameters=None):
+                assert sql == server.POSTGRES_PRIVILEGE_QUERY
+                return {
+                    'columnMetadata': [
+                        {'name': 'is_superuser'}, {'name': 'is_bypassrls'},
+                        {'name': 'is_rds_superuser'},
+                    ],
+                    'records': [[{'booleanValue': True}, {'booleanValue': False},
+                                 {'booleanValue': False}]],
+                }
+            async def close():
+                print('startup connection closed', file=sys.stderr)
+            def create_connection(**kwargs):
+                server.db_connection_map.set(
+                    ConnectionMethod.PG_WIRE_PROTOCOL, 'test-cluster', 'test.endpoint',
+                    'postgres', connection,
+                )
+                return connection, '{}'
+            connection.execute_query = execute_query
+            connection.close = close
+            server.internal_create_connection = create_connection
+            server.main()
+            """)
+        result = subprocess.run(
+            [
+                sys.executable,
+                '-c',
+                program,
+                '--db_type',
+                'APG',
+                '--connection_method',
+                'PG_WIRE_PROTOCOL',
+                '--db_cluster_arn',
+                'arn:aws:rds:us-east-1:123456789012:cluster:test-cluster',
+                '--db_endpoint',
+                'test.endpoint',
+                '--database',
+                'postgres',
+                '--privilege_check',
+                'enforce',
+            ],
+            input=json.dumps(
+                {
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'initialize',
+                    'params': {
+                        'protocolVersion': '2025-11-25',
+                        'capabilities': {},
+                        'clientInfo': {'name': 'startup-regression', 'version': '1'},
+                    },
+                }
+            )
+            + '\n',
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+        assert result.returncode == 1, result.stderr
+        assert 'Refusing to start:' in result.stderr
+        assert 'over-privileged Postgres role' in result.stderr
+        assert result.stderr.count('startup connection closed') == 1
+        assert result.stdout == '', 'Startup refusal must not answer the MCP initialize request'
+        for unwanted in ('Traceback', 'ExceptionGroup', 'BaseExceptionGroup'):
+            assert unwanted not in result.stderr, result.stderr
+
+    @pytest.mark.parametrize('shape', ['direct', 'nested', 'mixed', 'base_mixed'])
+    def test_main_handles_only_deliberate_startup_refusal(self, shape):
+        """Direct and nested refusals exit cleanly; a mixed group retains every error."""
+        connection = PsycopgPoolConnection(
+            host='test.endpoint',
+            port=5432,
+            database='postgres',
+            readonly=True,
+            secret_arn='',
+            db_user='test-user',
+            region='us-east-1',
+            is_test=True,
+        )
+        connection_map = DBConnectionMap()
+        connection_map.set(ConnectionMethod.PG_WIRE_PROTOCOL, 'c', 'e', 'db', connection)
+        grouped = []
+        argv = TestMainStartupValidation()._argv()
+        argv[argv.index('RDS_API')] = 'PG_WIRE_PROTOCOL'
+
+        async def serve(*_args, **_kwargs):
+            pytest.fail('Serving must not start after validation refuses the connection')
+
+        def run():
+            async def startup():
+                async with create_client_server_memory_streams() as (_, streams):
+                    lowlevel = server_module.mcp._lowlevel_server
+                    await lowlevel.run(*streams, lowlevel.create_initialization_options())
+
+            try:
+                asyncio.run(startup())
+            except ConnectionValidationError as refusal:
+                if shape == 'direct':
+                    raise
+                nested = BaseExceptionGroup('nested', [refusal])
+                leaves: list[BaseException] = [nested]
+                if shape == 'mixed':
+                    leaves.append(RuntimeError('unrelated serving failure'))
+                elif shape == 'base_mixed':
+                    leaves.append(KeyboardInterrupt())
+                failure = BaseExceptionGroup('outer', leaves)
+                grouped.append(failure)
+                raise failure
+
+        with (
+            patch('sys.argv', argv + ['--privilege_check', 'enforce']),
+            patch.object(server_module, 'db_connection_map', connection_map),
+            patch.object(
+                server_module, 'internal_create_connection', return_value=(connection, '{}')
+            ),
+            patch.object(
+                server_module,
+                'validate_connection',
+                AsyncMock(side_effect=ConnectionValidationError('over-privileged role')),
+            ),
+            patch.object(server_module.mcp, 'run', run),
+            patch('mcp.server.lowlevel.server.serve_dual_era_loop', serve),
+        ):
+            if shape in ('mixed', 'base_mixed'):
+                with pytest.raises(BaseExceptionGroup) as caught:
+                    server_module.main()
+                assert caught.value is grouped[0]
+            else:
+                with pytest.raises(SystemExit) as caught:
+                    server_module.main()
+                assert caught.value.code == 1
+            assert server_module.startup_pg_wire_connection is None
+
+        assert connection_map.map == {}
+
+    @pytest.mark.parametrize('grouped', [False, True])
+    def test_main_propagates_unrelated_validation_errors(self, grouped):
+        """A validation error outside startup is never mistaken for a deliberate refusal."""
+        validation_error = ConnectionValidationError('unrelated validation error')
+        failure = (
+            BaseExceptionGroup('outer', [BaseExceptionGroup('nested', [validation_error])])
+            if grouped
+            else validation_error
+        )
+
+        with (
+            patch('sys.argv', ['server.py']),
+            patch.object(server_module.mcp, 'run', side_effect=failure),
+            patch.object(server_module, 'db_connection_map', DBConnectionMap()),
+        ):
+            with pytest.raises(type(failure)) as caught:
+                server_module.main()
+
+        assert caught.value is failure
+
+
+class TestCreateClusterNoUnvalidatedCache:
+    """create_cluster never caches a connection that skipped the guardrail.
+
+    Express: the master IAM connection is probed with validate_connection
+    first and cached only if the probe passes. Serverless: nothing is cached.
+    (The previous behavior cached the master connection unvalidated, which let
+    create_cluster bypass --privilege_check=enforce.)
     """
 
-    def test_create_cluster_express_does_not_invoke_guardrail_under_enforce(self):
-        """The express create_cluster bootstrap connection is cached unvalidated."""
-        mock_conn = MagicMock()
+    def test_create_cluster_express_under_enforce_validates_and_caches_nothing(self):
+        """A rejected express probe leaves the cluster created and nothing cached."""
+        probe = MagicMock(spec=PsycopgPoolConnection)
+        probe.close = AsyncMock()
+        # The probe runs on a copy of the resolved connection; use the same mock.
+        probe.unopened_copy.return_value = probe
         properties = {
             'MasterUsername': 'postgres',
             'DbClusterResourceId': 'cluster-BOOTSTRAP',
@@ -984,13 +1465,12 @@ class TestCreateClusterBootstrapExemption:
             patch('awslabs.postgres_mcp_server.server.setup_aurora_iam_policy_for_current_user'),
             patch(
                 'awslabs.postgres_mcp_server.server.internal_create_connection',
-                return_value=(mock_conn, '{}'),
+                return_value=(probe, '{}'),
             ) as mock_icc,
             patch(
-                'awslabs.postgres_mcp_server.server.validate_connection', new=AsyncMock()
+                'awslabs.postgres_mcp_server.server.validate_connection',
+                new=AsyncMock(side_effect=ConnectionValidationError('over-privileged')),
             ) as mock_validate,
-            # Strictest policy: even here the bootstrap connection must not be
-            # validated/rejected.
             patch('awslabs.postgres_mcp_server.server.privilege_check_policy', 'enforce'),
         ):
             result = create_cluster(
@@ -1001,22 +1481,22 @@ class TestCreateClusterBootstrapExemption:
 
         result_dict = json.loads(result)
         assert result_dict['status'] == 'Completed'
-        # The bootstrap connection was established ...
+        assert result_dict['connection'] == 'not_saved'
+        assert 'over-privileged' in result_dict['reason']
+        # The target was resolved once, uncached; the probe was validated and closed.
         mock_icc.assert_called_once()
-        # ... but the guardrail was never run on it (no reject, no warn).
-        mock_validate.assert_not_called()
+        assert mock_icc.call_args.kwargs['store'] is False
+        mock_validate.assert_awaited_once()
+        probe.close.assert_awaited_once()
 
-    def test_create_cluster_worker_does_not_invoke_guardrail_under_enforce(self):
-        """The serverless create_cluster_worker bootstrap connection is unvalidated."""
+    def test_create_cluster_worker_caches_nothing(self):
+        """The serverless worker builds no connection at all."""
         job_id = 'job-bootstrap-guard'
         cluster_result = {
             'MasterUsername': 'postgres',
             'DbClusterResourceId': 'cluster-BOOTSTRAP',
             'Endpoint': 'writer.bootstrap.example.com',
         }
-        mock_conn = MagicMock()
-        # create_cluster_worker updates async_job_status[job_id] in place, so it
-        # must be pre-registered (create_cluster does this before spawning it).
         async_job_status[job_id] = {'state': 'pending', 'result': None}
         try:
             with (
@@ -1029,7 +1509,6 @@ class TestCreateClusterBootstrapExemption:
                 ),
                 patch(
                     'awslabs.postgres_mcp_server.server.internal_create_connection',
-                    return_value=(mock_conn, '{}'),
                 ) as mock_icc,
                 patch(
                     'awslabs.postgres_mcp_server.server.validate_connection', new=AsyncMock()
@@ -1039,17 +1518,14 @@ class TestCreateClusterBootstrapExemption:
                 create_cluster_worker(
                     job_id=job_id,
                     region='us-west-2',
-                    database_type=DatabaseType.APG,
-                    connection_method=ConnectionMethod.RDS_API,
                     cluster_identifier='mcp-serverless-bootstrap',
                     engine_version='16.9',
                     database='postgres',
                 )
 
-            # Cluster creation succeeded and the bootstrap connection was cached,
             assert async_job_status[job_id]['state'] == 'succeeded'
-            mock_icc.assert_called_once()
-            # but the guardrail was never run on it (no reject, no warn).
+            assert async_job_status[job_id]['result']['connection'] == 'not_saved'
+            mock_icc.assert_not_called()
             mock_validate.assert_not_called()
         finally:
             async_job_status.pop(job_id, None)

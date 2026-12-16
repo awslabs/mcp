@@ -23,6 +23,12 @@ from loguru import logger
 from typing import List
 
 
+# Per-connection bound for close_all_async. psycopg's pool.close() already
+# waits up to 5s for checked-out connections; this is the outer bound so one
+# close that never returns cannot stall MCP shutdown.
+_CLOSE_TIMEOUT_SECONDS = 5.0
+
+
 class DatabaseType(str, Enum):
     """Database type enumeration."""
 
@@ -38,8 +44,27 @@ class ConnectionMethod(str, Enum):
     PG_WIRE_IAM_PROTOCOL = 'pgwire_iam'
 
 
+def _normalize_key_part(value: str) -> str:
+    """Normalize a cluster identifier or endpoint for use in a map key.
+
+    AWS treats DB cluster identifiers and endpoint hostnames as
+    case-insensitive and reports them in lowercase. Lowercasing every key part
+    here means a caller's ``ClusterA`` and AWS's ``clustera`` name the same
+    connection, on every path (``get``, ``set``, ``remove``).
+    """
+    return (value or '').strip().lower()
+
+
 class DBConnectionMap:
-    """Manages Postgres DB connection map."""
+    """Manages Postgres DB connection map.
+
+    Keys are ``(method, cluster_identifier, db_endpoint, database, port)``.
+    ``cluster_identifier`` and ``db_endpoint`` are compared case-insensitively.
+    The server always uses the default ``port``: a target's endpoint already
+    identifies it, and the real port is recorded on the connection
+    (``target_port``). Keys have no region; the server records the region on
+    the connection and refuses a same-named target in another region.
+    """
 
     def __init__(self):
         """Initialize the connection map."""
@@ -62,7 +87,7 @@ class DBConnectionMap:
             raise ValueError('database cannot be None or empty')
 
         with self._lock:
-            return self.map.get((method, cluster_identifier, db_endpoint, database, port))
+            return self.map.get(self._key(method, cluster_identifier, db_endpoint, database, port))
 
     def set(
         self,
@@ -73,7 +98,11 @@ class DBConnectionMap:
         conn: AbstractDBConnection,
         port: int = 5432,
     ) -> None:
-        """Set a database connection in the map."""
+        """Set a database connection in the map, replacing any connection under the key.
+
+        The server does not use this: it caches with ``get_or_set``, which never
+        replaces (and so never orphans) a live connection.
+        """
         if not database:
             raise ValueError('database cannot be None or empty')
 
@@ -81,7 +110,53 @@ class DBConnectionMap:
             raise ValueError('conn cannot be None')
 
         with self._lock:
-            self.map[(method, cluster_identifier, db_endpoint, database, port)] = conn
+            self.map[self._key(method, cluster_identifier, db_endpoint, database, port)] = conn
+
+    def get_or_set(
+        self,
+        method: ConnectionMethod,
+        cluster_identifier: str,
+        db_endpoint: str,
+        database: str,
+        conn: AbstractDBConnection,
+        port: int = 5432,
+    ) -> AbstractDBConnection:
+        """Cache ``conn`` unless a connection is already cached under the same key.
+
+        Returns the connection that is cached after the call: the existing one
+        when the key was taken (``conn`` is then left unused and must not be
+        opened), otherwise ``conn``. Never overwrites, so a live connection is
+        never orphaned without being closed.
+        """
+        if not database:
+            raise ValueError('database cannot be None or empty')
+
+        if not conn:
+            raise ValueError('conn cannot be None')
+
+        key = self._key(method, cluster_identifier, db_endpoint, database, port)
+        with self._lock:
+            existing = self.map.get(key)
+            if existing is not None:
+                return existing
+            self.map[key] = conn
+            return conn
+
+    @staticmethod
+    def _key(
+        method: ConnectionMethod,
+        cluster_identifier: str,
+        db_endpoint: str,
+        database: str,
+        port: int,
+    ) -> tuple:
+        return (
+            method,
+            _normalize_key_part(cluster_identifier),
+            _normalize_key_part(db_endpoint),
+            database,
+            port,
+        )
 
     def remove(
         self,
@@ -97,7 +172,7 @@ class DBConnectionMap:
 
         with self._lock:
             try:
-                self.map.pop((method, cluster_identifier, db_endpoint, database, port))
+                self.map.pop(self._key(method, cluster_identifier, db_endpoint, database, port))
             except KeyError:
                 logger.info(
                     f'Try to remove a non-existing connection. {method} {cluster_identifier} {db_endpoint} {database} {port}'
@@ -106,18 +181,8 @@ class DBConnectionMap:
     def remove_connection(self, conn: AbstractDBConnection) -> bool:
         """Remove a connection by object identity, regardless of its map key.
 
-        Prefer this over ``remove()`` when evicting a connection you already
-        hold a reference to (e.g. cleaning up a failed/rejected connection in
-        ``connect_to_database``).
-
-        Why: the map key is built from the AWS-*resolved* endpoint/port, and
-        ``set()`` does not receive ``port`` (so it is always stored as the
-        5432 default), whereas callers pass the *caller-supplied* endpoint/port
-        to ``get()``/``remove()``. Those keys can diverge (empty db_endpoint,
-        non-5432 port, differing host casing), which makes key-based
-        ``remove()`` silently no-op and leave the connection cached. Evicting
-        by identity sidesteps that entirely. See the tracked follow-up on
-        connection-map key normalization for the broader fix.
+        The server does not use this: it caches a connection only after
+        validating it, so it never has to evict one.
 
         Returns:
             True if a matching connection was found and removed, else False.
@@ -133,14 +198,17 @@ class DBConnectionMap:
         """Return a snapshot list of the currently cached connection objects.
 
         Holds object references (not keys) so callers can test membership by
-        identity, independent of the map key. connect_to_database uses this to
-        tell whether internal_create_connection returned an already-cached (and
-        thus already-validated) connection or a freshly created one, without
-        rebuilding the key — which is unreliable given the endpoint/port
-        key-divergence documented on remove_connection.
+        identity. connect_to_database uses this to tell whether
+        internal_create_connection returned an already-cached (and thus
+        already-validated) connection or a freshly created one.
         """
         with self._lock:
             return list(self.map.values())
+
+    def list_keys(self) -> List[tuple]:
+        """Return a snapshot of the cache keys (normalized, as stored)."""
+        with self._lock:
+            return list(self.map.keys())
 
     def get_keys_json(self) -> str:
         """Get all connection keys as JSON string.
@@ -148,6 +216,9 @@ class DBConnectionMap:
         Includes ``effective_is_over_privileged`` per connection for
         diagnostics: True/False once the privilege probe has run, or None when
         it was not determined (e.g. privilege_check=off). Observability only.
+        ``port`` and ``region`` are the target's, as recorded on the
+        connection (the key always holds the default port); ``port`` is None
+        for RDS_API, which has no endpoint.
         """
         entries: List[dict] = []
         with self._lock:
@@ -156,16 +227,57 @@ class DBConnectionMap:
                 # Optional[bool], but be defensive against test doubles whose
                 # attribute access auto-creates non-serializable objects.
                 raw = getattr(conn, 'effective_is_over_privileged', None)
+                # Same defensiveness for the proxy endpoint: the key is always the
+                # instance endpoint, so this is the only place the map reveals that
+                # a connection is actually routed through a proxy.
+                raw_proxy = getattr(conn, 'proxy_endpoint', None)
+                raw_port = getattr(conn, 'target_port', None)
+                raw_region = getattr(conn, 'target_region', None)
                 entry = {
                     'connection_method': key[0],
                     'cluster_identifier': key[1],
                     'db_endpoint': key[2],
                     'database': key[3],
-                    'port': key[4],
+                    'port': raw_port if isinstance(raw_port, int) else None,
+                    'region': raw_region if isinstance(raw_region, str) else None,
                     'effective_is_over_privileged': raw if isinstance(raw, bool) else None,
+                    'proxy_endpoint': raw_proxy if isinstance(raw_proxy, str) else None,
                 }
                 entries.append(entry)
         return json.dumps(entries, indent=2)
+
+    async def close_all_async(self) -> None:
+        """Close cached connections on the current event loop.
+
+        MCP's lifespan calls this before its serving loop shuts down. In
+        particular, direct psycopg pools hold asyncio primitives that must be
+        closed on the same loop that initialized them.
+
+        Closes run concurrently, and each one is bounded by
+        ``_CLOSE_TIMEOUT_SECONDS``. A connection leaves the map only after
+        ``close()`` succeeds, so a timed-out or failed pool stays visible.
+        """
+        with self._lock:
+            connections = list(self.map.items())
+
+        timeout = _CLOSE_TIMEOUT_SECONDS
+
+        async def _close_one(key: tuple, conn: AbstractDBConnection) -> None:
+            try:
+                await asyncio.wait_for(conn.close(), timeout)
+            except (asyncio.TimeoutError, TimeoutError):
+                # 3.10 raises asyncio.TimeoutError; 3.11+ aliases the builtin.
+                logger.warning(f'Failed to close connection {key}: timed out after {timeout}s')
+                return
+            except Exception as e:
+                logger.warning(f'Failed to close connection {key}: {e}')
+                return
+
+            with self._lock:
+                if self.map.get(key) is conn:
+                    del self.map[key]
+
+        await asyncio.gather(*(_close_one(key, conn) for key, conn in connections))
 
     def close_all(self) -> None:
         """Close all connections and clear the map.
@@ -175,10 +287,11 @@ class DBConnectionMap:
         sync code (e.g. server.main's finally block), we drive each
         coroutine to completion via ``asyncio.run`` so the underlying
         pool workers actually get a chance to shut down. When called
-        from inside a running event loop, we fall back to scheduling
-        the coroutine and waiting on it via ``run_until_complete`` is
-        not possible, so we just drop the coroutine on the floor with a
-        warning — the loop's own teardown will reap the workers.
+        from inside a running event loop, ``asyncio.run`` cannot be nested,
+        so the coroutine is closed without being awaited and a warning is
+        logged. Any other failure while awaiting ``close()``, including a
+        cross-loop ``RuntimeError`` from a lock bound to a dead loop, is
+        logged and is not treated as the nested-loop case.
         """
         with self._lock:
             connections = list(self.map.items())
@@ -191,14 +304,26 @@ class DBConnectionMap:
                 logger.warning(f'Failed to close connection {key}: {e}')
                 continue
 
-            if asyncio.iscoroutine(result):
-                try:
-                    asyncio.run(result)
-                except RuntimeError:
-                    # Already inside a running loop; closing the
-                    # coroutine cancels it cleanly without spawning a
-                    # new event loop. The pool workers will be cleaned
-                    # up when the outer loop tears down.
-                    result.close()
-                except Exception as e:
-                    logger.warning(f'Failed to await close() for {key}: {e}')
+            if not asyncio.iscoroutine(result):
+                continue
+
+            try:
+                asyncio.get_running_loop()
+                in_running_loop = True
+            except RuntimeError:
+                in_running_loop = False
+
+            if in_running_loop:
+                # Closing the un-awaited coroutine cancels it. The outer
+                # loop's teardown reaps pool workers.
+                logger.warning(
+                    f'Cannot await close() for {key} from a running event loop; '
+                    'cancelling the coroutine without awaiting it'
+                )
+                result.close()
+                continue
+
+            try:
+                asyncio.run(result)
+            except Exception as e:
+                logger.warning(f'Failed to await close() for {key}: {e}')
