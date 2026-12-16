@@ -621,3 +621,23 @@ def _clear_proxy_lookup_cache():
     clear_proxy_lookup_cache()
     yield
     clear_proxy_lookup_cache()
+
+
+@pytest.fixture
+def fake_aws(monkeypatch):
+    """Route every AWS client to in-memory fakes and reset server state.
+
+    See tests/pin_fakes.py. A test using this fixture fails if it tries to
+    create an AWS client for a service without a fake, so it never reaches
+    real AWS.
+    """
+    from awslabs.postgres_mcp_server import server as server_module
+    from pin_fakes import FakeAWS, reset_server_state
+
+    reset_server_state()
+    # Do not wait between express login retries.
+    monkeypatch.setattr(server_module, 'EXPRESS_PROBE_RETRY_DELAY_SECONDS', 0)
+    aws = FakeAWS()
+    aws.install(monkeypatch)
+    yield aws
+    reset_server_state()
