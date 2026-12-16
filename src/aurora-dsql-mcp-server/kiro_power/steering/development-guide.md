@@ -102,6 +102,28 @@ Verify current limits via `awsknowledge`: `aurora dsql transaction limits`
 - SHOULD expect **5-minute** transaction duration
 - ALWAYS expect repeatable read isolation
 
+#### Savepoints
+
+`SAVEPOINT`, `RELEASE SAVEPOINT`, and `ROLLBACK TO SAVEPOINT` work inside a `BEGIN` or
+`START TRANSACTION` block, with PostgreSQL semantics except as noted below. Use `ROLLBACK TO SAVEPOINT` to recover from a failed
+statement, such as a `23505` unique violation, without restarting the transaction.
+
+- **MUST** roll back and retry the whole transaction on SQLSTATE `40001` — `ROLLBACK TO SAVEPOINT`
+  does not clear it, and every later statement fails with the same error. A `COMMIT`-time OCC
+  conflict also needs a whole-transaction retry. Wrap the retry loop around the outermost
+  transaction, not a savepoint block
+- Statements undone by `ROLLBACK TO SAVEPOINT` no longer count toward transaction constraints:
+  after undoing a DDL statement, the same transaction can run DML, and the reverse. Statements that
+  remain still follow the one-DDL and DDL/DML-separation rules
+- Rows undone by `ROLLBACK TO SAVEPOINT` do not count toward the 3,000-row limit; rows kept by
+  `RELEASE SAVEPOINT` do. The 10 MiB and 5-minute limits still apply
+- `ROLLBACK TO SAVEPOINT` does not undo `nextval`. It closes cursors opened after the savepoint and
+  does not undo fetch motion on earlier cursors
+- The MCP `transact` tool rejects caller-supplied transaction control, including `SAVEPOINT`; use
+  savepoints from application code or a `psql` session
+- For ORM nested transactions, see
+  [orm-guides-overview.md](orm-guides-overview.md#savepoints-and-nested-transactions)
+
 ---
 
 ### Foreign Key Rules

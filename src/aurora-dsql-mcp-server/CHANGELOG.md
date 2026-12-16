@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add savepoint guidance to the Kiro Power: `SAVEPOINT`, `RELEASE SAVEPOINT`, and `ROLLBACK TO SAVEPOINT` inside explicit transactions, whole-transaction retry on SQLSTATE `40001` (which `ROLLBACK TO SAVEPOINT` does not clear), how rolled-back statements and rows count toward transaction limits, ORM nested-transaction support, and `25P02` recovery.
+- Require `dsql-lint` 0.2.23 or newer so `SAVEPOINT`, `RELEASE SAVEPOINT`, and `ROLLBACK TO SAVEPOINT` lint clean.
 - Add native foreign key guidance across the DSQL skill and Kiro Power, including supported referential actions, match types, deferrable constraints, `SET CONSTRAINTS`, tenant-scoped composite keys, async validation for existing tables, cascade row-limit considerations, and retry handling for SQLSTATE `40001`.
 - Require `dsql-lint` 0.2.17 or newer so lint fixes preserve supported foreign keys and add `NOT VALID` to post-creation constraints.
 - Add `ALTER TABLE ASYNC ... VALIDATE CONSTRAINT` guidance to DSQL steering. CHECK constraints can now be added with `NOT VALID` and validated asynchronously, following the same async DDL pattern as `CREATE INDEX ASYNC`.

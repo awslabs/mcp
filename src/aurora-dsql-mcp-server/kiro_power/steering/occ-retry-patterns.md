@@ -24,6 +24,7 @@ Formula: delay = min(base * 2^attempt + random(0, base), max_delay)
 Max delay: 5000ms (stays under DSQL's 5-minute transaction timeout)
 Retryable: SQLSTATE 40001 only
 Non-retryable: all other errors, including foreign key violation 23503 (raise immediately)
+Scope: the whole transaction from BEGIN — ROLLBACK TO SAVEPOINT does not clear 40001
 ```
 
 ---
