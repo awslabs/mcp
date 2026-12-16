@@ -78,7 +78,12 @@ def _home_dirs() -> tuple[str, ...]:
         # pwd and os.getuid are POSIX-only, and the account may not be listed in
         # the password database. $HOME remains the source in that case.
         pass
-    return tuple(dict.fromkeys(home for home in homes if home))
+    # expanduser returns '~' unchanged when it finds no home (no $HOME and no
+    # passwd entry); realpath would then resolve '~/.aws' under the working dir.
+    found = tuple(dict.fromkeys(home for home in homes if home and home != '~'))
+    if not found:
+        logger.warning('[security] No home directory found; home-relative blocklist is empty')
+    return found
 
 
 # Directories in each home directory that must never be read from.
@@ -104,9 +109,16 @@ _IS_MACOS: bool = sys.platform == 'darwin'
 
 # macOS gives files second names that os.path.realpath keeps, because they are
 # not symlinks: every firmlinked folder (such as /Users) is also reachable under
-# /System/Volumes/Data, and /.vol/<dev>/<inode> names a file or folder by inode.
-# Such a path would not start with any blocked directory, so refuse them.
-_MACOS_ALIAS_PREFIXES: tuple[str, ...] = ('/System/Volumes/Data', '/.vol')
+# /System/Volumes/Data, /.vol/<dev>/<inode> names a file or folder by inode, and
+# the kernel strips a leading /.nofollow/ or /.resolve/<flags>/ before lookup
+# (XNU vfs_lookup.c, lookup_check_for_resolve_prefix). Such a path would not
+# start with any blocked directory, so refuse them.
+_MACOS_ALIAS_PREFIXES: tuple[str, ...] = (
+    '/System/Volumes/Data',
+    '/.vol',
+    '/.nofollow',
+    '/.resolve',
+)
 
 # macOS and Windows file systems are case-insensitive by default, so "~/.AWS"
 # and "~/.aws" name the same directory there. os.path.normcase only folds case
@@ -127,11 +139,12 @@ def _normalize(path: str) -> str:
 def _is_plain_windows_drive_path(path: str) -> bool:
     r"""Return True if path is a plain drive-letter path such as C:\dir\file.json.
 
-    Windows has other spellings for the same file: the extended-length prefix
-    (\\?\C:\...), the device prefix (\\.\C:\...) and UNC paths, including admin
-    shares (\\localhost\C$\...). os.path.realpath keeps such a prefix when the
-    input has one, so the resolved path would not start with any blocked
-    directory even when it names a file inside one.
+    Windows has other spellings for the same file. os.path.realpath keeps an
+    extended-length prefix (\\?\C:\...) the input already has and returns a UNC
+    path (including admin shares such as \\localhost\C$\...) as UNC, so neither
+    would start with a blocked directory even when it names a file inside one.
+    The device prefix (\\.\C:\...) is refused because that namespace also names
+    devices and pipes (\\.\PhysicalDrive0, \\.\pipe\...), which realpath would open.
     """
     return _WINDOWS_DRIVE_PATH.fullmatch(path) is not None
 
@@ -150,7 +163,8 @@ def validate_file_read_path(file_path: str) -> str:
     Ensures the path is absolute, resolves symlinks and traversals,
     and blocks access to sensitive directories and filenames. On Windows,
     only plain local drive paths are accepted (no UNC or extended-length prefixes).
-    On macOS, paths under /System/Volumes/Data and /.vol are refused.
+    On macOS, paths under /System/Volumes/Data, /.vol, /.nofollow and /.resolve
+    are refused.
     An existing path must be a regular file of at most MAX_READ_FILE_BYTES.
 
     Args:
@@ -173,7 +187,7 @@ def validate_file_read_path(file_path: str) -> str:
 
     resolved = os.path.realpath(os.path.expanduser(file_path))
 
-    # A mapped network drive or a junction can still resolve to a UNC path.
+    # A mapped network drive or a directory symlink can still resolve to a UNC path.
     if _IS_WINDOWS:
         _require_plain_windows_drive_path(resolved, file_path)
 

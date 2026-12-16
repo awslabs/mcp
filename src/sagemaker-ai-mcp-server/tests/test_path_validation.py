@@ -268,10 +268,10 @@ class TestCaseInsensitiveFileSystems:
         with pytest.raises(ValueError, match='sensitive'):
             validate_file_read_path(os.path.realpath('/etc/passwd').upper())
 
-    def test_sensitive_filename_case_folded(self):
+    def test_sensitive_filename_case_folded(self, tmp_path):
         """U+017F (long s) case-folds to s, which str.lower() does not do."""
         with pytest.raises(ValueError, match='sensitive file'):
-            validate_file_read_path('/tmp/.git-credential\u017f')
+            validate_file_read_path(str(tmp_path / '.git-credential\u017f'))
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='symlink_to needs elevation on Windows')
@@ -330,6 +330,18 @@ class TestHomeDirs:
         monkeypatch.setitem(sys.modules, 'pwd', types.SimpleNamespace(getpwuid=getpwuid))
         assert path_validation._home_dirs() == (sandbox,)
 
+    @pytest.mark.skipif(os.name == 'nt', reason='Windows finds home from USERPROFILE, not pwd')
+    def test_no_home_found_gives_no_literal_tilde(self, monkeypatch):
+        """With no $HOME and no passwd entry, expanduser returns '~' unchanged."""
+
+        def getpwuid(uid):
+            raise KeyError(uid)
+
+        monkeypatch.delenv('HOME', raising=False)
+        monkeypatch.setitem(sys.modules, 'pwd', types.SimpleNamespace(getpwuid=getpwuid))
+        assert os.path.expanduser('~') == '~'
+        assert path_validation._home_dirs() == ()
+
     def test_blocklist_covers_every_home(self):
         for home in path_validation._home_dirs():
             for subdir in ('.aws', '.ssh', '.gnupg', '.docker'):
@@ -381,6 +393,7 @@ def macos_rules(monkeypatch):
     monkeypatch.setattr(path_validation, '_CASE_INSENSITIVE_FS', True)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX paths; Windows refuses them before this check')
 class TestMacOSAliasPaths:
     """Firmlink (/System/Volumes/Data) and /.vol names for a file are refused on macOS."""
 
@@ -392,6 +405,8 @@ class TestMacOSAliasPaths:
             ('/System/Volumes/Data', '/System/Volumes/Data'),
             ('/.vol/16777220/12345/sso/cache/token.json', '/.vol'),
             ('/.vol/16777220/67890', '/.vol'),
+            ('/.nofollow/Users/me/.aws/config', '/.nofollow'),
+            ('/.resolve/1/Users/me/.aws/config', '/.resolve'),
         ],
     )
     def test_alias_paths_refused(self, macos_rules, path, prefix):

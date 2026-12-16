@@ -28,6 +28,7 @@ from awslabs.sagemaker_ai_mcp_server.consts import (
 )
 from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.hyperpod_stack_handler import (
     HyperPodStackHandler,
+    _redact_param_values,
     validate_template_params,
 )
 from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.models import (
@@ -35,8 +36,11 @@ from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.models import (
     DeployStackResponse,
     DescribeStackResponse,
 )
+from awslabs.sagemaker_ai_mcp_server.server import create_server
 from botocore.exceptions import ClientError
+from mcp import Client
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -773,7 +777,7 @@ class TestHyperPodStackHandler:
         mock_ctx = MagicMock(spec=Context)
 
         # Test missing params_file for deploy operation
-        with pytest.raises(ValueError, match='params_file is required for deploy operation'):
+        with pytest.raises(ToolError, match='params_file is required for deploy operation'):
             await handler.manage_hyperpod_stacks(
                 ctx=mock_ctx,
                 operation='deploy',
@@ -1390,7 +1394,7 @@ class TestDeployParamsFileContentNotEchoed:
         handler = HyperPodStackHandler(MagicMock(), allow_write=True)
 
         with patch.object(handler, '_deploy_stack') as mock_deploy:
-            with pytest.raises(ValueError) as exc_info:
+            with pytest.raises(ToolError) as exc_info:
                 await handler.manage_hyperpod_stacks(
                     ctx=MagicMock(spec=Context),
                     operation='deploy',
@@ -1408,7 +1412,7 @@ class TestDeployParamsFileContentNotEchoed:
         handler = HyperPodStackHandler(MagicMock(), allow_write=True)
 
         with patch.object(handler, '_deploy_stack') as mock_deploy:
-            with pytest.raises(ValueError) as exc_info:
+            with pytest.raises(ToolError) as exc_info:
                 await handler.manage_hyperpod_stacks(
                     ctx=MagicMock(spec=Context),
                     operation='deploy',
@@ -1418,3 +1422,138 @@ class TestDeployParamsFileContentNotEchoed:
                 )
         mock_deploy.assert_not_called()
         assert CANARY not in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'content, error',
+        [
+            (b'{"a": "\\q' + CANARY.encode() + b'"}', r'not valid JSON \(line 1, column 8\)'),
+            (b'[\xff' + CANARY.encode() + b']', 'not UTF-8 text'),
+        ],
+        ids=['bad-escape', 'not-utf8'],
+    )
+    async def test_decode_errors_rejected_without_echo(self, tmp_path, content, error):
+        params_file = tmp_path / 'params.json'
+        params_file.write_bytes(content)
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            with pytest.raises(ToolError, match=error) as exc_info:
+                await handler.manage_hyperpod_stacks(
+                    ctx=MagicMock(spec=Context),
+                    operation='deploy',
+                    stack_name='repro',
+                    region_name='us-east-1',
+                    params_file=str(params_file),
+                )
+        mock_deploy.assert_not_called()
+        assert CANARY not in str(exc_info.value)
+        assert '\\xff' not in str(exc_info.value)
+
+
+class TestDeployBlockedParamsFile:
+    """A blocked params_file is refused by deploy itself, with a message the model sees."""
+
+    @pytest.mark.asyncio
+    async def test_blocked_filename_refused_through_deploy(self, tmp_path):
+        params_file = tmp_path / 'credentials'
+        params_file.write_text('[]')
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            with pytest.raises(ToolError, match='sensitive file'):
+                await handler.manage_hyperpod_stacks(
+                    ctx=MagicMock(spec=Context),
+                    operation='deploy',
+                    stack_name='repro',
+                    region_name='us-east-1',
+                    params_file=str(params_file),
+                )
+        mock_deploy.assert_not_called()
+
+
+class TestRefusalReachesClient:
+    """Refusal messages reach the MCP client, not only the server log."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'name, content, expected',
+        [
+            (
+                'params.json',
+                [{'ParameterKey': 'A', 'ParameterValue': 5}],
+                'Parameters[0].ParameterValue must be a string',
+            ),
+            ('credentials', [], 'Reading sensitive file is not allowed: credentials'),
+        ],
+    )
+    async def test_refusal_message_returned_to_client(self, tmp_path, name, content, expected):
+        params_file = tmp_path / name
+        params_file.write_text(json.dumps(content))
+        server = create_server()
+        HyperPodStackHandler(server, allow_write=True)
+
+        async with Client(server) as client:
+            result = await client.call_tool(
+                'manage_hyperpod_stacks',
+                {
+                    'operation': 'deploy',
+                    'region_name': 'us-east-1',
+                    'stack_name': 'repro',
+                    'params_file': str(params_file),
+                },
+            )
+        text = ' '.join(getattr(c, 'text', '') for c in result.content)
+        assert result.is_error
+        assert expected in text
+
+
+class TestRedactParamValues:
+    """Guard cases of _redact_param_values that would break the error path."""
+
+    def test_non_string_and_empty_values_skipped(self):
+        params = [
+            {'ParameterKey': 'A', 'UsePreviousValue': True},
+            {'ParameterKey': 'B', 'ParameterValue': ''},
+        ]
+        assert _redact_param_values('Failed: x', params) == 'Failed: x'
+
+    def test_longest_value_redacted_first(self):
+        params = [
+            {'ParameterKey': 'A', 'ParameterValue': 'sg-123'},
+            {'ParameterKey': 'B', 'ParameterValue': 'sg-1234'},
+        ]
+        assert _redact_param_values('value sg-1234 bad', params) == 'value *** bad'
+
+    def test_short_value_does_not_rewrite_other_words(self):
+        params = [{'ParameterKey': 'Orchestrator', 'ParameterValue': 'eks'}]
+        message = 'Stack [eks-cluster-stack] already exists; value eks invalid'
+        expected = 'Stack [eks-cluster-stack] already exists; value *** invalid'
+        assert _redact_param_values(message, params) == expected
+
+    def test_single_character_value_not_redacted(self):
+        params = [{'ParameterKey': 'A', 'ParameterValue': 'a'}]
+        message = 'ValidationError when calling the CreateStack operation'
+        assert _redact_param_values(message, params) == message
+
+    @pytest.mark.parametrize(
+        'message, expected',
+        [
+            ('Invalid value sg-1.', 'Invalid value ***.'),
+            ('Invalid value sg-1. Rollback requested.', 'Invalid value ***. Rollback requested.'),
+            ("value 'sg-1' rejected", "value '***' rejected"),
+            ('value sg-1, rejected', 'value ***, rejected'),
+            ('sg-1', '***'),
+            ('instance sg-1.example and sg-12', 'instance sg-1.example and sg-12'),
+            ('host a.sg-1 rejected', 'host a.sg-1 rejected'),
+        ],
+    )
+    def test_value_next_to_punctuation(self, message, expected):
+        params = [{'ParameterKey': 'SG', 'ParameterValue': 'sg-1'}]
+        assert _redact_param_values(message, params) == expected
+
+    def test_comma_delimited_element_redacted(self):
+        params = [{'ParameterKey': 'AvailabilityZoneIds', 'ParameterValue': 'use1-az1, use1-az9'}]
+        message = 'parameter value use1-az9 for parameter name AvailabilityZoneIds'
+        expected = 'parameter value *** for parameter name AvailabilityZoneIds'
+        assert _redact_param_values(message, params) == expected
