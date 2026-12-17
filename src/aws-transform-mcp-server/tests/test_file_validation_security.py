@@ -124,6 +124,49 @@ def test_recased_sensitive_download_directory_is_blocked(dummy_home, monkeypatch
         file_validation.validate_write_path(str(dummy_home / '.SSH'), 'config')
 
 
+@pytest.mark.parametrize('target_exists', [True, False])
+@pytest.mark.parametrize('use_fallback', [True, False])
+def test_download_opener_refuses_symlinks(tmp_path, monkeypatch, target_exists, use_fallback):
+    if use_fallback:
+        monkeypatch.delattr(os, 'O_NOFOLLOW', raising=False)
+    target = tmp_path / 'target.txt'
+    if target_exists:
+        target.write_bytes(b'original content')
+    link = tmp_path / 'report.txt'
+    link.symlink_to(target)
+
+    with pytest.raises(ValueError, match='symlink'), file_validation.open_download_file(str(link)):
+        pytest.fail('Opened a symlink for download')
+
+    assert link.is_symlink()
+    if target_exists:
+        assert target.read_bytes() == b'original content'
+    else:
+        assert not target.exists()
+
+
+def test_download_creates_and_truncates_ordinary_file_without_nofollow(tmp_path, monkeypatch):
+    monkeypatch.delattr(os, 'O_NOFOLLOW', raising=False)
+    path = tmp_path / 'report.txt'
+    for content in (b'original content', b'new'):
+        with file_validation.open_download_file(str(path)) as output:
+            output.write(content)
+        assert path.read_bytes() == content
+
+
+def test_download_checks_identity_before_truncation(tmp_path, monkeypatch):
+    monkeypatch.delattr(os, 'O_NOFOLLOW', raising=False)
+    path = tmp_path / 'report.txt'
+    path.write_bytes(b'original content')
+    monkeypatch.setattr(os.path, 'samestat', lambda first, second: False)
+    with (
+        pytest.raises(ValueError, match='identity'),
+        file_validation.open_download_file(str(path)),
+    ):
+        pytest.fail('Returned an unverified file handle')
+    assert path.read_bytes() == b'original content'
+
+
 @pytest.mark.parametrize('relative', ['.SSH/config', '.kube/config', '.config/gh/hosts.yml'])
 async def test_upload_handler_blocks_before_read_or_network(
     dummy_home, monkeypatch, relative, mock_context

@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Path validation to prevent credential exfiltration via file uploads."""
+"""Validate upload sources and confine artifact downloads to the allowed write base."""
 
 import os
+import stat
 import sys
+from contextlib import contextmanager
 from loguru import logger
-from typing import Optional
+from typing import BinaryIO, Iterator, Optional
 
 
 # File basenames that must never be read or written.
@@ -146,7 +148,7 @@ def validate_write_path(save_path: str, file_name: Optional[str] = None) -> str:
     Confines all writes to the allowed base directory (CWD at startup).
     Blocks writes into sensitive directories and to sensitive filenames.
 
-    Returns the resolved absolute write path.
+    Returns a path with a resolved parent. Open it with open_download_file().
     Raises ValueError on any policy violation.
     """
     # Refuse to write when the base is the filesystem root. Confining to '/'
@@ -192,3 +194,29 @@ def validate_write_path(save_path: str, file_name: Optional[str] = None) -> str:
         raise ValueError(f'Blocked filename: {os.path.basename(final_path)} cannot be written.')
 
     return final_path
+
+
+@contextmanager
+def open_download_file(path: str) -> Iterator[BinaryIO]:
+    """Open a validated destination for binary writing without following a final symlink."""
+    flags = os.O_WRONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    existing = None
+    try:
+        # Exclusive creation also refuses an existing dangling symlink.
+        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o666)
+    except FileExistsError:
+        existing = os.lstat(path)
+        if not stat.S_ISREG(existing.st_mode):
+            raise ValueError(
+                'Download destination must be a regular file, not a symlink or directory.'
+            ) from None
+        # Opening without O_CREAT or O_TRUNC keeps the target intact until it is verified.
+        fd = os.open(path, flags)
+
+    with os.fdopen(fd, 'wb') as output:
+        if existing is not None:
+            # Check identity on the open handle, including where O_NOFOLLOW is unavailable.
+            if not existing.st_ino or not os.path.samestat(existing, os.fstat(fd)):
+                raise ValueError('Cannot verify the identity of the download destination.')
+            output.truncate(0)
+        yield output

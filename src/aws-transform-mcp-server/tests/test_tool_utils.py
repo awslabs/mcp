@@ -19,6 +19,7 @@ import httpx
 import json
 import os
 import pytest
+from awslabs.aws_transform_mcp_server import file_validation
 from awslabs.aws_transform_mcp_server.tool_utils import (
     CREATE,
     DELETE,
@@ -234,7 +235,12 @@ class TestDownloadS3Content:
         mock_response.content = b'binary data here'
         mock_response.raise_for_status = lambda: None
 
-        with patch('awslabs.aws_transform_mcp_server.tool_utils.httpx.AsyncClient') as MockClient:
+        with (
+            patch('awslabs.aws_transform_mcp_server.tool_utils.httpx.AsyncClient') as MockClient,
+            patch.object(
+                file_validation, 'open_download_file', wraps=file_validation.open_download_file
+            ) as open_file,
+        ):
             instance = AsyncMock()
             instance.get.return_value = mock_response
             instance.__aenter__ = AsyncMock(return_value=instance)
@@ -248,6 +254,7 @@ class TestDownloadS3Content:
                 file_name='output.bin',
             )
             assert result['savedTo'] == os.path.join(str(tmp_path), 'output.bin')
+            open_file.assert_called_once_with(result['savedTo'])
             assert result['sizeBytes'] == len(b'binary data here')
             # Verify the file was actually written
             with open(result['savedTo'], 'rb') as fh:

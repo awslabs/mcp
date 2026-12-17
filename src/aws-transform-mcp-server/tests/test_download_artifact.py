@@ -18,6 +18,7 @@
 import json
 import os
 import pytest
+from awslabs.aws_transform_mcp_server.file_validation import open_download_file
 from awslabs.aws_transform_mcp_server.tools.download_artifact import (
     DownloadArtifactHandler,
     _build_artifact_scope,
@@ -281,11 +282,15 @@ class TestDownloadArtifactCompleteness:
         self, mock_stream, _cfg, handler, ctx, tmp_path
     ):
         mock_stream.return_value = _stream(content=b'hi', file_name='out.txt')
-        with patch(
-            'awslabs.aws_transform_mcp_server.file_validation._ALLOWED_WRITE_BASE',
-            os.path.realpath(str(tmp_path)),
+        with (
+            patch(
+                'awslabs.aws_transform_mcp_server.file_validation._ALLOWED_WRITE_BASE',
+                str(tmp_path.resolve()),
+            ),
+            patch(f'{_DL}.open_download_file', wraps=open_download_file) as open_file,
         ):
             result = await handler.download_artifact(ctx, artifactId='a-1')
+        open_file.assert_called_once_with(str(tmp_path.resolve() / 'out.txt'))
         parsed = _parse(result)
         assert parsed['success'] is True
         assert (tmp_path / 'out.txt').read_bytes() == b'hi'
