@@ -1343,6 +1343,60 @@ def test_output_dir_containment_enforced_under_ci_env(tmp_path):
     print('✓ output_dir containment enforced under ambient CI env')
 
 
+def _write_pdf(path: Path, encrypt=None) -> str:
+    """Write a one-page PDF containing 'Hello', optionally encrypted."""
+    from reportlab.pdfgen import canvas
+
+    pdf = canvas.Canvas(str(path), encrypt=encrypt)
+    pdf.drawString(72, 720, 'Hello')
+    pdf.save()
+    return str(path)
+
+
+@pytest.mark.asyncio
+async def test_read_document_pdf_needing_password_says_so(tmp_path):
+    """A PDF that needs a password to open gets an error that names the cause."""
+    from reportlab.lib.pdfencrypt import StandardEncryption
+
+    locked = _write_pdf(tmp_path / 'locked.pdf', StandardEncryption('secret'))
+
+    result = await call_mcp_tool('read_document', locked, 'pdf')
+
+    assert result.status == 'error'
+    assert result.error_message == (
+        f'Error reading PDF file {locked}: '
+        'the PDF needs a password to open. Remove the password and try again.'
+    )
+
+
+@pytest.mark.asyncio
+async def test_read_document_pdf_with_owner_password_only_still_reads(tmp_path):
+    """A PDF that restricts copying but opens without a password is still read."""
+    from reportlab.lib.pdfencrypt import StandardEncryption
+
+    restricted = _write_pdf(
+        tmp_path / 'restricted.pdf',
+        StandardEncryption('', ownerPassword='owner', canCopy=0),  # pragma: allowlist secret
+    )
+
+    result = await call_mcp_tool('read_document', restricted, 'pdf')
+
+    assert result.status == 'success'
+    assert 'Hello' in result.content
+
+
+def test_is_pdf_password_error_direct_and_wrapped():
+    """The password error is recognised whether raised directly or wrapped by pdfplumber."""
+    from awslabs.document_loader_mcp_server.server import _is_pdf_password_error
+    from pdfminer.pdfdocument import PDFPasswordIncorrect
+    from pdfplumber.utils.exceptions import PdfminerException
+
+    assert _is_pdf_password_error(PDFPasswordIncorrect())
+    assert _is_pdf_password_error(PdfminerException(PDFPasswordIncorrect()))
+    assert not _is_pdf_password_error(PdfminerException(ValueError('bad xref')))
+    assert not _is_pdf_password_error(ValueError('not a PDF'))
+
+
 if __name__ == '__main__':
     asyncio.run(test_server())
     asyncio.run(test_mcp_tool_functions())

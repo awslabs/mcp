@@ -35,6 +35,7 @@ from loguru import logger
 from markitdown import MarkItDown
 from pathlib import Path
 from pdf2image import convert_from_path
+from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pydantic import BaseModel, Field
 from typing import Any, Callable, List, Optional, TypeVar
 
@@ -267,10 +268,29 @@ async def _run_with_timeout(func: Callable[..., T], *args: Any, timeout_seconds:
         raise
 
 
+def _is_pdf_password_error(error: Exception) -> bool:
+    """Return True if a PDF could not be opened because it needs a password.
+
+    pdfplumber wraps pdfminer's PDFPasswordIncorrect in its own exception, whose
+    message is empty, so the cause has to be read from the exception's arguments.
+    """
+    return isinstance(error, PDFPasswordIncorrect) or any(
+        isinstance(arg, PDFPasswordIncorrect) for arg in error.args
+    )
+
+
 def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> str:
     """Synchronous PDF text extraction for thread pool execution."""
     text_content = ''
-    with pdfplumber.open(file_path) as pdf:
+    try:
+        opened = pdfplumber.open(file_path)
+    except Exception as e:
+        if _is_pdf_password_error(e):
+            raise ValueError(
+                'the PDF needs a password to open. Remove the password and try again.'
+            ) from e
+        raise
+    with opened as pdf:
         for page_num, page in enumerate(pdf.pages, 1):
             _check_cancelled(cancel)
             text_content += f'\n--- Page {page_num} ---\n'
