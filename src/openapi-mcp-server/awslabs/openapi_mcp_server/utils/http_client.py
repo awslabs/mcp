@@ -26,7 +26,62 @@ from awslabs.openapi_mcp_server.utils.config import (
     USE_TENACITY,
 )
 from awslabs.openapi_mcp_server.utils.metrics_provider import api_call_timer
-from typing import Any, Dict, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple, Union
+
+
+_DEFAULT_PORTS = {'http': 80, 'https': 443}
+
+
+class CrossOriginRequestError(httpx.RequestError):
+    """Raised instead of sending a request to an origin other than the client's base URL."""
+
+
+def _origin(url: httpx.URL) -> Tuple[str, str, Optional[int]]:
+    """Return the (scheme, host, port) origin of a URL, with default ports filled in."""
+    scheme = url.scheme.lower()
+    port = url.port if url.port is not None else _DEFAULT_PORTS.get(scheme)
+    return scheme, url.host.lower(), port
+
+
+def _format_origin(origin: Tuple[str, str, Optional[int]]) -> str:
+    scheme, host, port = origin
+    if port is None or port == _DEFAULT_PORTS.get(scheme):
+        return f'{scheme}://{host}'
+    return f'{scheme}://{host}:{port}'
+
+
+def make_origin_guard(base_url: str) -> Callable[[httpx.Request], Awaitable[None]]:
+    """Build an httpx request hook that refuses requests outside ``base_url``'s origin.
+
+    The operator's credentials (Authorization header, API key header or cookie, Basic
+    auth) are client-level defaults, so every request the client sends carries them.
+    Tool URLs are built from the loaded OpenAPI spec, which may come from a third
+    party, so the client itself enforces that requests stay on the configured API.
+    httpx runs request hooks for every request it sends, including each redirect
+    hop, so a cross-origin redirect is refused too.
+
+    Args:
+        base_url: The configured API base URL. Its scheme, host and port form the
+            only origin the client may call.
+
+    Returns:
+        An async request hook for ``httpx.AsyncClient(event_hooks={'request': [...]})``.
+
+    """
+    allowed = _origin(httpx.URL(base_url))
+    allowed_text = _format_origin(allowed)
+
+    async def refuse_cross_origin(request: httpx.Request) -> None:
+        target = _origin(request.url)
+        if target != allowed:
+            raise CrossOriginRequestError(
+                f'Refusing to send a request to {_format_origin(target)}: this server only '
+                f'sends requests, and the credentials attached to them, to the configured '
+                f'API base URL ({allowed_text}).',
+                request=request,
+            )
+
+    return refuse_cross_origin
 
 
 # Try to import tenacity if enabled
@@ -55,6 +110,7 @@ class HttpClientFactory:
         follow_redirects: bool = True,
         max_connections: Optional[int] = None,
         max_keepalive: Optional[int] = None,
+        restrict_to_base_origin: bool = True,
     ) -> httpx.AsyncClient:
         """Create an HTTP client with enhanced functionality.
 
@@ -67,6 +123,9 @@ class HttpClientFactory:
             follow_redirects: Whether to follow redirects
             max_connections: Maximum number of connections (defaults to config value)
             max_keepalive: Maximum number of keepalive connections (defaults to config value)
+            restrict_to_base_origin: Refuse any request (including redirect hops) whose
+                scheme, host or port differs from ``base_url``, so credentials never
+                leave the configured API. On by default.
 
         Returns:
             httpx.AsyncClient: The HTTP client
@@ -134,6 +193,15 @@ class HttpClientFactory:
                     safe_headers[key] = value
             logger.debug(f'Creating client with headers: {safe_headers}')
 
+        event_hooks: Dict[str, list] = {'request': [], 'response': []}
+        if restrict_to_base_origin:
+            if httpx.URL(base_url).host:
+                event_hooks['request'].append(make_origin_guard(base_url))
+            else:
+                logger.warning(
+                    f'Base URL {base_url!r} has no host, so requests are not pinned to an origin'
+                )
+
         # Create client with connection pooling
         client = httpx.AsyncClient(
             base_url=base_url,
@@ -146,6 +214,7 @@ class HttpClientFactory:
                 max_connections=max_connections,
                 max_keepalive_connections=max_keepalive,
             ),
+            event_hooks=event_hooks,
         )
 
         logger.info(

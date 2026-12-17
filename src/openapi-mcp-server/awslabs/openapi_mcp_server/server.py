@@ -33,9 +33,46 @@ from fastmcp import FastMCP
 from fastmcp.server.providers.openapi import MCPType, OpenAPIProvider, RouteMap
 from fastmcp.utilities.openapi import format_description_with_responses
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 
 _HTTP_METHODS = {'get', 'put', 'post', 'delete', 'patch', 'options', 'head', 'trace'}
+
+
+def _enforce_relative_paths(spec: Dict[str, Any]) -> None:
+    """Refuse ``paths`` keys that could send requests away from the API base URL.
+
+    The operator's credentials are client-level defaults on the shared
+    ``httpx.AsyncClient``, so they go with every request it sends. FastMCP builds
+    each request URL as ``urljoin(base_url + '/', path.lstrip('/'))``, so a key
+    that carries a scheme or host replaces ``base_url``. The OpenAPI specification
+    requires every ``paths`` key to be a relative path starting with ``/``, so this
+    refuses hostile specs without refusing valid ones. It runs whichever parser
+    loaded the spec, because the basic-parse fallback keeps keys prance rejects.
+    The HTTP client's origin guard (``HttpClientFactory``) is the backstop.
+
+    Args:
+        spec: The parsed OpenAPI specification.
+
+    Raises:
+        ValueError: If a ``paths`` key is not a relative path starting with a single ``/``.
+
+    """
+    paths = spec.get('paths')
+    if not isinstance(paths, dict):
+        return
+
+    for path in paths:
+        if not isinstance(path, str):
+            raise ValueError(f'OpenAPI paths key must be a string, got {type(path).__name__}')
+        # Check the key both as written and as FastMCP joins it (leading slashes stripped).
+        joined = urlsplit(path.lstrip('/'))
+        if not path.startswith('/') or path.startswith('//') or joined.scheme or joined.netloc:
+            raise ValueError(
+                f'Refusing OpenAPI spec: paths key {path!r} is not a relative path. Paths '
+                'must start with a single "/" so that requests, and the credentials attached '
+                'to them, go only to the configured API base URL.'
+            )
 
 
 def _build_route_maps(spec: Dict[str, Any]) -> list:
@@ -108,6 +145,10 @@ async def create_mcp_server_async(config: Config) -> FastMCP:
         # Validate the OpenAPI spec
         if not validate_openapi_spec(openapi_spec):
             logger.warning('OpenAPI specification validation failed, but continuing anyway')
+
+        # Validation above only warns, so enforce the credential-scoping rule
+        # separately. A ValueError here stops the server (handled below).
+        _enforce_relative_paths(openapi_spec)
 
         # Create a client for the API
         if not config.api_base_url:
@@ -359,6 +400,14 @@ async def create_mcp_server_async(config: Config) -> FastMCP:
                         logger.warning(
                             f'Additional spec {extra_name} validation failed, continuing anyway'
                         )
+
+                    # Same rule as the primary spec; a violation skips this entry,
+                    # like the other additional-spec security checks.
+                    try:
+                        _enforce_relative_paths(extra_spec)
+                    except ValueError as e:
+                        logger.warning(f'Skipping additional spec {extra_name}: {e}')
+                        continue
 
                     # Build per-entry auth — never inherit primary API credentials
                     extra_headers = {}
