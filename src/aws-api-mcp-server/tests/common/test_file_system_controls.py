@@ -82,9 +82,11 @@ def test_all_custom_operations_have_file_path_arguments_entry():
             )
             continue
 
-        # Check if all operations for this service have entries
+        # Check if all operations for this service have entries. Operations with subcommands
+        # are keyed as '<operation> <subcommand>', matching the parser's operation_sdk_name.
         for operation in operations:
-            if operation not in CUSTOM_FILE_PATH_ARGUMENTS[service]:
+            keys = CUSTOM_FILE_PATH_ARGUMENTS[service]
+            if operation not in keys and not any(k.startswith(f'{operation} ') for k in keys):
                 missing_entries.append(
                     f"Operation '{operation}' for service '{service}' is missing from CUSTOM_FILE_PATH_ARGUMENTS"
                 )
@@ -129,8 +131,9 @@ def test_extract_file_paths_param_value_is_list():
 
     result = extract_file_paths_from_parameters(command_metadata, parameters)
 
-    # Should extract only the local file paths (remote paths are filtered out)
-    expected = ['/local/file1.txt']
+    # No remote-prefix filtering: every value is validated as a local path.
+    # Real s3 commands are validated by the parser's _validate_s3_file_paths instead.
+    expected = ['/local/file1.txt', 's3://bucket/key1']
     assert result == expected
 
 
