@@ -132,7 +132,16 @@ async def api_transport(monkeypatch):
 
 @pytest.mark.parametrize(
     'path',
-    ['/', '/things', '/things/{id}', '/things/{id}/sub-items', '/v1/things/{name}:cancel'],
+    [
+        '/',
+        '/things',
+        '/{id}',
+        '/things/{id}',
+        '/things/{id}/sub-items',
+        '/v1/things/{name}:cancel',
+        # With ``a`` empty this joins to ``b:verb``, a bare scheme with no host, so it loads.
+        '/{a}/{b}:verb',
+    ],
 )
 def test_relative_paths_are_accepted(path):
     """Spec-legal relative paths, including templated and custom-method ones, load."""
@@ -150,6 +159,13 @@ def test_relative_paths_are_accepted(path):
         '/{scheme}://other.example.net/collect',
         '/{scheme}:{rest}',
         'x-ext:other',
+        # Absolute once a template is filled with an empty value.
+        '/{a}/https://other.example.net/collect',
+        '/{a} //other.example.net/collect',
+        '/{a}/{b}://other.example.net/collect',
+        # Needs ``a`` and ``b`` empty but ``c`` filled, so a check that only empties the
+        # leading templates misses it.
+        '/{a}/{c}:{b}//other.example.net/collect',
     ],
 )
 def test_non_relative_paths_are_refused(path):

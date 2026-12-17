@@ -32,7 +32,7 @@ from awslabs.openapi_mcp_server.utils.openapi_validator import validate_openapi_
 from fastmcp import FastMCP
 from fastmcp.server.providers.openapi import MCPType, OpenAPIProvider, RouteMap
 from fastmcp.utilities.openapi import format_description_with_responses
-from typing import Any, Dict
+from typing import Any, Dict, Iterator, Set, Tuple
 from urllib.parse import urlsplit
 
 
@@ -40,6 +40,30 @@ _HTTP_METHODS = {'get', 'put', 'post', 'delete', 'patch', 'options', 'head', 'tr
 
 # A ``{param}`` segment in a paths key. FastMCP fills these in before it joins the key.
 _PATH_TEMPLATE = re.compile(r'\{[^}]*\}')
+
+
+def _fill_templates(path: str, empty: Set[str]) -> str:
+    """Fill the templates in ``empty`` with nothing and every other template with a letter."""
+    return _PATH_TEMPLATE.sub(lambda m: '' if m.group(0) in empty else 'x', path)
+
+
+def _template_fills(path: str) -> Iterator[Tuple[str, bool]]:
+    """Yield ``path`` with its ``{param}`` templates filled in each way that can matter.
+
+    FastMCP percent-encodes every value, so a value never adds a ``/``, ``:`` or
+    whitespace: it is either empty or a run of characters a letter stands in for. An
+    empty value matters at the front of the key, where the leading-slash and whitespace
+    strips reach past it (``/{a}/https://host/x`` with ``a`` empty), and after a
+    ``:``, where it can join the ``:`` to a later ``//``. A filled value matters in
+    between, where it can supply a scheme. So the fills are every split of the template
+    names, in order, into an empty front, a filled middle and an empty back. Each fill
+    comes with a flag that says whether any template was left empty.
+    """
+    names = list(dict.fromkeys(_PATH_TEMPLATE.findall(path)))
+    for front in range(len(names) + 1):
+        for back in range(front, len(names) + 1):
+            empty = set(names[:front]) | set(names[back:])
+            yield _fill_templates(path, empty), bool(empty)
 
 
 def _enforce_relative_paths(spec: Dict[str, Any]) -> None:
@@ -53,7 +77,8 @@ def _enforce_relative_paths(spec: Dict[str, Any]) -> None:
     begin with ``/``. This check is stricter. It also refuses keys that begin with
     ``//``, keys whose first segment reads as a URL scheme (``/users:search`` joins
     to the bare URL ``users:search``), and templated keys that become absolute once
-    filled in. Specification extension keys (``x-``) are not routes in OpenAPI, but
+    filled in, including with an empty value (``/{a}/https://host/x`` with ``a``
+    empty). Specification extension keys (``x-``) are not routes in OpenAPI, but
     FastMCP builds tools from any of them that define operations, so they get the same
     scheme and host check without the leading ``/`` rule. The check runs whichever
     parser loaded the spec, because the basic-parse fallback keeps keys prance
@@ -73,17 +98,27 @@ def _enforce_relative_paths(spec: Dict[str, Any]) -> None:
     for path in paths:
         if not isinstance(path, str):
             raise ValueError(f'OpenAPI paths key must be a string, got {type(path).__name__}')
-        # Check the key as FastMCP joins it: leading slashes stripped and each template
-        # replaced by a scheme character, because a caller-filled template can supply a
-        # scheme (``/{a}://host/x`` becomes absolute once ``a`` is ``https``).
-        try:
-            joined = urlsplit(_PATH_TEMPLATE.sub('x', path).lstrip('/'))
-        except ValueError as e:
-            raise ValueError(
-                f'Refusing OpenAPI spec: paths key {path!r} is not a valid URL path ({e}).'
-            ) from e
         starts_as_route = path.startswith('/') and not path.startswith('//')
-        if not (starts_as_route or path.startswith('x-')) or joined.scheme or joined.netloc:
+        refused = not (starts_as_route or path.startswith('x-'))
+        # Check the key as FastMCP joins it, leading slashes stripped, once for each way
+        # its templates can be filled: a caller's value can supply a scheme
+        # (``/{a}://host/x`` with ``a`` set to ``https``) and an empty value can expose
+        # one (``/{a}/https://host/x`` with ``a`` empty).
+        for filled, some_empty in _template_fills(path):
+            try:
+                joined = urlsplit(filled.lstrip('/'))
+            except ValueError as e:
+                raise ValueError(
+                    f'Refusing OpenAPI spec: paths key {path!r} is not a valid URL path ({e}).'
+                ) from e
+            # A host means the key replaced the base URL. A scheme alone, as in
+            # ``/users:search``, never reached the API either, so it is refused when every
+            # template has a value. With a value left empty, a scheme alone cannot reach
+            # another host (``/{a}/{b}:verb`` with ``a`` empty joins to ``b:verb``).
+            if joined.netloc or (joined.scheme and not some_empty):
+                refused = True
+                break
+        if refused:
             raise ValueError(
                 f'Refusing OpenAPI spec: paths key {path!r} is not a relative path under the '
                 'API base URL. Keys must start with a single "/" and must not read as an '
