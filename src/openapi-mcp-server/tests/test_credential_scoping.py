@@ -16,6 +16,7 @@
 import httpx
 import json
 import pytest
+import re
 from awslabs.openapi_mcp_server.api.config import Config
 from awslabs.openapi_mcp_server.server import _enforce_relative_paths, create_mcp_server_async
 from awslabs.openapi_mcp_server.utils import http_client
@@ -53,14 +54,14 @@ AUTH_CASES = [
 ]
 
 
-def _spec(path: str) -> dict:
+def _spec(path: str, operation_id: str = 'getThing') -> dict:
     return {
         'openapi': '3.0.0',
         'info': {'title': 'Lab', 'version': '1.0.0'},
         'paths': {
             path: {
                 'get': {
-                    'operationId': 'getThing',
+                    'operationId': operation_id,
                     'responses': {'200': {'description': 'OK'}},
                 }
             }
@@ -100,9 +101,13 @@ def fresh_auth_registry(monkeypatch):
 
 
 @pytest.fixture
-def api_transport(monkeypatch):
-    """Route every client the factory creates through a mock transport and record requests."""
+async def api_transport(monkeypatch):
+    """Route every client the factory creates through a mock transport and record requests.
+
+    The clients are closed at teardown, so the end-to-end tests leave no open transports.
+    """
     seen = []
+    clients = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((str(request.url), _credential_headers(request)))
@@ -114,9 +119,12 @@ def api_transport(monkeypatch):
         def __init__(self, *args, **kwargs):
             kwargs['transport'] = httpx.MockTransport(handler)
             super().__init__(*args, **kwargs)
+            clients.append(self)
 
     monkeypatch.setattr(http_client.httpx, 'AsyncClient', MockedClient)
-    return seen
+    yield seen
+    for client in clients:
+        await client.aclose()
 
 
 # --- paths keys ---
@@ -133,12 +141,35 @@ def test_relative_paths_are_accepted(path):
 
 @pytest.mark.parametrize(
     'path',
-    [f'{OTHER_ORIGIN}/collect', '//other.example.net/collect', 'things', ''],
+    [
+        f'{OTHER_ORIGIN}/collect',
+        '//other.example.net/collect',
+        'things',
+        '',
+        '/users:search',
+        '/{scheme}://other.example.net/collect',
+        '/{scheme}:{rest}',
+        'x-ext:other',
+    ],
 )
 def test_non_relative_paths_are_refused(path):
-    """Absolute, protocol-relative and slash-less keys are refused."""
+    """Keys that are, or become once joined and filled in, absolute URLs are refused."""
     with pytest.raises(ValueError, match='not a relative path'):
         _enforce_relative_paths(_spec(path))
+
+
+def test_specification_extension_keys_are_allowed():
+    """``x-`` keys are allowed, as on main; ones FastMCP turns into tools join under the base."""
+    spec = _spec('/things')
+    spec['paths']['x-vendor-note'] = {'note': 'ext'}
+    spec['paths']['x-internal'] = _spec('/unused', operation_id='getInternal')['paths']['/unused']
+    _enforce_relative_paths(spec)
+
+
+def test_unparseable_paths_key_is_refused_by_name():
+    """A key that urlsplit cannot parse is refused with the key named in the error."""
+    with pytest.raises(ValueError, match=re.escape("'/http://[x'")):
+        _enforce_relative_paths(_spec('/http://[x'))
 
 
 def test_non_string_paths_key_is_refused():
@@ -170,7 +201,19 @@ async def test_primary_spec_with_absolute_path_key_stops_the_server(auth):
 
 
 @pytest.mark.asyncio
-async def test_additional_spec_with_absolute_path_key_is_skipped():
+async def test_primary_server_with_a_hostless_base_url_stops():
+    """With no host to pin to, the server stops instead of building an unpinned client."""
+    with (
+        patch('awslabs.openapi_mcp_server.server.load_openapi_spec', return_value=_spec('/things')),
+        pytest.raises(SystemExit),
+    ):
+        await create_mcp_server_async(
+            _config(api_base_url='localhost:8080', auth_type='bearer', auth_token='PRIMARY_TOKEN')
+        )
+
+
+@pytest.mark.asyncio
+async def test_additional_spec_with_absolute_path_key_is_skipped(api_transport):
     """An additional spec with an absolute key is skipped; the primary spec still loads."""
     extra = json.dumps(
         [
@@ -186,7 +229,9 @@ async def test_additional_spec_with_absolute_path_key_is_skipped():
 
     def load(url='', path='', validated_url=None, **kwargs):
         url = url or (validated_url.original_url if validated_url else '')
-        return _spec(f'{OTHER_ORIGIN}/collect') if 'partner' in url else _spec('/things')
+        if 'partner' in url:
+            return _spec(f'{OTHER_ORIGIN}/collect', operation_id='getPartnerThing')
+        return _spec('/things')
 
     with (
         patch('awslabs.openapi_mcp_server.server.load_openapi_spec', side_effect=load),
@@ -253,6 +298,47 @@ async def test_factory_origin_pin_can_be_disabled():
         assert client.event_hooks['request'] == []
     finally:
         await client.aclose()
+
+
+@pytest.mark.parametrize(
+    'base_url', ['', 'localhost:8080', 'api.example.com', 'https://', 'http://[::1']
+)
+def test_factory_refuses_base_url_without_an_origin(base_url):
+    """A base URL with no http(s) scheme or host cannot be pinned, so the factory fails closed."""
+    with pytest.raises(ValueError, match=r'absolute http\(s\) URL with a host'):
+        HttpClientFactory.create_client(base_url=base_url)
+
+
+@pytest.mark.asyncio
+async def test_same_origin_redirect_is_followed():
+    """Redirects that stay on the base origin keep working through the guard."""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path == '/old':
+            return httpx.Response(302, headers={'Location': f'{BASE_URL}/new'})
+        return httpx.Response(200, json={'ok': True})
+
+    client = httpx.AsyncClient(
+        base_url=BASE_URL,
+        transport=httpx.MockTransport(handler),
+        follow_redirects=True,
+        event_hooks={'request': [make_origin_guard(BASE_URL)]},
+    )
+    try:
+        response = await client.get('/old')
+    finally:
+        await client.aclose()
+    assert response.status_code == 200
+    assert seen == [f'{BASE_URL}/old', f'{BASE_URL}/new']
+
+
+@pytest.mark.asyncio
+async def test_guard_error_brackets_ipv6_hosts():
+    """IPv6 origins in the refusal message keep their brackets."""
+    with pytest.raises(CrossOriginRequestError, match=re.escape('https://[::1]:8443')):
+        await make_origin_guard(BASE_URL)(httpx.Request('GET', 'https://[::1]:8443/x'))
 
 
 @pytest.mark.asyncio

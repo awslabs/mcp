@@ -38,24 +38,32 @@ from urllib.parse import urlsplit
 
 _HTTP_METHODS = {'get', 'put', 'post', 'delete', 'patch', 'options', 'head', 'trace'}
 
+# A ``{param}`` segment in a paths key. FastMCP fills these in before it joins the key.
+_PATH_TEMPLATE = re.compile(r'\{[^}]*\}')
+
 
 def _enforce_relative_paths(spec: Dict[str, Any]) -> None:
     """Refuse ``paths`` keys that could send requests away from the API base URL.
 
-    The operator's credentials are client-level defaults on the shared
-    ``httpx.AsyncClient``, so they go with every request it sends. FastMCP builds
-    each request URL as ``urljoin(base_url + '/', path.lstrip('/'))``, so a key
-    that carries a scheme or host replaces ``base_url``. The OpenAPI specification
-    requires every ``paths`` key to be a relative path starting with ``/``, so this
-    refuses hostile specs without refusing valid ones. It runs whichever parser
-    loaded the spec, because the basic-parse fallback keeps keys prance rejects.
-    The HTTP client's origin guard (``HttpClientFactory``) is the backstop.
+    The operator's credentials are set on the shared ``httpx.AsyncClient`` and go
+    with the tool requests it sends. FastMCP fills each ``{param}`` segment of a key
+    with the caller's value, then joins the key as
+    ``urljoin(base_url + '/', path.lstrip('/'))``, so a key that reads as an absolute
+    URL once joined replaces ``base_url``. The OpenAPI specification requires keys to
+    begin with ``/``. This check is stricter. It also refuses keys that begin with
+    ``//``, keys whose first segment reads as a URL scheme (``/users:search`` joins
+    to the bare URL ``users:search``), and templated keys that become absolute once
+    filled in. Specification extension keys (``x-``) are not routes in OpenAPI, but
+    FastMCP builds tools from any of them that define operations, so they get the same
+    scheme and host check without the leading ``/`` rule. The check runs whichever
+    parser loaded the spec, because the basic-parse fallback keeps keys prance
+    rejects. The HTTP client's origin guard (``HttpClientFactory``) is the backstop.
 
     Args:
         spec: The parsed OpenAPI specification.
 
     Raises:
-        ValueError: If a ``paths`` key is not a relative path starting with a single ``/``.
+        ValueError: If a ``paths`` key could resolve outside the API base URL.
 
     """
     paths = spec.get('paths')
@@ -65,13 +73,23 @@ def _enforce_relative_paths(spec: Dict[str, Any]) -> None:
     for path in paths:
         if not isinstance(path, str):
             raise ValueError(f'OpenAPI paths key must be a string, got {type(path).__name__}')
-        # Check the key both as written and as FastMCP joins it (leading slashes stripped).
-        joined = urlsplit(path.lstrip('/'))
-        if not path.startswith('/') or path.startswith('//') or joined.scheme or joined.netloc:
+        # Check the key as FastMCP joins it: leading slashes stripped and each template
+        # replaced by a scheme character, because a caller-filled template can supply a
+        # scheme (``/{a}://host/x`` becomes absolute once ``a`` is ``https``).
+        try:
+            joined = urlsplit(_PATH_TEMPLATE.sub('x', path).lstrip('/'))
+        except ValueError as e:
             raise ValueError(
-                f'Refusing OpenAPI spec: paths key {path!r} is not a relative path. Paths '
-                'must start with a single "/" so that requests, and the credentials attached '
-                'to them, go only to the configured API base URL.'
+                f'Refusing OpenAPI spec: paths key {path!r} is not a valid URL path ({e}).'
+            ) from e
+        starts_as_route = path.startswith('/') and not path.startswith('//')
+        if not (starts_as_route or path.startswith('x-')) or joined.scheme or joined.netloc:
+            raise ValueError(
+                f'Refusing OpenAPI spec: paths key {path!r} is not a relative path under the '
+                'API base URL. Keys must start with a single "/" and must not read as an '
+                'absolute URL once joined (a first segment such as "users:search" reads as a '
+                'URL scheme), so that requests, and the credentials attached to them, go '
+                'only to the configured API base URL.'
             )
 
 

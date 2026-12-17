@@ -45,6 +45,8 @@ def _origin(url: httpx.URL) -> Tuple[str, str, Optional[int]]:
 
 def _format_origin(origin: Tuple[str, str, Optional[int]]) -> str:
     scheme, host, port = origin
+    if ':' in host:
+        host = f'[{host}]'  # IPv6 literal
     if port is None or port == _DEFAULT_PORTS.get(scheme):
         return f'{scheme}://{host}'
     return f'{scheme}://{host}:{port}'
@@ -53,10 +55,12 @@ def _format_origin(origin: Tuple[str, str, Optional[int]]) -> str:
 def make_origin_guard(base_url: str) -> Callable[[httpx.Request], Awaitable[None]]:
     """Build an httpx request hook that refuses requests outside ``base_url``'s origin.
 
-    The operator's credentials (Authorization header, API key header or cookie, Basic
-    auth) are client-level defaults, so every request the client sends carries them.
-    Tool URLs are built from the loaded OpenAPI spec, which may come from a third
-    party, so the client itself enforces that requests stay on the configured API.
+    The operator's credentials are set on the client. FastMCP copies the client's
+    default headers (Authorization or the API key header) onto each tool request,
+    httpx adds the client's Basic auth to every request it sends, and client cookies
+    go with redirect hops and resource reads. Tool URLs are built from the loaded
+    OpenAPI spec, which may come from a third party, so the client itself enforces
+    that requests stay on the configured API.
     httpx runs request hooks for every request it sends, including each redirect
     hop, so a cross-origin redirect is refused too.
 
@@ -125,10 +129,15 @@ class HttpClientFactory:
             max_keepalive: Maximum number of keepalive connections (defaults to config value)
             restrict_to_base_origin: Refuse any request (including redirect hops) whose
                 scheme, host or port differs from ``base_url``, so credentials never
-                leave the configured API. On by default.
+                leave the configured API. On by default. There is no CLI or environment
+                switch for it.
 
         Returns:
             httpx.AsyncClient: The HTTP client
+
+        Raises:
+            ValueError: If ``restrict_to_base_origin`` is on and ``base_url`` is not an
+                absolute http(s) URL with a host.
 
         """
         # Use configuration values if not explicitly provided
@@ -195,12 +204,20 @@ class HttpClientFactory:
 
         event_hooks: Dict[str, list] = {'request': [], 'response': []}
         if restrict_to_base_origin:
-            if httpx.URL(base_url).host:
-                event_hooks['request'].append(make_origin_guard(base_url))
-            else:
-                logger.warning(
-                    f'Base URL {base_url!r} has no host, so requests are not pinned to an origin'
+            try:
+                parsed = httpx.URL(base_url)
+            except httpx.InvalidURL:
+                parsed = None
+            if parsed is None or parsed.scheme not in ('http', 'https') or not parsed.host:
+                # Without a scheme and host there is no origin to pin requests to, and an
+                # absolute URL from the spec would replace the base URL outright, so fail
+                # closed instead of building a credentialed client with no pin.
+                raise ValueError(
+                    f'API base URL {base_url!r} must be an absolute http(s) URL with a host '
+                    '(for example https://api.example.com) so that requests, and the '
+                    'credentials attached to them, can be pinned to its origin.'
                 )
+            event_hooks['request'].append(make_origin_guard(base_url))
 
         # Create client with connection pooling
         client = httpx.AsyncClient(
