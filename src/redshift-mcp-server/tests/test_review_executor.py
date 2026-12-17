@@ -820,3 +820,29 @@ class TestSignalsEvaluatedCountsSignals:
 
         assert result.signals_evaluated == len(result.queries_executed)
         assert result.findings == []
+
+
+# ---------------------------------------------------------------------------
+# Signal definitions
+# ---------------------------------------------------------------------------
+
+
+def _signal_sql(query_name: str, node_type: str = 'ra3.xlplus') -> exp.Expression:
+    """Parse one shipped diagnostic query, rendered for node_type."""
+    sql = next(sql for name, _, sql in SIGNAL_EVALUATION_SQL if name == query_name)
+    return sqlglot.parse_one(sql.format(node_type=node_type), read='redshift')
+
+
+def test_top50_keeps_the_queries_of_users_svv_user_info_hides():
+    """SVV_USER_INFO shows a user who isn't a superuser only their own row, sys:monitor included.
+
+    Inner-joined to it, Top50QueriesByRunTime kept only the queries of the database user the
+    review connects as, so its signals described the review's own queries.
+    """
+    sides = [
+        join.side
+        for join in _signal_sql('Top50QueriesByRunTime').find_all(exp.Join)
+        if isinstance(join.this, exp.Table) and join.this.name.lower() == 'svv_user_info'
+    ]
+
+    assert sides == ['LEFT']

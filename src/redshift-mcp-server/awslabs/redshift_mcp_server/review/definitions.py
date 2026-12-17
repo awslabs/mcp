@@ -752,7 +752,9 @@ SELECT
   query_priority,
   compute_type
 FROM SYS_QUERY_HISTORY
-JOIN SVV_USER_INFO using (user_id)
+-- LEFT JOIN: SVV_USER_INFO shows a user who is not a superuser only their own row, and
+-- sys:monitor does not change that, so an inner join kept only the connecting user's queries.
+LEFT JOIN SVV_USER_INFO using (user_id)
 WHERE user_id > 1 and service_class_id >= 5 and query_type != 'DDL' and execution_time > 1000000
 QUALIFY ROW_NUMBER() OVER (PARTITION BY generic_query_hash ORDER BY execution_time DESC) = 1
 order by execution_time_sec desc
