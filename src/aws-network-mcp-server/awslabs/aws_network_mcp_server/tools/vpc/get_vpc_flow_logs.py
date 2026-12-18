@@ -157,7 +157,7 @@ async def get_vpc_flow_logs(
                 f'The flow log for the VPC {vpc_id} is not stored in CloudWatch Logs. REQUIRED TO REMEDIATE BEFORE CONTINUING'
             )
 
-        logs_client = get_aws_client('logs', region)
+        logs_client = get_aws_client('logs', region, profile_name)
 
         time_period = time_period if time_period else 60
 

@@ -17,7 +17,7 @@
 import importlib
 import pytest
 from fastmcp.exceptions import ToolError
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 
 # Get the actual module - prevents function/module resolution issues
@@ -253,3 +253,27 @@ class TestGetVpcFlowLogs:
         call_args = mock_logs_client.start_query.call_args
         assert call_args[1]['limit'] == 100  # default entry_limit
         # Time period default is 60 minutes, verified by time range calculation
+
+    @patch.object(vpc_flow_module, 'get_aws_client')
+    async def test_profile_name_used_for_logs_client(
+        self,
+        mock_get_client,
+        mock_ec2_client,
+        mock_logs_client,
+        flow_logs_response,
+        query_results_response,
+    ):
+        """Test that profile_name is used for both the EC2 and the CloudWatch Logs client."""
+        mock_get_client.side_effect = [mock_ec2_client, mock_logs_client]
+        mock_ec2_client.describe_flow_logs.return_value = flow_logs_response
+        mock_logs_client.start_query.return_value = {'queryId': 'query-123'}
+        mock_logs_client.get_query_results.return_value = query_results_response
+
+        await vpc_flow_module.get_vpc_flow_logs(
+            vpc_id='vpc-12345', region='us-east-1', profile_name='spoke-account'
+        )
+
+        assert mock_get_client.call_args_list == [
+            call('ec2', 'us-east-1', 'spoke-account'),
+            call('logs', 'us-east-1', 'spoke-account'),
+        ]

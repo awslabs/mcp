@@ -148,7 +148,7 @@ async def get_tgw_flow_logs(
                 f'The flow log for the Transit Gateway {tgw_id} is not stored in CloudWatch Logs. VALIDATE PARAMETERS BEFORE CONTINUING.'
             )
 
-        logs_client = get_aws_client('logs', region)
+        logs_client = get_aws_client('logs', region, profile_name)
 
         time_period = time_period if time_period else 60
 
