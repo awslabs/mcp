@@ -889,6 +889,31 @@ class TestGetRunAnalysisData:
 
     @pytest.mark.asyncio
     @patch('awslabs.aws_healthomics_mcp_server.tools.run_analysis.get_omics_client')
+    @patch('awslabs.aws_healthomics_mcp_server.tools.run_analysis.get_run_manifest_logs_internal')
+    async def test_get_run_analysis_data_reads_manifest_with_region_and_profile_override(
+        self, mock_get_logs, mock_get_omics_client
+    ):
+        """The manifest is read from the same region and profile as the run itself."""
+        mock_omics_client_instance = MagicMock()
+        mock_get_omics_client.return_value = mock_omics_client_instance
+        mock_omics_client_instance.get_run.return_value = {
+            'uuid': 'uuid-123',
+            'name': 'run1',
+            'status': 'COMPLETED',
+        }
+        mock_get_logs.return_value = {'events': []}
+
+        await _get_run_analysis_data(['run-123'], aws_region='eu-west-2', aws_profile='research')
+
+        mock_get_omics_client.assert_called_once_with(
+            region_name='eu-west-2', profile_name='research'
+        )
+        mock_get_logs.assert_called_once()
+        assert mock_get_logs.call_args.kwargs['region_name'] == 'eu-west-2'
+        assert mock_get_logs.call_args.kwargs['profile_name'] == 'research'
+
+    @pytest.mark.asyncio
+    @patch('awslabs.aws_healthomics_mcp_server.tools.run_analysis.get_omics_client')
     async def test_get_run_analysis_data_no_uuid(self, mock_get_omics_client):
         """Test getting run analysis data when run has no UUID."""
         # Arrange

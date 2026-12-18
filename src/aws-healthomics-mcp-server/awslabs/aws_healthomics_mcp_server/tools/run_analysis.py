@@ -908,6 +908,8 @@ async def _get_run_analysis_data(
                     run_id=run_id,
                     run_uuid=run_uuid,
                     limit=2999,  # Get comprehensive manifest data
+                    region_name=aws_region,
+                    profile_name=aws_profile,
                 )
 
                 # Parse and structure the manifest data
