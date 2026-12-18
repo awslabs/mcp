@@ -16,9 +16,13 @@
 
 import asyncio
 import pytest
+import time
 from awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch import (
     _CONCURRENCY_PER_REGION,
+    MAX_CONCURRENCY_PER_REGION,
+    MAX_POLL_INTERVAL,
     MAX_RECHUNK_DEPTH,
+    MAX_START_QUERY_INTERVAL,
     MultiRegionQueryResult,
     _annotate_rows,
     _chunk_list,
@@ -30,7 +34,10 @@ from awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch import (
     _RegionContext,
     execute_cwl_insights_batch,
 )
+from awslabs.cloudwatch_mcp_server.cloudwatch_logs.tools import CloudWatchLogsTools
 from botocore.exceptions import ClientError
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -103,10 +110,78 @@ class TestChunkList:
 class TestRegionContext:
     """Tests for _RegionContext rate-limiting."""
 
-    async def test_semaphore_limits_concurrency(self):
-        """Semaphore should limit concurrent access."""
+    async def test_default_concurrency_limit_enforced(self):
+        """Default _RegionContext should cap simultaneous slot holders at _CONCURRENCY_PER_REGION."""
         rc = _RegionContext()
-        assert rc.semaphore._value == _CONCURRENCY_PER_REGION
+        assert rc.current_concurrency_limit() == _CONCURRENCY_PER_REGION
+
+        hold = asyncio.Event()
+        entered = 0
+        extra_entered = asyncio.Event()
+
+        async def hold_slot():
+            nonlocal entered
+            async with rc.acquire_slot():
+                entered += 1
+                await hold.wait()
+
+        holders = [asyncio.create_task(hold_slot()) for _ in range(_CONCURRENCY_PER_REGION)]
+        while entered < _CONCURRENCY_PER_REGION:
+            await asyncio.sleep(0)
+
+        async def extra_slot():
+            async with rc.acquire_slot():
+                extra_entered.set()
+
+        extra = asyncio.create_task(extra_slot())
+        await asyncio.sleep(0.02)
+        assert not extra_entered.is_set()
+
+        hold.set()
+        await asyncio.gather(*holders, extra)
+        assert extra_entered.is_set()
+
+    async def test_custom_concurrency_limit_enforced(self):
+        """_RegionContext should enforce custom concurrency limits without separate limiters."""
+        rc = _RegionContext(concurrency_limit=2)
+        assert rc.current_concurrency_limit() == 2
+
+        hold = asyncio.Event()
+        entered = 0
+        third_entered = asyncio.Event()
+
+        async def hold_slot():
+            nonlocal entered
+            async with rc.acquire_slot():
+                entered += 1
+                await hold.wait()
+
+        holders = [asyncio.create_task(hold_slot()) for _ in range(2)]
+        while entered < 2:
+            await asyncio.sleep(0)
+
+        async def third_slot():
+            async with rc.acquire_slot():
+                third_entered.set()
+
+        third = asyncio.create_task(third_slot())
+        await asyncio.sleep(0.02)
+        assert not third_entered.is_set()
+
+        hold.set()
+        await asyncio.gather(*holders, third)
+        assert third_entered.is_set()
+
+    @pytest.mark.parametrize('bad_limit', [1.5, True, 0, MAX_CONCURRENCY_PER_REGION + 1])
+    async def test_invalid_concurrency_limit_rejected(self, bad_limit):
+        """Fractional, boolean, or out-of-range limits must fail before acquiring slots."""
+        with pytest.raises(ValueError, match='concurrency_per_region must be an integer'):
+            _RegionContext(concurrency_limit=bad_limit)  # type: ignore[arg-type]
+
+        rc = _RegionContext()
+        with pytest.raises(ValueError, match='concurrency_per_region must be an integer'):
+            async with rc.acquire_slot(bad_limit):  # type: ignore[arg-type]
+                pass
 
     async def test_pace_start_query_enforces_interval(self):
         """Successive pace_start_query calls should be spaced apart."""
@@ -117,10 +192,19 @@ class TestRegionContext:
         ):
             rc = _RegionContext()
             await rc.pace_start_query()
-            t0 = asyncio.get_event_loop().time()
+            t0 = asyncio.get_running_loop().time()
             await rc.pace_start_query()
-            t1 = asyncio.get_event_loop().time()
+            t1 = asyncio.get_running_loop().time()
             assert t1 - t0 >= 0.1
+
+    async def test_pace_start_query_custom_interval(self):
+        """Custom start_query_interval should override _START_QUERY_INTERVAL."""
+        rc = _RegionContext()
+        await rc.pace_start_query(start_query_interval=0.15)
+        t0 = asyncio.get_running_loop().time()
+        await rc.pace_start_query(start_query_interval=0.15)
+        t1 = asyncio.get_running_loop().time()
+        assert t1 - t0 >= 0.1
 
 
 @pytest.mark.asyncio
@@ -560,6 +644,418 @@ class TestMultiRegionQuery:
         assert max_concurrent <= _CONCURRENCY_PER_REGION
         assert result.summary.successful_chunks == 15
 
+    async def test_custom_concurrency_per_region_override(self, ctx):
+        """Custom concurrency_per_region should scale cleanly using one shared coordinator."""
+        _region_contexts.clear()
+
+        max_concurrent = 0
+        current_concurrent = 0
+        client = MagicMock()
+        client.stop_query.return_value = {}
+        call_idx = 0
+
+        def mock_start(**kwargs):
+            nonlocal current_concurrent, max_concurrent, call_idx
+            call_idx += 1
+            current_concurrent += 1
+            max_concurrent = max(max_concurrent, current_concurrent)
+            time.sleep(0.03)
+            return {'queryId': f'q-{call_idx}'}
+
+        def mock_get_results(**kwargs):
+            nonlocal current_concurrent
+            current_concurrent -= 1
+            return {
+                'status': 'Complete',
+                'results': [[{'field': '@m', 'value': 'ok'}]],
+                'statistics': {},
+            }
+
+        client.start_query.side_effect = mock_start
+        client.get_query_results.side_effect = mock_get_results
+
+        groups = [f'/g{i}' for i in range(15)]
+
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.MAX_LOG_GROUPS_PER_QUERY',
+                1,
+            ),
+        ):
+            result = await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=groups,
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @m',
+                max_timeout=10,
+                concurrency_per_region=2,
+            )
+
+        assert max_concurrent <= 2
+        assert result.summary.successful_chunks == 15
+        first_ctx = _region_contexts['us-east-1']
+
+        # Raise concurrency above default _CONCURRENCY_PER_REGION (7) on the same coordinator
+        max_concurrent = 0
+        current_concurrent = 0
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.MAX_LOG_GROUPS_PER_QUERY',
+                1,
+            ),
+        ):
+            result = await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=groups,
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @m',
+                max_timeout=10,
+                concurrency_per_region=12,
+            )
+
+        assert _CONCURRENCY_PER_REGION < max_concurrent <= 12
+        assert result.summary.successful_chunks == 15
+        assert _region_contexts['us-east-1'] is first_ctx
+        _region_contexts.clear()
+
+    async def test_overlapping_calls_with_different_limits_share_regional_budget(self, ctx):
+        """Overlapping calls requesting limits 1 then 2 must respect the single regional budget."""
+        _region_contexts.clear()
+        import threading
+
+        call1_entered = threading.Event()
+        release_call1 = threading.Event()
+        current_active = 0
+        peak_while_call1_active = 0
+        peak_overall = 0
+        call2_peak_after_release = 0
+        call1_done = False
+        counter_lock = threading.Lock()
+        call_idx = 0
+
+        def mock_start(logGroupNames, **kwargs):
+            nonlocal \
+                current_active, \
+                peak_while_call1_active, \
+                peak_overall, \
+                call2_peak_after_release, \
+                call_idx
+            with counter_lock:
+                call_idx += 1
+                qid = f'q-{call_idx}'
+                current_active += 1
+                peak_overall = max(peak_overall, current_active)
+                if not call1_done:
+                    peak_while_call1_active = max(peak_while_call1_active, current_active)
+                else:
+                    call2_peak_after_release = max(call2_peak_after_release, current_active)
+            if logGroupNames == ['/call1-group']:
+                call1_entered.set()
+                release_call1.wait(timeout=5)
+            else:
+                time.sleep(0.03)
+            return {'queryId': qid}
+
+        def mock_get_results(**kwargs):
+            nonlocal current_active
+            with counter_lock:
+                current_active -= 1
+            return {
+                'status': 'Complete',
+                'results': [[{'field': '@m', 'value': 'ok'}]],
+                'statistics': {},
+            }
+
+        client = MagicMock()
+        client.start_query.side_effect = mock_start
+        client.get_query_results.side_effect = mock_get_results
+        client.stop_query.return_value = {}
+
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.MAX_LOG_GROUPS_PER_QUERY',
+                1,
+            ),
+        ):
+            task1 = asyncio.create_task(
+                execute_cwl_insights_batch(
+                    ctx,
+                    log_group_names=['/call1-group'],
+                    regions=['us-east-1'],
+                    start_time='2025-01-01T00:00:00+00:00',
+                    end_time='2025-01-01T01:00:00+00:00',
+                    query_string='fields @m',
+                    concurrency_per_region=1,
+                )
+            )
+            while not call1_entered.is_set():
+                await asyncio.sleep(0.01)
+
+            coord_before = _region_contexts['us-east-1']
+
+            task2 = asyncio.create_task(
+                execute_cwl_insights_batch(
+                    ctx,
+                    log_group_names=[f'/call2-{i}' for i in range(4)],
+                    regions=['us-east-1'],
+                    start_time='2025-01-01T00:00:00+00:00',
+                    end_time='2025-01-01T01:00:00+00:00',
+                    query_string='fields @m',
+                    concurrency_per_region=2,
+                )
+            )
+            await asyncio.sleep(0.05)
+
+            # Call 2 must NOT bypass Call 1's active limit of 1 (no 1 + 2 = 3 overshoot)
+            assert peak_while_call1_active == 1
+            assert _region_contexts['us-east-1'] is coord_before
+
+            release_call1.set()
+            res1 = await task1
+            call1_done = True
+            res2 = await task2
+
+        assert res1.summary.successful_chunks == 1
+        assert res2.summary.successful_chunks == 4
+        assert peak_overall <= 2
+        assert call2_peak_after_release == 2
+        assert _region_contexts['us-east-1'] is coord_before
+        assert coord_before._active_queries == 0
+        assert coord_before._active_call_limits == []
+        _region_contexts.clear()
+
+    async def test_overlapping_calls_lower_limit_arriving_second_no_overshoot(self, ctx):
+        """A lower-limit overlapping call must not add a slot on top of a higher-limit caller."""
+        _region_contexts.clear()
+        import threading
+
+        both_running = threading.Event()
+        release_call1 = threading.Event()
+        current_active = 0
+        peak_active = 0
+        call1_started = 0
+        counter_lock = threading.Lock()
+        call_idx = 0
+
+        def mock_start(logGroupNames, **kwargs):
+            nonlocal current_active, peak_active, call1_started, call_idx
+            with counter_lock:
+                call_idx += 1
+                qid = f'q-{call_idx}'
+                current_active += 1
+                peak_active = max(peak_active, current_active)
+                if logGroupNames[0].startswith('/c1-'):
+                    call1_started += 1
+                    if call1_started == 2:
+                        both_running.set()
+            if logGroupNames[0].startswith('/c1-'):
+                release_call1.wait(timeout=5)
+            return {'queryId': qid}
+
+        def mock_get_results(**kwargs):
+            nonlocal current_active
+            with counter_lock:
+                current_active -= 1
+            return {
+                'status': 'Complete',
+                'results': [[{'field': '@m', 'value': 'ok'}]],
+                'statistics': {},
+            }
+
+        client = MagicMock()
+        client.start_query.side_effect = mock_start
+        client.get_query_results.side_effect = mock_get_results
+        client.stop_query.return_value = {}
+
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.MAX_LOG_GROUPS_PER_QUERY',
+                1,
+            ),
+        ):
+            task1 = asyncio.create_task(
+                execute_cwl_insights_batch(
+                    ctx,
+                    log_group_names=['/c1-a', '/c1-b'],
+                    regions=['us-east-1'],
+                    start_time='2025-01-01T00:00:00+00:00',
+                    end_time='2025-01-01T01:00:00+00:00',
+                    query_string='fields @m',
+                    concurrency_per_region=2,
+                )
+            )
+            while not both_running.is_set():
+                await asyncio.sleep(0.01)
+
+            task2 = asyncio.create_task(
+                execute_cwl_insights_batch(
+                    ctx,
+                    log_group_names=['/c2-only'],
+                    regions=['us-east-1'],
+                    start_time='2025-01-01T00:00:00+00:00',
+                    end_time='2025-01-01T01:00:00+00:00',
+                    query_string='fields @m',
+                    concurrency_per_region=1,
+                )
+            )
+            await asyncio.sleep(0.05)
+            # While Call 1 holds 2 queries, Call 2 (limit=1) waits rather than opening a 3rd slot
+            assert peak_active == 2
+
+            release_call1.set()
+            res1, res2 = await asyncio.gather(task1, task2)
+
+        assert res1.summary.successful_chunks == 2
+        assert res2.summary.successful_chunks == 1
+        assert peak_active == 2
+        assert _region_contexts['us-east-1']._active_queries == 0
+        assert _region_contexts['us-east-1']._active_call_limits == []
+        _region_contexts.clear()
+
+    async def test_custom_poll_and_start_intervals_enforced(self, ctx):
+        """Multi-chunk queries should enforce nonzero start_query_interval and poll_interval."""
+        _region_contexts.clear()
+        start_timestamps = []
+        poll_sleeps = []
+        real_sleep = asyncio.sleep
+        call_idx = 0
+
+        def mock_start(**kwargs):
+            nonlocal call_idx
+            call_idx += 1
+            start_timestamps.append(time.monotonic())
+            return {'queryId': f'q-{call_idx}'}
+
+        client = MagicMock()
+        client.start_query.side_effect = mock_start
+        client.get_query_results.return_value = {
+            'status': 'Complete',
+            'results': [[{'field': '@m', 'value': 'ok'}]],
+            'statistics': {},
+        }
+        client.stop_query.return_value = {}
+
+        async def track_sleep(delay, *args, **kwargs):
+            if pytest.approx(0.04, abs=1e-6) == delay:
+                poll_sleeps.append(delay)
+            await real_sleep(delay)
+
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.MAX_LOG_GROUPS_PER_QUERY',
+                1,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.asyncio.sleep',
+                side_effect=track_sleep,
+            ),
+        ):
+            result = await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g0', '/g1', '/g2'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @m',
+                concurrency_per_region=3,
+                poll_interval=0.04,
+                start_query_interval=0.12,
+            )
+
+        assert result.summary.successful_chunks == 3
+        assert len(start_timestamps) == 3
+        assert len(poll_sleeps) == 3
+        assert start_timestamps[1] - start_timestamps[0] >= 0.09
+        assert start_timestamps[2] - start_timestamps[1] >= 0.09
+        _region_contexts.clear()
+
+    async def test_custom_params_forwarded_through_recursive_splits(self, ctx):
+        """poll_interval, start_query_interval, and concurrency must forward into recursive splits."""
+        _region_contexts.clear()
+        start_timestamps = []
+        poll_sleeps = []
+        real_sleep = asyncio.sleep
+        qid_counter = 0
+
+        def mock_start(**kwargs):
+            nonlocal qid_counter
+            qid_counter += 1
+            start_timestamps.append(time.monotonic())
+            return {'queryId': f'q-{qid_counter}'}
+
+        def mock_get_results(queryId, **kwargs):
+            if queryId == 'q-1':
+                return {'status': 'Timeout', 'results': [], 'statistics': {}}
+            return {
+                'status': 'Complete',
+                'results': [[{'field': '@m', 'value': f'ok-{queryId}'}]],
+                'statistics': {},
+            }
+
+        client = MagicMock()
+        client.start_query.side_effect = mock_start
+        client.get_query_results.side_effect = mock_get_results
+        client.stop_query.return_value = {}
+
+        async def track_sleep(delay, *args, **kwargs):
+            if pytest.approx(0.04, abs=1e-6) == delay:
+                poll_sleeps.append(delay)
+            await real_sleep(delay)
+
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.asyncio.sleep',
+                side_effect=track_sleep,
+            ),
+        ):
+            result = await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g1'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T02:00:00+00:00',
+                query_string='fields @m',
+                concurrency_per_region=4,
+                poll_interval=0.04,
+                start_query_interval=0.12,
+            )
+
+        assert result.summary.re_chunked == 1
+        assert result.summary.successful_chunks == 2
+        assert len(start_timestamps) == 3  # parent q-1 + 2 split halves q-2, q-3
+        assert len(poll_sleeps) == 3
+        assert start_timestamps[1] - start_timestamps[0] >= 0.09
+        assert start_timestamps[2] - start_timestamps[1] >= 0.09
+        _region_contexts.clear()
+
 
 class TestConvertTime:
     """Tests for _convert_time helper."""
@@ -691,6 +1187,65 @@ class TestValidation:
                 end_time='2025-01-01T01:00:00+00:00',
                 query_string='fields @message',
                 limit=-5,
+            )
+
+    @pytest.mark.parametrize(
+        'bad_concurrency',
+        [0, -1, MAX_CONCURRENCY_PER_REGION + 1, 1.5, 2.0, True, False, '2'],
+    )
+    async def test_invalid_concurrency_per_region(self, ctx, bad_concurrency):
+        """Fractional, boolean, string, or out-of-range concurrency_per_region raises ValueError."""
+        with pytest.raises(ValueError, match='concurrency_per_region must be an integer'):
+            await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g1'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @message',
+                concurrency_per_region=bad_concurrency,
+            )
+
+    @pytest.mark.parametrize(
+        'bad_poll',
+        [0, 0.0, -0.5, MAX_POLL_INTERVAL + 0.1, float('nan'), float('inf'), True, False, '1.0'],
+    )
+    async def test_invalid_poll_interval(self, ctx, bad_poll):
+        """Out-of-range, non-finite, string, or boolean poll_interval raises ValueError."""
+        with pytest.raises(ValueError, match='poll_interval must be > 0 and <='):
+            await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g1'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @message',
+                poll_interval=bad_poll,
+            )
+
+    @pytest.mark.parametrize(
+        'bad_start_interval',
+        [
+            -0.1,
+            MAX_START_QUERY_INTERVAL + 1.0,
+            float('nan'),
+            float('inf'),
+            True,
+            False,
+            '0.5',
+        ],
+    )
+    async def test_invalid_start_query_interval(self, ctx, bad_start_interval):
+        """Negative, out-of-range, non-finite, string, or boolean start_query_interval raises ValueError."""
+        with pytest.raises(ValueError, match='start_query_interval must be between 0 and'):
+            await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g1'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @message',
+                start_query_interval=bad_start_interval,
             )
 
     async def test_non_retryable_client_error(self, ctx):
@@ -979,6 +1534,20 @@ class TestGetRegionContext:
         assert ctx1 is not ctx2
         _region_contexts.clear()
 
+    async def test_preserves_single_context_across_different_concurrency_calls(self):
+        """_get_region_context should return one persistent coordinator per region."""
+        _region_contexts.clear()
+        rc1 = await _get_region_context('us-east-1')
+        async with rc1.call_budget(15):
+            assert rc1.current_concurrency_limit(15) == 15
+            rc2 = await _get_region_context('us-east-1')
+            assert rc2 is rc1
+            assert rc2.current_concurrency_limit(15) == 15
+            # Concurrent default caller (limit 7) tightens active ceiling while overlapping
+            assert rc2.current_concurrency_limit() == _CONCURRENCY_PER_REGION
+        assert rc1.current_concurrency_limit() == _CONCURRENCY_PER_REGION
+        _region_contexts.clear()
+
     async def test_shared_across_concurrent_calls(self, ctx):
         """Concurrent execute_cwl_insights_batch calls should share region contexts."""
         _region_contexts.clear()
@@ -1083,3 +1652,89 @@ class TestCancellationCleanup:
 
         # stop_query was attempted even though it failed
         client.stop_query.assert_called()
+
+
+@pytest.mark.asyncio
+class TestMcpToolBoundary:
+    """Tests exercising execute_cwl_insights_batch through MCPServer registration and validation."""
+
+    async def test_registered_tool_schema_and_strict_validation(self):
+        """Registered MCP tool should expose schema bounds and reject bool/fractional/string coercion."""
+        _region_contexts.clear()
+        mcp = MCPServer('cloudwatch-test')
+        CloudWatchLogsTools().register(mcp)
+
+        tools = await mcp.list_tools()
+        batch_tool = next(t for t in tools if t.name == 'execute_cwl_insights_batch')
+        props = batch_tool.input_schema['properties']
+
+        assert props['concurrency_per_region']['anyOf'][0] == {
+            'maximum': MAX_CONCURRENCY_PER_REGION,
+            'minimum': 1,
+            'type': 'integer',
+        }
+        assert props['poll_interval']['anyOf'][0] == {
+            'exclusiveMinimum': 0,
+            'maximum': MAX_POLL_INTERVAL,
+            'type': 'number',
+        }
+        assert props['start_query_interval']['anyOf'][0] == {
+            'maximum': MAX_START_QUERY_INTERVAL,
+            'minimum': 0,
+            'type': 'number',
+        }
+
+        base_args = {
+            'log_group_names': ['/g1'],
+            'regions': ['us-east-1'],
+            'start_time': '2025-01-01T00:00:00+00:00',
+            'end_time': '2025-01-01T01:00:00+00:00',
+            'query_string': 'fields @message',
+        }
+
+        invalid_overrides = [
+            {'concurrency_per_region': True},
+            {'concurrency_per_region': False},
+            {'concurrency_per_region': 1.5},
+            {'concurrency_per_region': 2.0},
+            {'concurrency_per_region': '2'},
+            {'concurrency_per_region': 0},
+            {'concurrency_per_region': MAX_CONCURRENCY_PER_REGION + 1},
+            {'poll_interval': True},
+            {'poll_interval': False},
+            {'poll_interval': 0},
+            {'poll_interval': '1.0'},
+            {'poll_interval': MAX_POLL_INTERVAL + 1.0},
+            {'start_query_interval': True},
+            {'start_query_interval': False},
+            {'start_query_interval': -0.1},
+            {'start_query_interval': '0.5'},
+            {'start_query_interval': MAX_START_QUERY_INTERVAL + 1.0},
+        ]
+
+        client = _make_logs_client(['ok'])
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=client,
+            ),
+            patch.object(Context, 'info', new_callable=AsyncMock),
+            patch.object(Context, 'warning', new_callable=AsyncMock),
+        ):
+            for bad in invalid_overrides:
+                with pytest.raises(ToolError):
+                    await mcp.call_tool('execute_cwl_insights_batch', {**base_args, **bad})
+
+            result = await mcp.call_tool(
+                'execute_cwl_insights_batch',
+                {
+                    **base_args,
+                    'concurrency_per_region': 2,
+                    'poll_interval': 1,
+                    'start_query_interval': 0,
+                },
+            )
+
+        assert result.result_type == 'complete'
+        assert result.is_error is False
+        _region_contexts.clear()

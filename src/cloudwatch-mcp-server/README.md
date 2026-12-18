@@ -60,7 +60,7 @@ Alarm Recommendations - Suggests recommended alarm configurations for CloudWatch
 * `describe_log_groups` - Finds metadata about CloudWatch log groups
 * `analyze_log_group` - Analyzes CloudWatch logs for anomalies, message patterns, and error patterns
 * `execute_log_insights_query` - Executes CloudWatch Logs insights query on CloudWatch log group(s) with specified time range and query syntax, returns a unique ID used to retrieve results
-* `execute_cwl_insights_batch` - Runs a Logs Insights query across multiple log groups and regions in a single call, automatically chunking log groups (max 50 per query), throttling concurrency (max 7 per region), polling for completion, retrying failures, and splitting time ranges when hitting the 10,000-record or timeout limits. Returns one merged result set annotated with region, log group, and optional account labels. See [`execute_cwl_insights_batch` Examples](#execute_cwl_insights_batch-examples) below.
+* `execute_cwl_insights_batch` - Runs a Logs Insights query across multiple log groups and regions in a single call, automatically chunking log groups (max 50 per query), throttling concurrency (default 7 per region, tunable up to 100 for raised service quotas), polling for completion, retrying failures, and splitting time ranges when hitting the 10,000-record or timeout limits. Returns one merged result set annotated with region, log group, and optional account labels. See [`execute_cwl_insights_batch` Examples](#execute_cwl_insights_batch-examples) below.
 * `get_logs_insight_query_results` - Retrieves the results of an executed CloudWatch insights query using the query ID. It is used after `execute_log_insights_query` has been called
 * `cancel_logs_insight_query` - Cancels in progress CloudWatch logs insights query
 
@@ -98,6 +98,26 @@ result = await execute_cwl_insights_batch(
     query_string='fields @timestamp, @message | filter level = "ERROR" | stats count() by bin(5m)',
     account_label='prod-123456789012',  # Optional label for result annotation
     profile_name='prod-readonly'  # AWS profile with cross-account access
+)
+```
+
+**Quota tuning options (optional):**
+By default, `execute_cwl_insights_batch` targets ~25% of standard per-region CloudWatch Logs Insights quotas to avoid starving other workloads. Accounts with raised service quotas can override these per call within the tool's supported parameter bounds (these bounds constrain input ranges rather than verifying an account's specific AWS quotas):
+- `concurrency_per_region` (`int | None`, `1–100`, default `7`): Maximum concurrent in-flight Insights queries per region.
+- `poll_interval` (`float | None`, `> 0–60`, default `5`): Seconds between `GetQueryResults` polling calls per query.
+- `start_query_interval` (`float | None`, `0–60`, default `0.7`): Minimum seconds between `StartQuery` calls per region.
+
+```python
+result = await execute_cwl_insights_batch(
+    ctx,
+    log_group_names=many_log_groups,
+    regions=['us-east-1', 'us-west-2'],
+    start_time='2025-04-19T20:00:00+00:00',
+    end_time='2025-04-19T21:00:00+00:00',
+    query_string='fields @timestamp, @message | filter level = "ERROR"',
+    concurrency_per_region=20,   # For accounts with higher concurrent query quotas
+    poll_interval=2.0,           # Poll faster when GetQueryResults quota allows
+    start_query_interval=0.2,    # Dispatch faster when StartQuery TPS quota allows
 )
 ```
 
