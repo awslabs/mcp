@@ -284,8 +284,11 @@ def _parse_cost_value(cost_str: str) -> Tuple[float, float]:
     if not isinstance(cost_str, str):
         return 0.0, 0.0
 
+    # Drop thousands separators, e.g. "$1,234.56"
+    cost_str = re.sub(r'(?<=\d),(?=\d)', '', cost_str)
+
     # Try to match "$X-Y" pattern
-    if match := re.search(r'\$(\d+)-(\d+)', cost_str):
+    if match := re.search(r'\$(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)', cost_str):
         return float(match.group(1)), float(match.group(2))
 
     # Try to match "$X" pattern
