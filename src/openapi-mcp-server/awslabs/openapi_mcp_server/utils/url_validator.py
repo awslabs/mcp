@@ -129,8 +129,13 @@ def validate_spec_path(
     if allowed_dirs is not None:
         resolved_str = str(resolved)
         allowed_resolved = [str(Path(d).resolve()) for d in allowed_dirs]
+        # A root allowed directory already ends with the separator, so
+        # appending another one would make the prefix '//' and reject
+        # every path under it.
         if not any(
-            resolved_str == d or resolved_str.startswith(d + os.sep) for d in allowed_resolved
+            resolved_str == d
+            or resolved_str.startswith(d if d.endswith(os.sep) else d + os.sep)
+            for d in allowed_resolved
         ):
             raise SSRFError(f'Path {resolved} is not within allowed directories: {allowed_dirs}')
     else:

@@ -217,6 +217,15 @@ def test_validate_spec_path_accepts_valid_path(tmp_path):
     assert result == str(spec_file.resolve())
 
 
+def test_validate_spec_path_accepts_root_allowed_dir(tmp_path):
+    """The filesystem root as an allowed directory admits paths under it."""
+    spec_file = tmp_path / 'openapi.json'
+    spec_file.write_text('{}')
+    root = spec_file.resolve().anchor
+    result = validate_spec_path(str(spec_file), allowed_dirs=[root])
+    assert result == str(spec_file.resolve())
+
+
 def test_validate_spec_path_rejects_symlink_escape(tmp_path):
     """A symlink that escapes the allowed directory is rejected."""
     allowed_dir = tmp_path / 'allowed'
