@@ -22,7 +22,11 @@ import hashlib
 import os
 from awslabs.aws_transform_mcp_server.audit import audited_tool
 from awslabs.aws_transform_mcp_server.config_store import is_fes_available
-from awslabs.aws_transform_mcp_server.file_validation import get_write_base, validate_write_path
+from awslabs.aws_transform_mcp_server.file_validation import (
+    get_write_base,
+    nofollow_opener,
+    validate_write_path,
+)
 from awslabs.aws_transform_mcp_server.tool_utils import (
     CREATE,
     error_result,
@@ -186,7 +190,7 @@ class DownloadArtifactHandler:
             parent = os.path.dirname(dest)
             if parent:
                 os.makedirs(parent, exist_ok=True)
-            with open(dest, 'wb') as fh:
+            with open(dest, 'wb', opener=nofollow_opener) as fh:
                 fh.write(content)
 
             sha256 = hashlib.sha256(content).hexdigest()
