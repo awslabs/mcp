@@ -398,8 +398,8 @@ def _read_s3_prefix(uri: str, max_size_bytes: Optional[int]) -> Dict[str, str]:
         for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
             for obj in page.get('Contents', []):
                 key = obj['Key']
-                # Skip the prefix itself (directory marker)
-                if key == prefix:
+                # Skip the prefix itself and any nested S3 directory markers
+                if key == prefix or key.endswith('/'):
                     continue
 
                 obj_size = obj.get('Size', 0)

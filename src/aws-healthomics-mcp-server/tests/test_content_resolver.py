@@ -1258,6 +1258,49 @@ class TestCoverageGaps:
         assert mock_s3.get_object.call_count == 1
 
     @patch('awslabs.aws_healthomics_mcp_server.utils.aws_utils.get_aws_session')
+    def test_s3_prefix_skips_nested_directory_markers(self, mock_get_session: MagicMock) -> None:
+        """_read_s3_prefix skips nested S3 directory markers ending with '/'."""
+        from awslabs.aws_healthomics_mcp_server.utils.content_resolver import (
+            _read_s3_prefix,
+        )
+
+        mock_s3 = MagicMock()
+        mock_session = MagicMock()
+        mock_session.client.return_value = mock_s3
+        mock_get_session.return_value = mock_session
+
+        mock_paginator = MagicMock()
+        mock_s3.get_paginator.return_value = mock_paginator
+        mock_paginator.paginate.return_value = [
+            {
+                'Contents': [
+                    {'Key': 'prefix/', 'Size': 0},
+                    {'Key': 'prefix/main.wdl', 'Size': 10},
+                    {'Key': 'prefix/tasks/', 'Size': 0},
+                    {'Key': 'prefix/tasks/nested/', 'Size': 0},
+                    {'Key': 'prefix/tasks/nested/helper.wdl', 'Size': 12},
+                ]
+            }
+        ]
+
+        objects = {
+            'prefix/main.wdl': b'main-body',
+            'prefix/tasks/nested/helper.wdl': b'helper-body',
+        }
+        mock_s3.get_object.side_effect = lambda Bucket, Key: {
+            'Body': MagicMock(read=MagicMock(return_value=objects[Key]))
+        }
+
+        result = _read_s3_prefix('s3://valid-bucket/prefix/', None)
+
+        assert result == {
+            'main.wdl': 'main-body',
+            'tasks/nested/helper.wdl': 'helper-body',
+        }
+        fetched_keys = [call.kwargs['Key'] for call in mock_s3.get_object.call_args_list]
+        assert fetched_keys == ['prefix/main.wdl', 'prefix/tasks/nested/helper.wdl']
+
+    @patch('awslabs.aws_healthomics_mcp_server.utils.aws_utils.get_aws_session')
     def test_s3_prefix_access_denied(self, mock_get_session: MagicMock) -> None:
         """_read_s3_prefix raises ValueError on 403."""
         from awslabs.aws_healthomics_mcp_server.utils.content_resolver import (
