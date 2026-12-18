@@ -559,8 +559,10 @@ def internal_create_connection(
 
     # For ORACLE_PASSWORD, resolve the secret ARN from operator config.
     # Per-target override wins, then the bare default. If neither is set,
-    # the RDS MasterUserSecret metadata is used as a final fallback
-    # (resolved later via describe_db_instances).
+    # the connection is refused: there is no fallback to the RDS managed
+    # master secret — the LLM chooses the target, so that fallback would
+    # connect as the master user of any instance this server's AWS identity
+    # can describe.
     # The LLM chooses only the instance_identifier target key; it cannot supply
     # ARN values — those come exclusively from operator --secret_arn flags.
     secret_arn: str = ''
@@ -640,19 +642,26 @@ def internal_create_connection(
     # ODB secret validation and endpoint resolution already ran above (before the
     # cache lookup). Only the RDS path needs per-service resolution here.
     if service_type != 'odb':
-        # RDS path
+        # RDS path. With no operator-configured secret, refuse before any RDS
+        # API call: the LLM chooses the instance, and resolving that instance's
+        # MasterUserSecret would connect as the master user of any instance
+        # this server's AWS identity can describe.
+        if not secret_arn:
+            raise ValueError(
+                f"No secret resolved for RDS instance '{instance_identifier}': "
+                'no per-target --secret_arn matched this instance and no bare default '
+                '--secret_arn was configured. Supply --secret_arn <arn> (bare default) '
+                f'or --secret_arn {instance_identifier}=<arn> (per-target). Connecting '
+                'to the RDS-managed master secret is no longer supported.'
+            )
         rds_client = boto3.client(
             'rds', region_name=region, config=Config(user_agent_extra=__user_agent__)
         )
 
-        # If a tenant database name was specified, retrieve credentials from it
+        # If a tenant database name was specified, validate the tenant exists.
+        # Credentials come exclusively from operator --secret_arn; describe
+        # failures (missing rds:DescribeTenantDatabases) are non-fatal.
         if tenant_database_name:
-            # describe_tenant_databases supplies the tenant's master secret when no
-            # secret is configured. When a secret IS configured it is only needed for
-            # the (unused) master username, so treat a failure (missing
-            # rds:DescribeTenantDatabases) as non-fatal — mirroring the instance path so
-            # least-privilege / secret-only operators can use PDBs too.
-            tenant_props = None
             try:
                 td_response = rds_client.describe_tenant_databases(
                     DBInstanceIdentifier=resolved_id,
@@ -664,40 +673,19 @@ def internal_create_connection(
                         f"No tenant database '{tenant_database_name}' found on "
                         f"instance '{resolved_id}' in region '{region}'"
                     )
-                tenant_props = tenant_dbs[0]
             except ClientError as e:
                 code = e.response['Error']['Code']
-                if secret_arn:
-                    logger.warning(
-                        f'Skipping describe_tenant_databases for {resolved_id}/'
-                        f'{tenant_database_name} ({code}); a secret is already configured. '
-                        'Grant rds:DescribeTenantDatabases to resolve the master secret.'
-                    )
-                else:
-                    raise ValueError(
-                        f"Failed to describe tenant database '{tenant_database_name}' "
-                        f"on instance '{resolved_id}': {code} - "
-                        f'{e.response["Error"]["Message"]}'
-                    ) from e
-
-            if tenant_props is not None:
-                if not secret_arn:
-                    tenant_secret = tenant_props.get('MasterUserSecret')
-                    if tenant_secret:
-                        secret_arn = tenant_secret.get('SecretArn', '')
-                    if not secret_arn:
-                        raise ValueError(
-                            f"Tenant database '{tenant_database_name}' on instance "
-                            f"'{resolved_id}' has no managed master secret. "
-                            'Enable RDS-managed credentials or pass --secret_arn.'
-                        )
+                logger.warning(
+                    f'Skipping describe_tenant_databases for {resolved_id}/'
+                    f'{tenant_database_name} ({code}); credentials come from the '
+                    'configured --secret_arn.'
+                )
         else:
-            # describe_db_instances powers the multi-tenant (CDB) guard and, when no
-            # secret is configured, the master-secret fallback. When a secret IS already
-            # configured, treat describe failures (missing rds:DescribeDBInstances, or a
-            # db_endpoint-only startup where resolved_id is a hostname) as non-fatal, so
-            # least-privilege / secret-only operators keep working; the CDB guard is then
-            # best-effort. When no secret is configured, describe is required.
+            # describe_db_instances powers the multi-tenant (CDB) guard only.
+            # Credentials come exclusively from operator --secret_arn, so describe
+            # failures (missing rds:DescribeDBInstances, or a db_endpoint-only
+            # startup where resolved_id is a hostname) are non-fatal: the guard
+            # is best-effort and the connection uses the configured secret.
             instance_props = None
             try:
                 response = rds_client.describe_db_instances(DBInstanceIdentifier=resolved_id)
@@ -709,20 +697,11 @@ def internal_create_connection(
                 instance_props = instances[0]
             except ClientError as e:
                 code = e.response['Error']['Code']
-                if secret_arn:
-                    logger.warning(
-                        f'Skipping describe_db_instances for {resolved_id} ({code}); a secret '
-                        'is already configured, so the multi-tenant guard is best-effort. '
-                        'Grant rds:DescribeDBInstances to enable it.'
-                    )
-                elif code == 'DBInstanceNotFound':
-                    raise ValueError(
-                        f"RDS instance '{resolved_id}' not found in region '{region}'"
-                    ) from e
-                else:
-                    raise ValueError(
-                        f'Failed to describe RDS instance: {e.response["Error"]["Message"]}'
-                    ) from e
+                logger.warning(
+                    f'Skipping describe_db_instances for {resolved_id} ({code}); '
+                    'credentials come from the configured --secret_arn. Grant '
+                    'rds:DescribeDBInstances to enable the multi-tenant guard.'
+                )
 
             if instance_props is not None:
                 # Validate: multi-tenant instances require a tenant_database_name
@@ -733,17 +712,6 @@ def internal_create_connection(
                         'database (PDB). Use describe_tenant_databases to list available tenants.'
                     )
 
-                # Final fallback for password auth: RDS master secret
-                if not secret_arn:
-                    master_secret = instance_props.get('MasterUserSecret')
-                    if master_secret:
-                        secret_arn = master_secret.get('SecretArn', '')
-                    if not secret_arn:
-                        raise ValueError(
-                            f"RDS instance '{resolved_id}' has no managed master secret. "
-                            'Enable RDS-managed credentials or pass --secret_arn.'
-                        )
-
     logger.info(
         f'Instance props: secret_arn_resolved:{bool(secret_arn)}, '
         f'endpoint:{db_endpoint}, port:{port}'
@@ -752,10 +720,10 @@ def internal_create_connection(
     if not secret_arn:
         raise ValueError(
             f"No secret resolved for instance '{instance_identifier}': "
-            f'no per-target --secret_arn matched this instance, no bare default '
-            f'--secret_arn was configured, and the instance has no managed '
-            f'MasterUserSecret. Supply --secret_arn <arn> (bare default) or '
-            f'--secret_arn {instance_identifier}=<arn> (per-target).'
+            'no per-target --secret_arn matched this instance and no bare default '
+            '--secret_arn was configured. Supply --secret_arn <arn> (bare default) '
+            f'or --secret_arn {instance_identifier}=<arn> (per-target). Connecting '
+            'to the RDS-managed master secret is no longer supported.'
         )
 
     if not db_endpoint:
@@ -926,12 +894,9 @@ def main():
             'from the connect_to_database tool).\n'
             '  - "<arn>" without "=" — bare ARN used as the default for any '
             'target the operator did not pin explicitly (at most one allowed).\n'
-            'Resolution order: per-target ARN > bare default ARN > RDS '
-            'MasterUserSecret metadata. A bare default takes precedence over '
-            'the instance MasterUserSecret for all unpinned instances. '
-            'The RDS MasterUserSecret is consulted for a given instance only '
-            'when that instance has no per-target ARN and no bare default is '
-            'configured. '
+            'Resolution order: per-target ARN > bare default ARN. If neither '
+            'matches the target the model chooses, the connection is refused: '
+            'there is no fallback to the RDS managed master secret. '
             'The LLM cannot supply a secret ARN value — it only chooses which '
             'instance to target; ARNs come exclusively from the operator here.'
         ),
