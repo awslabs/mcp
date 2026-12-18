@@ -115,6 +115,7 @@ async def check_access_analyzer(region: str, session: boto3.Session, ctx: Contex
 
             analyzer_details.append(
                 {
+                    "arn": analyzer_arn,
                     "name": analyzer.get("name"),
                     "type": analyzer.get("type"),
                     "status": analyzer.get("status"),
@@ -834,7 +835,7 @@ async def get_inspector_findings(
         if filter_criteria is None:
             # By default, get findings with high or critical severity
             filter_criteria = {
-                "severities": [
+                "severity": [
                     {"comparison": "EQUALS", "value": "HIGH"},
                     {"comparison": "EQUALS", "value": "CRITICAL"},
                 ],
@@ -931,13 +932,23 @@ async def get_access_analyzer_findings(
                 analyzerArn=analyzer_arn, maxResults=100
             )
 
-            finding_ids = findings_response.get("findings", [])
+            # list_findings returns FindingSummary objects, not bare IDs
+            finding_summaries = findings_response.get("findings", [])
 
             # Get details for each finding
-            for finding_id in finding_ids:
-                finding_details = analyzer_client.get_finding(
+            for finding_summary in finding_summaries:
+                finding_id = (
+                    finding_summary.get("id")
+                    if isinstance(finding_summary, dict)
+                    else finding_summary
+                )
+                if not finding_id:
+                    continue
+                finding_response = analyzer_client.get_finding(
                     analyzerArn=analyzer_arn, id=finding_id
                 )
+                # get_finding wraps the finding in a "finding" key
+                finding_details = finding_response.get("finding", finding_response)
 
                 # Clean up non-serializable objects
                 finding_details = _clean_datetime_objects(finding_details)

@@ -215,12 +215,13 @@ async def test_find_network_resources_no_default_view(mock_ctx, mock_boto3_sessi
 
     # Mock list_views to return views without a default view
     resource_explorer.list_views.return_value = {
-        "Views": [
-            {
-                "ViewArn": "arn:aws:resource-explorer-2:us-east-1:123456789012:view/custom-view",
-                "Filters": {"FilterString": "service:s3"},  # Not a default view
-            }
-        ]
+        "Views": ["arn:aws:resource-explorer-2:us-east-1:123456789012:view/custom-view"]
+    }
+    resource_explorer.get_view.return_value = {
+        "View": {
+            "ViewArn": "arn:aws:resource-explorer-2:us-east-1:123456789012:view/custom-view",
+            "Filters": {"FilterString": "service:s3"},  # Not a default view
+        }
     }
 
     # Call the function

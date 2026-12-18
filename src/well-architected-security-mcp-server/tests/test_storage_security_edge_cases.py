@@ -488,12 +488,13 @@ async def test_find_storage_resources_with_pagination(mock_ctx, mock_boto3_sessi
 
     # Mock list_views to return default view
     mock_resource_explorer_client.list_views.return_value = {
-        "Views": [
-            {
-                "ViewArn": "arn:aws:resource-explorer-2:us-east-1:123456789012:view/default-view",
-                "Filters": {"FilterString": ""},  # Default view has empty filter
-            }
-        ]
+        "Views": ["arn:aws:resource-explorer-2:us-east-1:123456789012:view/default-view"]
+    }
+    mock_resource_explorer_client.get_view.return_value = {
+        "View": {
+            "ViewArn": "arn:aws:resource-explorer-2:us-east-1:123456789012:view/default-view",
+            "Filters": {"FilterString": ""},  # Default view has empty filter
+        }
     }
 
     # Mock paginator with multiple pages
