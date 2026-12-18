@@ -43,6 +43,25 @@ def mock_omics_client():
 
 
 @pytest.fixture
+def stubbed_omics_client():
+    """Yield a real HealthOmics client and an active botocore Stubber for it.
+
+    Unlike a MagicMock client, every request the code under test sends is validated
+    against the HealthOmics API model, so a wrong parameter name or type fails the test.
+    Queue each expected call with ``stubber.add_response(operation, response,
+    expected_params)``. No request leaves the process, and the test fails if a queued
+    response is never used.
+    """
+    import boto3
+    from botocore.stub import Stubber
+
+    client = boto3.client('omics', region_name='us-east-1')
+    with Stubber(client) as stubber:
+        yield client, stubber
+        stubber.assert_no_pending_responses()
+
+
+@pytest.fixture
 def mock_logs_client():
     """Create a mock CloudWatch Logs client."""
     client = MagicMock()

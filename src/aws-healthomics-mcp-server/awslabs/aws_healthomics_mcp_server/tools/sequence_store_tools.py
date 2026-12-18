@@ -503,7 +503,8 @@ async def start_read_set_import_job(
     ],
     tags: Optional[Union[str, Dict[str, str]]] = Field(
         None,
-        description='Tags to apply to the import job as a JSON string or object, e.g. {"key": "value"}',
+        description='Tags to apply to every imported read set as a JSON string or object, '
+        'e.g. {"key": "value"}. A tag set in a source overrides the same key here.',
     ),
     aws_profile: Optional[str] = Field(
         None,
@@ -521,7 +522,7 @@ async def start_read_set_import_job(
         sequence_store_id: The ID of the sequence store
         role_arn: IAM role ARN for the import job
         sources: JSON list of import sources
-        tags: Tags as a JSON string or dict
+        tags: Tags for every imported read set, as a JSON string or dict
         aws_profile: Optional AWS profile name override
         aws_region: Optional AWS region override
 
@@ -542,17 +543,21 @@ async def start_read_set_import_job(
     except Exception as e:
         return await handle_tool_error(ctx, e, 'Error validating import sources')
 
+    # StartReadSetImportJob has no job-level tags; tags belong to each imported read set.
+    # Apply these tags to every source, keeping any value a source sets itself.
+    if tags:
+        try:
+            job_tags = parse_tags(tags)
+        except ValueError as e:
+            return await handle_tool_error(ctx, e, 'Error parsing tags')
+        for source in parsed_sources:
+            source['tags'] = {**job_tags, **source.get('tags', {})}
+
     params: Dict[str, Any] = {
         'sequenceStoreId': sequence_store_id,
         'roleArn': role_arn,
         'sources': parsed_sources,
     }
-
-    if tags:
-        try:
-            params['tags'] = parse_tags(tags)
-        except ValueError as e:
-            return await handle_tool_error(ctx, e, 'Error parsing tags')
 
     try:
         logger.info(f'Starting read set import job for store: {sequence_store_id}')
