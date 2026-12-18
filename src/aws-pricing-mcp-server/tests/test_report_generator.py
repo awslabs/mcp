@@ -247,6 +247,35 @@ class TestReportGenerator:
         assert os.path.exists(output_file)
 
     @pytest.mark.asyncio
+    async def test_generate_cost_report_markdown_uses_assumptions(
+        self, mock_context, sample_pricing_data_web
+    ):
+        """Test that caller-supplied assumptions appear in the pricing data report."""
+        report = await generate_cost_report(
+            pricing_data=sample_pricing_data_web,
+            service_name='AWS Lambda',
+            assumptions=['512 MB memory', '3 million invocations per month'],
+            ctx=mock_context,
+        )
+
+        assert '- 512 MB memory\n- 3 million invocations per month' in report
+        # The built-in Lambda defaults are replaced, not mixed in
+        assert 'Default memory allocation: 128 MB' not in report
+
+    @pytest.mark.asyncio
+    async def test_generate_cost_report_markdown_default_assumptions(
+        self, mock_context, sample_pricing_data_web
+    ):
+        """Test that the service defaults are used when no assumptions are given."""
+        report = await generate_cost_report(
+            pricing_data=sample_pricing_data_web,
+            service_name='AWS Lambda',
+            ctx=mock_context,
+        )
+
+        assert '- Default memory allocation: 128 MB' in report
+
+    @pytest.mark.asyncio
     async def test_generate_cost_report_csv(
         self, mock_context, sample_pricing_data_web, temp_output_dir, monkeypatch
     ):
