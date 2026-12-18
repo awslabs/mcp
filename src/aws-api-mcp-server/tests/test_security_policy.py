@@ -18,7 +18,7 @@ from awslabs.aws_api_mcp_server.core.security.policy import (
 from awslabs.aws_api_mcp_server.server import call_aws
 from pathlib import Path
 from tests.fixtures import DummyCtx
-from unittest.mock import MagicMock, Mock, mock_open, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, mock_open, patch
 
 
 def create_mock_ir(service: str, operation: str):
@@ -103,9 +103,20 @@ def test_security_policy_file_not_found():
         assert len(policy.customizations) == 0
 
 
+@pytest.mark.parametrize('policy_data', ['[]', '{"policy":{"denyList":[{}]}}'])
+def test_security_policy_invalid_structure_raises(policy_data):
+    """Reject policy values that cannot be loaded into rules."""
+    with (
+        patch.object(Path, 'exists', return_value=True),
+        patch('builtins.open', mock_open(read_data=policy_data)),
+        pytest.raises(RuntimeError, match='mcp-security-policy.json'),
+    ):
+        SecurityPolicy()
+
+
 def test_security_policy_file_error_handling():
     """Test error handling for policy and customization files."""
-    # Test JSON parse error in policy file (should be handled gracefully)
+    # A configured policy that cannot be parsed must stop the request.
     invalid_policy_json = (
         '{"version":"1.0","policy":{"denyList": ["aws iam delete-user"'  # Missing closing bracket
     )
@@ -120,23 +131,21 @@ def test_security_policy_file_error_handling():
 
     with patch.object(Path, 'exists', return_value=True):
         with patch('builtins.open', side_effect=mock_open_side_effect):
-            policy = SecurityPolicy(create_mock_ctx())
-            assert len(policy.denylist) == 0
-            assert len(policy.elicit_list) == 0
+            with pytest.raises(RuntimeError, match='mcp-security-policy.json'):
+                SecurityPolicy(create_mock_ctx())
 
-    # Test IO error in policy file (should be handled gracefully)
+    # A configured policy that cannot be read must also stop the request.
     def mock_open_io_error(file_path, *args, **kwargs):
         if 'mcp-security-policy.json' in str(file_path):
-            raise IOError('File read error')
+            raise PermissionError('File read error')
         elif 'aws_api_customization.json' in str(file_path):
             return mock_open(read_data=valid_customization_json)()
         return mock_open()()
 
     with patch.object(Path, 'exists', return_value=True):
         with patch('builtins.open', side_effect=mock_open_io_error):
-            policy = SecurityPolicy(create_mock_ctx())
-            assert len(policy.denylist) == 0
-            assert len(policy.elicit_list) == 0
+            with pytest.raises(RuntimeError, match='mcp-security-policy.json'):
+                SecurityPolicy(create_mock_ctx())
 
     # Test customization JSON parse error (should raise since we control this file)
     mock_policy_data = '{"version":"1.0","policy":{"denyList":[],"elicitList":[]}}'
@@ -166,6 +175,48 @@ def test_security_policy_file_error_handling():
         with patch('builtins.open', side_effect=mock_open_customization_io_error):
             with pytest.raises(IOError):
                 SecurityPolicy()
+
+
+async def test_call_aws_refuses_command_when_policy_file_is_malformed(tmp_path):
+    """Return a policy load error before executing a command covered by that policy."""
+    policy_dir = tmp_path / '.aws' / 'aws-api-mcp'
+    policy_dir.mkdir(parents=True)
+    policy_path = policy_dir / 'mcp-security-policy.json'
+    policy_path.write_text('{"policy":{"denyList":["aws iam delete-user",]}}')
+    command = 'aws iam delete-user --user-name example'
+    mock_ir = MagicMock()
+    mock_ir.command.service_name = 'iam'
+    mock_ir.command.operation_cli_name = 'delete-user'
+    mock_ir.command.is_help_operation = False
+    mock_ir.command.is_awscli_customization = False
+    ctx = MagicMock()
+    ctx.error = AsyncMock()
+
+    with (
+        patch.object(Path, 'home', return_value=tmp_path),
+        patch('awslabs.aws_api_mcp_server.server.READ_OPERATIONS_INDEX', Mock()),
+        patch(
+            'awslabs.aws_api_mcp_server.server.check_security_policy',
+            side_effect=check_security_policy,
+        ),
+        patch(
+            'awslabs.aws_api_mcp_server.server.expand_regions_if_needed', return_value=[command]
+        ),
+        patch('awslabs.aws_api_mcp_server.server.translate_cli_to_ir', return_value=mock_ir),
+        patch(
+            'awslabs.aws_api_mcp_server.server.validate',
+            return_value=Mock(validation_failed=False),
+        ),
+        patch('awslabs.aws_api_mcp_server.server.interpret_command') as mock_execute,
+    ):
+        result = await call_aws(command, ctx)
+
+    assert len(result) == 1
+    assert result[0].response is None
+    assert result[0].error is not None
+    assert f'Failed to load security policy from {policy_path}' in result[0].error
+    assert 'Traceback' not in result[0].error
+    mock_execute.assert_not_called()
 
 
 def test_security_policy_customization_file_not_found():
