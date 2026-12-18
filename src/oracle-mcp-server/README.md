@@ -71,14 +71,16 @@ For **Exadata Dedicated**, pass the cluster's SCAN DNS name as `--db_endpoint` o
 
 ## Connection Methods
 
-- `ORACLE_PASSWORD` — Uses credentials from AWS Secrets Manager (MasterUserSecret by default)
+- `ORACLE_PASSWORD` — Uses credentials from AWS Secrets Manager (operator-configured `--secret_arn`)
 
 ### Using a custom Secrets Manager secret
 
 For Oracle Database@AWS you have to provide a secret's ARN. For AWS RDS for Oracle,
-by default the server discovers the RDS instance's **MasterUserSecret** by calling
-`describe_db_instances`. To connect as a different database user, create your own
-secret in AWS Secrets Manager and pass its ARN with `--secret_arn`:
+the server refuses to connect unless a `--secret_arn` matches the instance (there is
+no fallback to the RDS-managed MasterUserSecret: the model chooses the target
+instance, so that fallback would connect as the master user of any instance the
+server's AWS identity can describe). To connect as a different database user,
+create your own secret in AWS Secrets Manager and pass its ARN with `--secret_arn`:
 
 ```bash
 awslabs.oracle-mcp-server \
@@ -95,8 +97,8 @@ awslabs.oracle-mcp-server \
 ### IAM permissions
 
 - `secretsmanager:GetSecretValue` on the secret used for the connection — always required.
-- `rds:DescribeDBInstances` — required when connecting to an RDS instance **without** `--secret_arn` (to discover the `MasterUserSecret`), and used for the multi-tenant (CDB) safety guard. When you pass `--secret_arn`, this permission is **optional**: if it is not granted, the server logs a warning, skips the multi-tenant guard, and connects using the configured secret.
-- `rds:DescribeTenantDatabases` — required when connecting to a tenant database (PDB) via `--tenant_database_name` **without** `--secret_arn` (to discover the tenant's managed secret). When you pass `--secret_arn`, it is **optional**: if not granted, the server logs a warning, skips the tenant lookup, and connects using the configured secret.
+- `rds:DescribeDBInstances` — used for the multi-tenant (CDB) safety guard, which runs only when `--secret_arn` is configured (an RDS instance without a matching `--secret_arn` is refused before any RDS API call). This permission is **optional**: if it is not granted, the server logs a warning, skips the multi-tenant guard, and connects using the configured secret.
+- `rds:DescribeTenantDatabases` — used to validate that the tenant database (PDB) named via `--tenant_database_name` exists on the instance. It is **optional**: if not granted, the server logs a warning and connects using the configured secret.
 - `odb:GetAutonomousDatabase` — required for ODB Autonomous Databases (endpoint resolution). ODB always requires `--secret_arn`.
 
 The secret must be a JSON object with the following keys (case variations accepted):
