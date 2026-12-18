@@ -89,7 +89,7 @@ jobs:
       - name: Draft release with validation
         id: draft-release
         env:
-          GH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -143,7 +143,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.BOT_GITHUB_TOKEN }}
           fetch-depth: 0
       - name: Validate source directory
         run: |
@@ -168,7 +167,7 @@ jobs:
       - name: Find Changed Directories Since Last Published Release
         id: find-changed-directories
         env:
-          GITHUB_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -304,7 +303,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.BOT_GITHUB_TOKEN }}
           sparse-checkout: |
             ${{ env.SRC_DIRECTORY }}/${{ matrix.changed-directory }}
             ./.github/actions/build-and-push-container-image
@@ -417,7 +415,7 @@ jobs:
       - name: Publish release
         id: create-release
         env:
-          GH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
