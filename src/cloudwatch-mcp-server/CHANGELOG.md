@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- `analyze_log_group` now uses the caller's `profile_name` for both of its Logs Insights pattern queries, not only for the anomaly lookup. Previously, with a non-default profile, the pattern queries ran under the default credential chain, so they could read a different account's log group or fail when the default credentials could not read the log group.
+
 ## [0.3.0] - 2026-09-15
 
 ### Security
