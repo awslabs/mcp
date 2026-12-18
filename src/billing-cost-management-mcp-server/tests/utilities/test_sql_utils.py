@@ -28,6 +28,7 @@ import json
 import os
 import pytest
 import sqlite3
+import stat
 import sys
 import tempfile
 import uuid
@@ -43,12 +44,12 @@ from awslabs.billing_cost_management_mcp_server.utilities.sql_utils import (
     execute_query,
     execute_session_sql,
     get_db_connection,
-    get_session_db_path,
     insert_data,
     register_table_in_schema_info,
     should_convert_to_sql,
 )
 from fastmcp import Context
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -108,36 +109,78 @@ class TestShouldConvertToSql:
 class TestGetSessionDbPath:
     """Tests for get_session_db_path function."""
 
-    @patch('uuid.uuid4')
-    @patch('os.path.dirname')
-    @patch('os.path.abspath')
-    @patch('os.makedirs')
-    @patch('atexit.register')
-    def test_get_session_db_path(
-        self, mock_register, mock_makedirs, mock_abspath, mock_dirname, mock_uuid
-    ):
-        """Test getting session DB path."""
-        mock_uuid.return_value = uuid.UUID('12345678-1234-5678-1234-567812345678')
-        mock_dirname.return_value = '/mock/path'
-        mock_abspath.return_value = '/mock/path/file'
+    def test_private_directory_database_sidecars_and_cleanup(self, tmp_path):
+        """Session files are owner-only at umask 022 and the whole directory is removed."""
+        from awslabs.billing_cost_management_mcp_server.utilities import sql_utils
 
-        # Reset the module-level singleton so the mocked path computation runs,
-        # and restore it after so later tests don't get a poisoned path that
-        # doesn't exist on disk (causes sqlite3.OperationalError elsewhere).
-        from awslabs.billing_cost_management_mcp_server.utilities import (
-            sql_utils as sql_utils_mod,
+        with (
+            patch.object(sql_utils, '_SESSION_DB_PATH', None),
+            patch.object(sql_utils, '_SESSION_DIR', None),
+            patch.object(sql_utils.tempfile, 'tempdir', str(tmp_path)),
+        ):
+            old_umask = os.umask(0o022)
+            try:
+                conn, _ = sql_utils.get_db_connection()
+                db_path = Path(sql_utils.get_session_db_path())
+                session_dir = db_path.parent
+                package_dir = Path(sql_utils.__file__).resolve().parents[2]
+                assert not db_path.is_relative_to(package_dir)
+                assert session_dir.parent == tmp_path
+                assert stat.S_IMODE(session_dir.stat().st_mode) == 0o700
+                assert sql_utils.get_session_db_path() == str(db_path)
+
+                conn.execute('BEGIN IMMEDIATE')
+                for path in (db_path, Path(f'{db_path}-wal'), Path(f'{db_path}-shm')):
+                    assert path.is_file()
+                    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+                conn.rollback()
+                conn.close()
+
+                # Account for sidecars that SQLite may remove when it closes.
+                Path(f'{db_path}-wal').touch()
+                Path(f'{db_path}-shm').touch()
+                sql_utils.cleanup_session_db()
+                assert not session_dir.exists()
+                assert sql_utils._SESSION_DB_PATH is None
+                assert sql_utils._SESSION_DIR is None
+            finally:
+                os.umask(old_umask)
+                sql_utils.cleanup_session_db()
+
+    @pytest.mark.asyncio
+    async def test_offload_with_read_only_package(self, tmp_path, mock_context):
+        """A package without write access still offloads large responses."""
+        from awslabs.billing_cost_management_mcp_server.utilities import sql_utils
+
+        package_dir = tmp_path / 'installed' / 'awslabs'
+        package_dir.mkdir(parents=True)
+        package_dir.chmod(0o555)
+        fake_module = (
+            package_dir / 'billing_cost_management_mcp_server' / 'utilities' / 'sql_utils.py'
         )
-
-        saved = sql_utils_mod._SESSION_DB_PATH
-        sql_utils_mod._SESSION_DB_PATH = None
-        try:
-            path = get_session_db_path()
-
-            # Just verify we get a path back
-            assert path is not None
-            assert isinstance(path, str)
-        finally:
-            sql_utils_mod._SESSION_DB_PATH = saved
+        response = {'items': [{'id': i, 'value': 'x' * 1024} for i in range(40)]}
+        with (
+            patch.object(sql_utils, '__file__', str(fake_module)),
+            patch.object(sql_utils, '_SESSION_DB_PATH', None),
+            patch.object(sql_utils, '_SESSION_DIR', None),
+            patch.object(sql_utils.tempfile, 'tempdir', str(tmp_path)),
+        ):
+            try:
+                result = await sql_utils.convert_response_if_needed(
+                    mock_context, response, 'test_operation'
+                )
+                assert result['data_stored'] is True
+                assert result['row_count'] > 0
+                db_path = Path(result['session_db'])
+                assert not db_path.is_relative_to(package_dir)
+                with sqlite3.connect(db_path) as conn:
+                    count = conn.execute(
+                        f'SELECT COUNT(*) FROM "{result["table_name"]}"'
+                    ).fetchone()
+                assert count == (result['row_count'],)
+            finally:
+                sql_utils.cleanup_session_db()
+                package_dir.chmod(0o755)
 
 
 class TestGetDbConnection:
@@ -1191,36 +1234,6 @@ class TestDerivePaginationEnvelope:
             )
 
         assert result.get('next_page_token') == 'caller-override'
-
-
-@pytest.mark.asyncio
-async def test_cleanup_session_db_with_existing_file():
-    """Test cleanup_session_db with existing file."""
-    with patch('os.path.exists') as mock_exists, patch('os.remove') as mock_remove:
-        mock_exists.return_value = True
-
-        from awslabs.billing_cost_management_mcp_server.utilities.sql_utils import (
-            cleanup_session_db,
-        )
-
-        cleanup_session_db()
-
-        mock_remove.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_cleanup_session_db_with_remove_error():
-    """Test cleanup_session_db with remove error."""
-    with patch('os.path.exists') as mock_exists, patch('os.remove') as mock_remove:
-        mock_exists.return_value = True
-        mock_remove.side_effect = OSError('Permission denied')
-
-        from awslabs.billing_cost_management_mcp_server.utilities.sql_utils import (
-            cleanup_session_db,
-        )
-
-        # Should not raise exception
-        cleanup_session_db()
 
 
 def test_validate_table_name_invalid():
@@ -2376,37 +2389,41 @@ class TestExecuteSessionSqlDangerous:
         assert 'Query contains potentially harmful operations' in result['message']
 
 
-def test_cleanup_session_db_no_file():
-    """Test cleanup_session_db with no existing file."""
-    with patch('os.path.exists') as mock_exists, patch('os.remove') as mock_remove:
-        mock_exists.return_value = False
-
-        from awslabs.billing_cost_management_mcp_server.utilities.sql_utils import (
-            cleanup_session_db,
-        )
-
-        cleanup_session_db()
-
-        mock_remove.assert_not_called()
-
-
-def test_cleanup_session_db_no_path():
-    """Test cleanup_session_db with no session path set."""
-    # Setup - ensure _SESSION_DB_PATH is None
+def test_cleanup_session_db_no_directory():
+    """Cleanup is a no-op before session storage is created."""
     from awslabs.billing_cost_management_mcp_server.utilities import sql_utils
 
-    original_path = sql_utils._SESSION_DB_PATH
-    sql_utils._SESSION_DB_PATH = None
+    with (
+        patch.object(sql_utils, '_SESSION_DB_PATH', None),
+        patch.object(sql_utils, '_SESSION_DIR', None),
+        patch.object(sql_utils.shutil, 'rmtree') as mock_rmtree,
+    ):
+        sql_utils.cleanup_session_db()
+        mock_rmtree.assert_not_called()
 
-    try:
-        with patch('os.path.exists') as mock_exists, patch('os.remove') as mock_remove:
-            sql_utils.cleanup_session_db()
 
-            mock_exists.assert_not_called()
-            mock_remove.assert_not_called()
-    finally:
-        # Restore original path
-        sql_utils._SESSION_DB_PATH = original_path
+def test_cleanup_session_db_retry_after_failure(tmp_path):
+    """A failed cleanup retains the directory path for a later retry."""
+    from awslabs.billing_cost_management_mcp_server.utilities import sql_utils
+
+    session_dir = tmp_path / 'session'
+    session_dir.mkdir()
+    db_path = session_dir / 'session.db'
+    db_path.touch()
+    with (
+        patch.object(sql_utils, '_SESSION_DB_PATH', str(db_path)),
+        patch.object(sql_utils, '_SESSION_DIR', str(session_dir)),
+        patch.object(sql_utils.shutil, 'rmtree', side_effect=OSError('busy')),
+    ):
+        sql_utils.cleanup_session_db()
+        assert sql_utils._SESSION_DIR == str(session_dir)
+        assert session_dir.exists()
+    with (
+        patch.object(sql_utils, '_SESSION_DB_PATH', str(db_path)),
+        patch.object(sql_utils, '_SESSION_DIR', str(session_dir)),
+    ):
+        sql_utils.cleanup_session_db()
+        assert not session_dir.exists()
 
 
 class TestEnvironmentVariables:

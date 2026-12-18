@@ -6,6 +6,8 @@ MCP server for accessing AWS Billing and Cost Management capabilities.
 
 ## Features
 
+Large results offloaded to session SQL are stored in a private per-user temporary directory outside the installed package, which is removed at normal server exit.
+
 ### AWS Free Tier
 
 - **Free Tier optimization**: Monitor Free Tier usage and avoid unexpected charges
