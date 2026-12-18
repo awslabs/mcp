@@ -19,7 +19,44 @@ from awslabs.aws_serverless_mcp_server.utils.aws_client_helper import get_aws_cl
 from loguru import logger
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+
+def _find_public_hosted_zone(
+    hosted_zones: List[Dict[str, Any]], domain_name: str
+) -> Optional[Dict[str, Any]]:
+    """Return the most specific public hosted zone that contains the domain.
+
+    A zone contains the domain when the domain is the zone's name or a subdomain of it, compared
+    label by label and without case (DNS names are case-insensitive, and Route 53 returns zone
+    names with a trailing dot). So example.com contains app.example.com but not
+    app.notexample.com. When several zones contain the domain (example.com and
+    dev.example.com for app.dev.example.com), the longest name wins, because that is the zone
+    DNS resolvers are sent to. Private zones are skipped: Route 53 can't create an alias record
+    for a CloudFront distribution in a private hosted zone.
+
+    Args:
+        hosted_zones: HostedZones entries from Route 53 list_hosted_zones
+        domain_name: Domain name the record is for
+
+    Returns:
+        Optional[Dict]: The matching hosted zone, or None if no public zone contains the domain
+    """
+    domain = domain_name.rstrip('.').lower()
+    best_zone = None
+    best_zone_name = ''
+    for zone in hosted_zones:
+        if zone.get('Config', {}).get('PrivateZone'):
+            continue
+        zone_name = zone.get('Name', '').rstrip('.').lower()
+        if not zone_name:
+            continue
+        if domain != zone_name and not domain.endswith(f'.{zone_name}'):
+            continue
+        if len(zone_name) > len(best_zone_name):
+            best_zone = zone
+            best_zone_name = zone_name
+    return best_zone
 
 
 class ConfigureDomainTool(BaseTool):
@@ -92,7 +129,7 @@ class ConfigureDomainTool(BaseTool):
 
             # Step 2: Update CloudFront distribution with the custom domain
             logger.info(f'Updating CloudFront distribution for {project_name}...')
-            distribution_id = await self._update_cloudfront_distribution(
+            distribution_id, distribution_domain = await self._update_cloudfront_distribution(
                 cloudfront_client, project_name, domain_name, certificate_arn
             )
 
@@ -101,7 +138,7 @@ class ConfigureDomainTool(BaseTool):
             if create_route53_record:
                 logger.info(f'Creating Route 53 records for {domain_name}...')
                 route53_records = await self._create_route53_record(
-                    route53_client, domain_name, distribution_id
+                    route53_client, domain_name, distribution_domain
                 )
 
             return {
@@ -112,7 +149,7 @@ class ConfigureDomainTool(BaseTool):
                 'certificate': {'arn': certificate_arn, 'status': 'ISSUED'},
                 'cloudfront_distribution': {
                     'id': distribution_id,
-                    'domain': f'{distribution_id}.cloudfront.net',
+                    'domain': distribution_domain,
                 },
                 'route53_records': route53_records,
             }
@@ -209,7 +246,7 @@ class ConfigureDomainTool(BaseTool):
 
     async def _update_cloudfront_distribution(
         self, cloudfront_client, project_name: str, domain_name: str, certificate_arn: str
-    ) -> str:
+    ) -> Tuple[str, str]:
         """Update CloudFront distribution with custom domain.
 
         Args:
@@ -219,7 +256,8 @@ class ConfigureDomainTool(BaseTool):
             certificate_arn: ACM certificate ARN
 
         Returns:
-            str: Distribution ID
+            Tuple[str, str]: Distribution ID and the domain name CloudFront assigned to the
+                distribution (for example d111111abcdef8.cloudfront.net)
         """
         try:
             # Step 1: Find the CloudFront distribution for the project using SDK
@@ -244,7 +282,10 @@ class ConfigureDomainTool(BaseTool):
                 raise Exception(f'No CloudFront distribution found for {project_name}')
 
             distribution_id = distribution['Id']
-            logger.info(f'Found CloudFront distribution: {distribution_id}')
+            distribution_domain = distribution['DomainName']
+            logger.info(
+                f'Found CloudFront distribution: {distribution_id} ({distribution_domain})'
+            )
 
             # Step 2: Get the distribution config using SDK
             config_response = cloudfront_client.get_distribution_config(Id=distribution_id)
@@ -280,19 +321,19 @@ class ConfigureDomainTool(BaseTool):
 
             logger.info('CloudFront distribution updated successfully.')
 
-            return distribution_id
+            return distribution_id, distribution_domain
         except Exception as error:
             raise Exception(f'Failed to update CloudFront distribution: {str(error)}')
 
     async def _create_route53_record(
-        self, route53_client, domain_name: str, distribution_id: str
+        self, route53_client, domain_name: str, distribution_domain: str
     ) -> List[Dict[str, Any]]:
         """Create Route53 records for the domain.
 
         Args:
             route53_client: Route53 boto3 client
             domain_name: Domain name
-            distribution_id: CloudFront distribution ID
+            distribution_domain: Domain name CloudFront assigned to the distribution
 
         Returns:
             List[Dict]: Created Route53 records
@@ -303,18 +344,13 @@ class ConfigureDomainTool(BaseTool):
 
             zones_response = route53_client.list_hosted_zones()
 
-            # Find the hosted zone that matches the domain
-            hosted_zone = None
-            for zone in zones_response.get('HostedZones', []):
-                zone_name = zone.get('Name', '')
-                if zone_name.endswith('.'):
-                    zone_name = zone_name[:-1]
-                if zone_name and domain_name.endswith(zone_name):
-                    hosted_zone = zone
-                    break
+            # Find the public hosted zone that matches the domain
+            hosted_zone = _find_public_hosted_zone(
+                zones_response.get('HostedZones', []), domain_name
+            )
 
             if not hosted_zone or not hosted_zone.get('Id'):
-                raise Exception(f'No Route 53 hosted zone found for {domain_name}')
+                raise Exception(f'No public Route 53 hosted zone found for {domain_name}')
 
             hosted_zone_id = hosted_zone['Id'].replace('/hostedzone/', '')
             logger.info(f'Found Route 53 hosted zone: {hosted_zone_id}')
@@ -328,7 +364,7 @@ class ConfigureDomainTool(BaseTool):
                         'Type': 'A',
                         'AliasTarget': {
                             'HostedZoneId': 'Z2FDTNDATAQYW2',  # CloudFront's hosted zone ID
-                            'DNSName': f'{distribution_id}.cloudfront.net',
+                            'DNSName': distribution_domain,
                             'EvaluateTargetHealth': False,
                         },
                     },
@@ -348,7 +384,7 @@ class ConfigureDomainTool(BaseTool):
                     'name': domain_name,
                     'type': 'A',
                     'alias': True,
-                    'target': f'{distribution_id}.cloudfront.net',
+                    'target': distribution_domain,
                 }
             ]
         except Exception as error:
