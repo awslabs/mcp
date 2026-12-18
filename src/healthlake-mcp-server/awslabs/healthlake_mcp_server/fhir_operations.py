@@ -977,24 +977,18 @@ class HealthLakeClient:
     ) -> Dict[str, Any]:
         """List FHIR import/export jobs."""
         try:
+            kwargs: Dict[str, Any] = {'DatastoreId': datastore_id}
+            if job_status:
+                kwargs['JobStatus'] = job_status
+
             if job_type == 'IMPORT':
-                kwargs: Dict[str, Any] = {'DatastoreId': datastore_id}
-                if job_status:
-                    kwargs['JobStatus'] = job_status
                 response = self.healthlake_client.list_fhir_import_jobs(**kwargs)
             elif job_type == 'EXPORT':
-                kwargs: Dict[str, Any] = {'DatastoreId': datastore_id}
-                if job_status:
-                    kwargs['JobStatus'] = job_status
                 response = self.healthlake_client.list_fhir_export_jobs(**kwargs)
             else:
                 # List both import and export jobs
-                import_jobs = self.healthlake_client.list_fhir_import_jobs(
-                    DatastoreId=datastore_id
-                )
-                export_jobs = self.healthlake_client.list_fhir_export_jobs(
-                    DatastoreId=datastore_id
-                )
+                import_jobs = self.healthlake_client.list_fhir_import_jobs(**kwargs)
+                export_jobs = self.healthlake_client.list_fhir_export_jobs(**kwargs)
                 response = {
                     'ImportJobs': import_jobs.get('ImportJobPropertiesList', []),
                     'ExportJobs': export_jobs.get('ExportJobPropertiesList', []),
