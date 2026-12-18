@@ -32,10 +32,100 @@ from awslabs.openapi_mcp_server.utils.openapi_validator import validate_openapi_
 from fastmcp import FastMCP
 from fastmcp.server.providers.openapi import MCPType, OpenAPIProvider, RouteMap
 from fastmcp.utilities.openapi import format_description_with_responses
-from typing import Any, Dict
+from typing import Any, Dict, Iterator, Set, Tuple
+from urllib.parse import urlsplit
 
 
 _HTTP_METHODS = {'get', 'put', 'post', 'delete', 'patch', 'options', 'head', 'trace'}
+
+# A ``{param}`` segment in a paths key. FastMCP fills these in before it joins the key.
+_PATH_TEMPLATE = re.compile(r'\{[^}]*\}')
+
+
+def _fill_templates(path: str, empty: Set[str]) -> str:
+    """Fill the templates in ``empty`` with nothing and every other template with a letter."""
+    return _PATH_TEMPLATE.sub(lambda m: '' if m.group(0) in empty else 'x', path)
+
+
+def _template_fills(path: str) -> Iterator[Tuple[str, bool]]:
+    """Yield ``path`` with its ``{param}`` templates filled in each way that can matter.
+
+    FastMCP percent-encodes every value, so a value never adds a ``/``, ``:`` or
+    whitespace: it is either empty or a run of characters a letter stands in for. An
+    empty value matters at the front of the key, where the leading-slash and whitespace
+    strips reach past it (``/{a}/https://host/x`` with ``a`` empty), and after a
+    ``:``, where it can join the ``:`` to a later ``//``. A filled value matters in
+    between, where it can supply a scheme. So the fills are every split of the template
+    names, in order, into an empty front, a filled middle and an empty back. Each fill
+    comes with a flag that says whether any template was left empty.
+    """
+    names = list(dict.fromkeys(_PATH_TEMPLATE.findall(path)))
+    for front in range(len(names) + 1):
+        for back in range(front, len(names) + 1):
+            empty = set(names[:front]) | set(names[back:])
+            yield _fill_templates(path, empty), bool(empty)
+
+
+def _enforce_relative_paths(spec: Dict[str, Any]) -> None:
+    """Refuse ``paths`` keys that could send requests away from the API base URL.
+
+    The operator's credentials are set on the shared ``httpx.AsyncClient`` and go
+    with the tool requests it sends. FastMCP fills each ``{param}`` segment of a key
+    with the caller's value, then joins the key as
+    ``urljoin(base_url + '/', path.lstrip('/'))``, so a key that reads as an absolute
+    URL once joined replaces ``base_url``. The OpenAPI specification requires keys to
+    begin with ``/``. This check is stricter. It also refuses keys that begin with
+    ``//``, keys whose first segment reads as a URL scheme (``/users:search`` joins
+    to the bare URL ``users:search``), and templated keys that become absolute once
+    filled in, including with an empty value (``/{a}/https://host/x`` with ``a``
+    empty). Specification extension keys (``x-``) are not routes in OpenAPI, but
+    FastMCP builds tools from any of them that define operations, so they get the same
+    scheme and host check without the leading ``/`` rule. The check runs whichever
+    parser loaded the spec, because the basic-parse fallback keeps keys prance
+    rejects. The HTTP client's origin guard (``HttpClientFactory``) is the backstop.
+
+    Args:
+        spec: The parsed OpenAPI specification.
+
+    Raises:
+        ValueError: If a ``paths`` key could resolve outside the API base URL.
+
+    """
+    paths = spec.get('paths')
+    if not isinstance(paths, dict):
+        return
+
+    for path in paths:
+        if not isinstance(path, str):
+            raise ValueError(f'OpenAPI paths key must be a string, got {type(path).__name__}')
+        starts_as_route = path.startswith('/') and not path.startswith('//')
+        refused = not (starts_as_route or path.startswith('x-'))
+        # Check the key as FastMCP joins it, leading slashes stripped, once for each way
+        # its templates can be filled: a caller's value can supply a scheme
+        # (``/{a}://host/x`` with ``a`` set to ``https``) and an empty value can expose
+        # one (``/{a}/https://host/x`` with ``a`` empty).
+        for filled, some_empty in _template_fills(path):
+            try:
+                joined = urlsplit(filled.lstrip('/'))
+            except ValueError as e:
+                raise ValueError(
+                    f'Refusing OpenAPI spec: paths key {path!r} is not a valid URL path ({e}).'
+                ) from e
+            # A host means the key replaced the base URL. A scheme alone, as in
+            # ``/users:search``, never reached the API either, so it is refused when every
+            # template has a value. With a value left empty, a scheme alone cannot reach
+            # another host (``/{a}/{b}:verb`` with ``a`` empty joins to ``b:verb``).
+            if joined.netloc or (joined.scheme and not some_empty):
+                refused = True
+                break
+        if refused:
+            raise ValueError(
+                f'Refusing OpenAPI spec: paths key {path!r} is not a relative path under the '
+                'API base URL. Keys must start with a single "/" and must not read as an '
+                'absolute URL once joined (a first segment such as "users:search" reads as a '
+                'URL scheme), so that requests, and the credentials attached to them, go '
+                'only to the configured API base URL.'
+            )
 
 
 def _build_route_maps(spec: Dict[str, Any]) -> list:
@@ -108,6 +198,10 @@ async def create_mcp_server_async(config: Config) -> FastMCP:
         # Validate the OpenAPI spec
         if not validate_openapi_spec(openapi_spec):
             logger.warning('OpenAPI specification validation failed, but continuing anyway')
+
+        # Validation above only warns, so enforce the credential-scoping rule
+        # separately. A ValueError here stops the server (handled below).
+        _enforce_relative_paths(openapi_spec)
 
         # Create a client for the API
         if not config.api_base_url:
@@ -359,6 +453,14 @@ async def create_mcp_server_async(config: Config) -> FastMCP:
                         logger.warning(
                             f'Additional spec {extra_name} validation failed, continuing anyway'
                         )
+
+                    # Same rule as the primary spec; a violation skips this entry,
+                    # like the other additional-spec security checks.
+                    try:
+                        _enforce_relative_paths(extra_spec)
+                    except ValueError as e:
+                        logger.warning(f'Skipping additional spec {extra_name}: {e}')
+                        continue
 
                     # Build per-entry auth — never inherit primary API credentials
                     extra_headers = {}
