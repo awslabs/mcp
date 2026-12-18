@@ -16,6 +16,7 @@
 
 import asyncio
 import datetime
+import re
 from awslabs.cloudwatch_mcp_server.aws_common import get_aws_client
 from awslabs.cloudwatch_mcp_server.common import remove_null_values
 from botocore.exceptions import ClientError
@@ -32,6 +33,7 @@ from typing import Annotated, Dict, List, Optional
 MAX_LOG_GROUPS_PER_QUERY = 50
 MAX_OUTPUT_RECORDS = 10_000
 MAX_RETRIES = 2
+MAX_RESULT_PAGES = 100  # cap on GetQueryResults pages followed via nextToken
 MAX_RECHUNK_DEPTH = 4  # cap recursive time-range splits
 RETRY_BACKOFF_BASE = 2  # exponential backoff: 2s, 4s for attempts 1, 2
 LARGE_RESULT_WARNING_THRESHOLD = 100_000  # warn when result set exceeds this
@@ -189,14 +191,29 @@ async def _start_and_poll(
                 )
                 status = resp['status']
                 if status in ('Complete', 'Failed', 'Cancelled', 'Timeout'):
+                    rows = list(resp.get('results', []))
+                    statistics = resp.get('statistics', {})
+                    token = resp.get('nextToken')
+                    pages = 1
+                    while token and pages < MAX_RESULT_PAGES:
+                        page = await loop.run_in_executor(
+                            None,
+                            lambda t=token: logs_client.get_query_results(
+                                queryId=query_id, nextToken=t
+                            ),
+                        )
+                        pages += 1
+                        rows.extend(page.get('results', []))
+                        statistics = page.get('statistics', statistics)
+                        token = page.get('nextToken')
+                    truncated = bool(token)
                     return {
                         'query_id': query_id,
                         'status': status,
-                        'results': [
-                            {f['field']: f['value'] for f in row}
-                            for row in resp.get('results', [])
-                        ],
-                        'statistics': resp.get('statistics', {}),
+                        'results': [{f['field']: f['value'] for f in row} for row in rows],
+                        'statistics': statistics,
+                        'pages_truncated': truncated,
+                        'pages': pages,
                     }
         except asyncio.CancelledError:
             try:
@@ -220,19 +237,49 @@ async def _start_and_poll(
 
 
 def _hit_output_limit(result: Dict) -> bool:
-    """Return True if the query likely hit the 10 000-record output cap.
+    """Return True if the page cap was hit or one unpaged response filled the 10,000-row cap.
 
-    Uses recordsMatched from statistics when available, falls back to result count.
+    recordsMatched counts events, not rows, so it is not used.
     """
-    stats = result.get('statistics', {})
-    records_matched = stats.get('recordsMatched', 0)
-
-    # If statistics available, use recordsMatched
-    if records_matched > 0:
-        return records_matched >= MAX_OUTPUT_RECORDS
-
-    # Fallback to result count
+    if result.get('pages_truncated'):
+        return True
+    if result.get('pages', 1) > 1:
+        return False
     return len(result.get('results', [])) >= MAX_OUTPUT_RECORDS
+
+
+# one pass, so whichever of quote, backtick, regex literal or # comment starts first wins
+_NON_COMMAND_TEXT = re.compile(
+    r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`[^`]*`"
+    r'|(?:\blike|=~)\s*/(?:\\.|[^/\\\n])*/|#[^\n]*',
+    re.IGNORECASE,
+)
+
+
+_CROSS_ROW_COMMANDS = frozenset(
+    {
+        'stats',
+        'dedup',
+        'pattern',
+        'anomaly',
+        'diff',
+        'addtotals',
+        'countfrequent',
+        'sessionize',
+        'outlier',
+        'accum',
+        'logcompare',
+    }
+)
+
+
+def _is_unsplittable_query(query_string: str) -> bool:
+    """Return True for aggregate or top-N queries, whose per-slice rows cannot be concatenated."""
+    cleaned = _NON_COMMAND_TEXT.sub(' ', query_string)
+    commands = [c.strip().split(None, 1)[0].lower() for c in cleaned.split('|') if c.strip()]
+    if _CROSS_ROW_COMMANDS.intersection(commands):
+        return True
+    return 'sort' in commands and 'limit' in commands[commands.index('sort') + 1 :]
 
 
 def _is_splittable_failure(result: Dict) -> bool:
@@ -342,22 +389,37 @@ async def _run_chunk(
             )
             return []
 
+        if result.get('pages_truncated'):
+            summary.warnings.append(
+                f'Chunk in {region} stopped after {MAX_RESULT_PAGES} pages of results; '
+                'more results are available'
+            )
+
         # ---- adaptive re-chunking on splittable limit hits ----
         needs_split = _hit_output_limit(result) or _is_splittable_failure(result)
         if needs_split:
             reason = 'output record limit' if _hit_output_limit(result) else 'timeout'
             mid_ts = (start_ts + end_ts) // 2
 
-            if mid_ts == start_ts or rechunk_depth >= MAX_RECHUNK_DEPTH:
-                cap_reason = (
-                    'time range cannot be split further'
-                    if mid_ts == start_ts
-                    else f'max re-chunk depth ({MAX_RECHUNK_DEPTH}) reached'
-                )
+            unsplittable = _is_unsplittable_query(query_string)
+            if (
+                unsplittable
+                or mid_ts == start_ts
+                or mid_ts + 1 > end_ts
+                or rechunk_depth >= MAX_RECHUNK_DEPTH
+            ):
+                if unsplittable:
+                    cap_reason = 'aggregate or top-N queries cannot be split'
+                elif mid_ts == start_ts or mid_ts + 1 > end_ts:
+                    cap_reason = 'time range cannot be split further'
+                else:
+                    cap_reason = f'max re-chunk depth ({MAX_RECHUNK_DEPTH}) reached'
+                has_rows = bool(result.get('results'))
+                outcome = 'returning partial results' if has_rows else 'no results returned'
                 summary.warnings.append(
-                    f'Chunk in {region} hit {reason} but {cap_reason}; returning partial results'
+                    f'Chunk in {region} hit {reason} but {cap_reason}; {outcome}'
                 )
-                if result.get('results'):
+                if has_rows and not (unsplittable and _is_splittable_failure(result)):
                     summary.successful_chunks += 1
                 else:
                     summary.failed_chunks += 1
@@ -388,7 +450,7 @@ async def _run_chunk(
                 region_ctx,
                 logs_client,
                 log_groups,
-                mid_ts,
+                mid_ts + 1,
                 end_ts,
                 query_string,
                 limit,
