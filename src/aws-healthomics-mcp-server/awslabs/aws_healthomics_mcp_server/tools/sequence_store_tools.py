@@ -741,7 +741,7 @@ async def start_read_set_export_job(
         logger.info(f'Starting read set export job for store: {sequence_store_id}')
         response = client.start_read_set_export_job(
             sequenceStoreId=sequence_store_id,
-            destination={'s3': {'s3Uri': destination_s3_uri}},
+            destination=destination_s3_uri,
             roleArn=role_arn,
             sources=sources,
         )
