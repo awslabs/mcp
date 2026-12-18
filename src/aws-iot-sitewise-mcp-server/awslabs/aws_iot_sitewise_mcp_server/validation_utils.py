@@ -60,7 +60,7 @@ def validate_uuid_format(value: str, field_name: str = 'UUID') -> str:
     if len(value) != 36:
         raise ValueError(f'{field_name} must be exactly 36 characters')
 
-    if not UUID_PATTERN.match(value):
+    if not UUID_PATTERN.fullmatch(value):
         raise ValueError(f'Invalid {field_name} format: {value}')
 
     return value
@@ -90,7 +90,7 @@ def validate_asset_or_model_id(value: str, field_name: str = 'ID') -> str:
     if not (13 <= len(value) <= 139):
         raise ValueError(f'{field_name} must be between 13 and 139 characters')
 
-    if not ASSET_ID_PATTERN.match(value):
+    if not ASSET_ID_PATTERN.fullmatch(value):
         raise ValueError(
             f'Invalid {field_name} format. Must be either UUID format (12345678-1234-1234-1234-123456789012) or external ID format (externalId:my-external-id)'
         )
@@ -137,7 +137,7 @@ def validate_control_characters(value: str, field_name: str = 'String') -> str:
     Raises:
         ValueError: If string contains control characters
     """
-    if not CONTROL_CHAR_PATTERN.match(value):
+    if not CONTROL_CHAR_PATTERN.fullmatch(value):
         raise ValueError(f'{field_name} contains invalid control characters')
 
     return value
@@ -163,7 +163,7 @@ def validate_regex_pattern(
     Raises:
         ValueError: If string doesn't match pattern
     """
-    if not pattern.match(value):
+    if not pattern.fullmatch(value):
         if pattern_description:
             raise ValueError(f'{field_name} must match pattern: {pattern_description}')
         else:
@@ -348,7 +348,7 @@ def validate_iso8601_duration(duration: str, field_name: str = 'duration') -> st
         ValueError: If duration format is invalid
     """
     # Basic validation for ISO 8601 duration format
-    if not re.match(r'^P(\d+D|(\d+Y)|(\d+M))$', duration):
+    if not re.fullmatch(r'^P(\d+D|(\d+Y)|(\d+M))$', duration):
         raise ValueError(f'{field_name} must be in ISO 8601 duration format (e.g., P30D, P1Y)')
 
     return duration
@@ -492,7 +492,7 @@ def validate_iana_timezone(timezone: str, field_name: str = 'timezone') -> str:
         ValueError: If timezone is invalid
     """
     # Check for valid IANA timezone pattern
-    if not IANA_TIMEZONE_PATTERN.match(timezone):
+    if not IANA_TIMEZONE_PATTERN.fullmatch(timezone):
         raise ValueError(
             f'{field_name} "{timezone}" must be a valid IANA timezone identifier (e.g., "America/Chicago", "Europe/London", "UTC", "GMT+05:30")'
         )
@@ -502,7 +502,7 @@ def validate_iana_timezone(timezone: str, field_name: str = 'timezone') -> str:
         parts = timezone.split('/')
         # Validate that each part starts with uppercase and contains only letters/underscores
         for part in parts:
-            if not re.match(r'^[A-Z][a-zA-Z_]*$', part):
+            if not re.fullmatch(r'^[A-Z][a-zA-Z_]*$', part):
                 raise ValueError(
                     f'Invalid timezone component "{part}" in "{timezone}". Each component must start with uppercase letter and contain only letters/underscores'
                 )
@@ -510,7 +510,7 @@ def validate_iana_timezone(timezone: str, field_name: str = 'timezone') -> str:
     # Validate UTC/GMT offset format if present
     if timezone.startswith(('UTC', 'GMT')) and len(timezone) > 3:
         offset_part = timezone[3:]  # Remove UTC/GMT prefix
-        if not re.match(r'^[+-]\d{2}:\d{2}$', offset_part):
+        if not re.fullmatch(r'^[+-]\d{2}:\d{2}$', offset_part):
             raise ValueError(
                 f'Invalid timezone offset format in "{timezone}". Use format like "UTC+05:30" or "GMT-08:00"'
             )
@@ -531,7 +531,7 @@ def validate_time_range(time_range: str, field_name: str = 'timeRange') -> str:
     Raises:
         ValueError: If time range is invalid
     """
-    if not TIME_RANGE_PATTERN.match(time_range):
+    if not TIME_RANGE_PATTERN.fullmatch(time_range):
         raise ValueError(f'{field_name} "{time_range}" must be in 24-hour format "HH:MM-HH:MM"')
 
     # Validate that start time is before end time
@@ -562,7 +562,7 @@ def validate_client_token(token: str, field_name: str = 'clientToken') -> str:
         ValueError: If token is invalid
     """
     validate_string_length(token, 36, 64, field_name)
-    if not re.match(r'\S{36,64}', token):
+    if not re.fullmatch(r'\S{36,64}', token):
         raise ValueError(f'{field_name} format is invalid')
 
     return token
@@ -582,7 +582,7 @@ def validate_next_token(token: str, field_name: str = 'nextToken') -> str:
         ValueError: If token is invalid
     """
     validate_string_length(token, 1, 4096, field_name)
-    if not re.match(r'^[A-Za-z0-9+/=]+$', token):
+    if not re.fullmatch(r'^[A-Za-z0-9+/=]+$', token):
         raise ValueError(f'{field_name} must match pattern [A-Za-z0-9+/=]+')
 
     return token
@@ -639,7 +639,7 @@ def validate_action_type(action_type: str, field_name: str = 'actionType') -> st
         ValueError: If action type is invalid
     """
     validate_string_length(action_type, 1, 256, field_name)
-    if not re.match(r'^[^\u0000-\u001F\u007F]+$', action_type):
+    if not re.fullmatch(r'^[^\u0000-\u001F\u007F]+$', action_type):
         raise ValueError(f'{field_name} contains invalid characters')
 
     return action_type
