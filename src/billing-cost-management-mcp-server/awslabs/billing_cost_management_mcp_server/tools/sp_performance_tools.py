@@ -20,6 +20,7 @@ Updated to use shared utility functions.
 from ..utilities.aws_service_base import (
     PageSpec,
     create_aws_client,
+    empty_json_as_text,
     first_page_fields,
     format_response,
     get_date_range,
@@ -34,7 +35,7 @@ from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from ..utilities.logging_utils import get_context_logger
 from ..utilities.time_utils import monthly_period_note
 from fastmcp import Context, FastMCP
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 sp_performance_server = FastMCP(
@@ -126,7 +127,7 @@ RATE BASIS (all three operations):
   by subtracting other Cost Explorer figures.
 
 SORTING (sort_by; get_savings_plans_coverage and get_savings_plans_utilization_details):
-- A JSON string `{"Key": "...", "SortOrder": "ASCENDING" or "DESCENDING"}`.
+- An object `{"Key": "...", "SortOrder": "ASCENDING" or "DESCENDING"}`.
 - Order of operations: the API sorts every matching item by the key first, then pages;
   max_items=N keeps the first N of that sorted order. So sort_by + max_items=N returns the
   top N items by the key across everything that matches, not N arbitrary items sorted
@@ -174,7 +175,9 @@ get_savings_plans_utilization is not paginated and takes neither parameter):
   `total` is returned only when the whole query came back in one page. It is omitted from a
   multi-page, partial, or next_token continuation result; for the overall figure over the same
   window, use the `total` of get_savings_plans_utilization. Coverage has no `total`; the
-  GetSavingsPlansCoverage API does not return one.""",
+  GetSavingsPlansCoverage API does not return one.
+
+`metrics`, `group_by`, `filter`, `sort_by`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def sp_performance(
     ctx: Context,
@@ -182,12 +185,12 @@ async def sp_performance(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     granularity: str = 'DAILY',
-    metrics: Optional[str] = None,
-    group_by: Optional[str] = None,
-    filter: Optional[str] = None,
+    metrics: Optional[Union[str, List[str]]] = None,
+    group_by: Optional[Union[str, List[Dict[str, Any]]]] = None,
+    filter: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
-    sort_by: Optional[str] = None,
+    sort_by: Optional[Union[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Tool that retrieves AWS Savings Plans coverage and utilization data.
 
@@ -197,15 +200,15 @@ async def sp_performance(
         start_date: Start date in YYYY-MM-DD format (inclusive). Defaults to 30 days ago if not provided. Must be within the last 13 months.
         end_date: End date in YYYY-MM-DD format (exclusive). Defaults to today if not provided. Savings Plans data for the last 2-3 days (counting today) is not processed yet: a start_date in those days returns a DataUnavailableException, and a window reaching into them leaves them out.
         granularity: Time granularity of the data (DAILY, MONTHLY or HOURLY). Defaults to DAILY. HOURLY needs the Cost Explorer hourly granularity opt-in and start_date and end_date in YYYY-MM-DDTHH:MM:SSZ format (YYYY-MM-DD dates return a ValidationException), so pass both dates explicitly with HOURLY. For coverage, ignored when group_by is provided (granularity and group_by are mutually exclusive).
-        metrics: List of metrics to retrieve as a JSON string. For coverage, only 'SpendCoveredBySavingsPlans' is valid.
-        group_by: Optional grouping of results as a JSON string. For coverage, supports SERVICE, REGION, or INSTANCE_TYPE_FAMILY (NOT LINKED_ACCOUNT). Each entry is {"Type": ..., "Key": ...}; there is no "Value" field.
-        filter: Optional filter to apply to the results as a JSON string. Coverage filter dimensions: LINKED_ACCOUNT, REGION, SERVICE, INSTANCE_TYPE_FAMILY. And needs >=2 operands; for one condition pass the leaf object directly. Values are case-sensitive; see FILTER VALUES in the tool description.
+        metrics: Metrics to retrieve, as a list. For coverage, only 'SpendCoveredBySavingsPlans' is valid.
+        group_by: Optional grouping of results as a list. For coverage, supports SERVICE, REGION, or INSTANCE_TYPE_FAMILY (NOT LINKED_ACCOUNT). Each entry is {"Type": ..., "Key": ...}; there is no "Value" field.
+        filter: Optional filter to apply to the results as an object. Coverage filter dimensions: LINKED_ACCOUNT, REGION, SERVICE, INSTANCE_TYPE_FAMILY. And needs >=2 operands; for one condition pass the leaf object directly. Values are case-sensitive; see FILTER VALUES in the tool description.
         max_items: Total number of items to return across all pages. Omit it to fetch every
             page. Coverage and utilization details only. With sort_by, these are the first N
             items in the requested SortOrder (the top N), not N items sorted afterwards.
         next_token: The pagination.next_token from a previous response; continue with otherwise
             identical parameters. Coverage and utilization details only.
-        sort_by: Optional sort as a JSON string, e.g. {"Key": "CoveragePercentage", "SortOrder": "ASCENDING"}.
+        sort_by: Optional sort as an object, e.g. {"Key": "CoveragePercentage", "SortOrder": "ASCENDING"}.
             Applied before max_items, so sort_by + max_items=N returns the top N.
             Coverage and utilization details only (ignored by get_savings_plans_utilization);
             the valid keys differ per operation (see SORTING).
@@ -213,6 +216,10 @@ async def sp_performance(
     Returns:
         Dict containing the savings plans coverage/utilization information
     """
+    metrics = empty_json_as_text(metrics)
+    group_by = empty_json_as_text(group_by)
+    filter = empty_json_as_text(filter)
+    sort_by = empty_json_as_text(sort_by)
     try:
         await ctx.info(f'Savings Plans Coverage/Utilization operation: {operation}')
 
@@ -269,12 +276,12 @@ async def get_savings_plans_coverage(
     start_date: Optional[str],
     end_date: Optional[str],
     granularity: str,
-    metrics: Optional[str],
-    group_by: Optional[str],
-    filter_expr: Optional[str],
+    metrics: Optional[Union[str, List[str]]],
+    group_by: Optional[Union[str, List[Dict[str, Any]]]],
+    filter_expr: Optional[Union[str, Dict[str, Any]]],
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
-    sort_by: Optional[str] = None,
+    sort_by: Optional[Union[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Retrieves Savings Plans coverage data.
 
@@ -284,12 +291,12 @@ async def get_savings_plans_coverage(
         start_date: Start date for the query
         end_date: End date for the query
         granularity: Time granularity (DAILY/MONTHLY/HOURLY)
-        metrics: Metrics to retrieve as JSON string
-        group_by: Grouping dimensions as JSON string
-        filter_expr: Filter expression as JSON string
+        metrics: Metrics to retrieve as a JSON string or the parsed value
+        group_by: Grouping dimensions as a JSON string or the parsed value
+        filter_expr: Filter expression as a JSON string or the parsed value
         max_items: Total number of coverage entries to return. None fetches every page.
         next_token: The token from a previous response.
-        sort_by: Sort definition as JSON string
+        sort_by: Sort definition as a JSON string or the parsed value
 
     Returns:
         Dict containing coverage data
@@ -361,7 +368,7 @@ async def get_savings_plans_utilization(
     start_date: Optional[str],
     end_date: Optional[str],
     granularity: str,
-    filter_expr: Optional[str],
+    filter_expr: Optional[Union[str, Dict[str, Any]]],
 ) -> Dict[str, Any]:
     """Retrieves Savings Plans utilization data.
 
@@ -371,7 +378,7 @@ async def get_savings_plans_utilization(
         start_date: Start date for the query
         end_date: End date for the query
         granularity: Time granularity (DAILY/MONTHLY/HOURLY)
-        filter_expr: Filter expression as JSON string
+        filter_expr: Filter expression as a JSON string or the parsed value
 
     Returns:
         Dict containing utilization data
@@ -451,10 +458,10 @@ async def get_savings_plans_utilization_details(
     ce_client: Any,
     start_date: Optional[str],
     end_date: Optional[str],
-    filter_expr: Optional[str],
+    filter_expr: Optional[Union[str, Dict[str, Any]]],
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
-    sort_by: Optional[str] = None,
+    sort_by: Optional[Union[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Retrieves detailed Savings Plans utilization data.
 
@@ -463,10 +470,10 @@ async def get_savings_plans_utilization_details(
         ce_client: Cost Explorer client
         start_date: Start date for the query
         end_date: End date for the query
-        filter_expr: Filter expression as JSON string
+        filter_expr: Filter expression as a JSON string or the parsed value
         max_items: Total number of Savings Plans to return. None fetches every page.
         next_token: The token from a previous response.
-        sort_by: Sort definition as JSON string
+        sort_by: Sort definition as a JSON string or the parsed value
 
     Returns:
         Dict containing detailed utilization data

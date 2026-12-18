@@ -21,6 +21,7 @@ This package contains utility functions and classes used across the AWS Billing 
 # Import core utilities for easy access from tools
 from .aws_service_base import (
     create_aws_client,
+    empty_json_as_text,
     parse_json,
     get_date_range,
     validate_date_format,

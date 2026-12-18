@@ -22,6 +22,7 @@ import re
 from ..utilities.aws_service_base import (
     PageSpec,
     create_aws_client,
+    empty_json_as_text,
     first_page_fields,
     format_response,
     handle_aws_error,
@@ -33,7 +34,7 @@ from ..utilities.aws_service_base import (
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from datetime import date, datetime, timezone
 from fastmcp import Context, FastMCP
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 cost_comparison_server = FastMCP(
@@ -356,7 +357,9 @@ Pagination (both operations):
 - If the result has complete_dataset: false, it is partial: call again with a larger
   max_items, continue with next_token, or say the result is partial.
 - total_cost_and_usage comes from the first page only and isn't repeated on continuation
-  calls.""",
+  calls.
+
+`group_by`, `filter`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def cost_comparison(
     ctx: Context,
@@ -366,8 +369,8 @@ async def cost_comparison(
     comparison_start_date: str,
     comparison_end_date: str,
     metric_for_comparison: str,
-    group_by: Optional[str] = None,
-    filter: Optional[str] = None,
+    group_by: Optional[Union[str, List[Dict[str, Any]]]] = None,
+    filter: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
     billing_view_arn: Optional[str] = None,
@@ -382,8 +385,8 @@ async def cost_comparison(
         comparison_start_date: Comparison period start date in YYYY-MM-DD format (must be first day of month)
         comparison_end_date: Comparison period end date in YYYY-MM-DD format (must be first day of next month)
         metric_for_comparison: The metric to compare, exact case. getCostAndUsageComparisons: AmortizedCost, BlendedCost, NetAmortizedCost, NetUnblendedCost, NormalizedUsageAmount, UnblendedCost, UsageQuantity. getCostComparisonDrivers: the five *Cost metrics only
-        group_by: Optional grouping of results as a JSON string (e.g., '[{"Type": "DIMENSION", "Key": "SERVICE"}]')
-        filter: Optional Cost Explorer Expression as a JSON string. Keys and values match exactly, including case; MatchOptions only EQUALS/CASE_SENSITIVE (plus ABSENT, without Values, for Tags and CostCategories); no RESOURCE_ID; at most 200 values in total
+        group_by: Optional grouping of results as a list (e.g., [{"Type": "DIMENSION", "Key": "SERVICE"}])
+        filter: Optional Cost Explorer Expression as an object. Keys and values match exactly, including case; MatchOptions only EQUALS/CASE_SENSITIVE (plus ABSENT, without Values, for Tags and CostCategories); no RESOURCE_ID; at most 200 values in total
         max_items: Total comparisons or drivers to return. None fetches every page.
         next_token: Pagination token from a previous response
         billing_view_arn: Optional ARN of a specific billing view
@@ -391,6 +394,8 @@ async def cost_comparison(
     Returns:
         Dict containing the cost comparison information
     """
+    group_by = empty_json_as_text(group_by)
+    filter = empty_json_as_text(filter)
     try:
         await ctx.info(f'Cost comparison operation: {operation}')
 
@@ -475,8 +480,8 @@ async def get_cost_and_usage_comparisons(
     comparison_start_date: str,
     comparison_end_date: str,
     metric_for_comparison: str,
-    group_by: Optional[str],
-    filter_expr: Optional[str],
+    group_by: Optional[Union[str, List[Dict[str, Any]]]],
+    filter_expr: Optional[Union[str, Dict[str, Any]]],
     max_items: Optional[int],
     next_token: Optional[str],
     billing_view_arn: Optional[str],
@@ -491,8 +496,8 @@ async def get_cost_and_usage_comparisons(
         comparison_start_date: Start date for comparison period
         comparison_end_date: End date for comparison period
         metric_for_comparison: Metric to compare
-        group_by: Optional grouping as JSON string
-        filter_expr: Optional filter as JSON string
+        group_by: Optional grouping as a JSON string or the parsed value
+        filter_expr: Optional filter as a JSON string or the parsed value
         max_items: Total items to return. None fetches every page.
         next_token: Pagination token from a previous response
         billing_view_arn: Optional billing view ARN
@@ -579,8 +584,8 @@ async def get_cost_comparison_drivers(
     comparison_start_date: str,
     comparison_end_date: str,
     metric_for_comparison: str,
-    group_by: Optional[str],
-    filter_expr: Optional[str],
+    group_by: Optional[Union[str, List[Dict[str, Any]]]],
+    filter_expr: Optional[Union[str, Dict[str, Any]]],
     max_items: Optional[int],
     next_token: Optional[str],
     billing_view_arn: Optional[str],
@@ -595,8 +600,8 @@ async def get_cost_comparison_drivers(
         comparison_start_date: Start date for comparison period
         comparison_end_date: End date for comparison period
         metric_for_comparison: Metric to compare
-        group_by: Optional grouping as JSON string
-        filter_expr: Optional filter as JSON string
+        group_by: Optional grouping as a JSON string or the parsed value
+        filter_expr: Optional filter as a JSON string or the parsed value
         max_items: Total items to return. None fetches every page.
         next_token: Pagination token from a previous response
         billing_view_arn: Optional billing view ARN
