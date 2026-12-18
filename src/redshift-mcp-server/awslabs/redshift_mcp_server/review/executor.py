@@ -78,7 +78,7 @@ async def review_cluster(
     # Keyed as the findings are, so the two are comparable: a signal that ran counts once however
     # many rows carry it. A query holds one signal per UNION ALL branch and each branch returns
     # one row, but several branches repeat a label to attach a second and third recommendation to
-    # it, so rows exceed signals - 55 against 48 on a provisioned cluster, 37 against 32 on a
+    # it, so rows exceed signals - 58 against 51 on a provisioned cluster, 37 against 32 on a
     # workgroup.
     evaluated: set[tuple[str, str]] = set()
 
