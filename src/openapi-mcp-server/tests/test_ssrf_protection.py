@@ -237,6 +237,22 @@ async def test_validate_url_malformed_hostname_does_not_crash():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://example.com:99999/spec.json',
+        'https://example.com:abc/spec.json',
+        'https://example.com:0/spec.json',
+    ],
+)
+async def test_validate_url_invalid_port_raises_ssrf_error(url):
+    """A malformed port raises SSRFError, which callers handle by skipping
+    the spec, instead of an uncaught ValueError from urlparse."""
+    with pytest.raises(SSRFError, match='Invalid URL'):
+        await validate_url_for_spec(url)
+
+
+@pytest.mark.asyncio
 async def test_validate_url_oserror_from_dns_wrapped_as_ssrf():
     """OSError from DNS resolution is wrapped as SSRFError."""
     with patch(

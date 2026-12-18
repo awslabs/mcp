@@ -67,8 +67,19 @@ async def validate_url_for_spec(
     if not parsed.netloc:
         raise SSRFError('URL must have a host')
 
-    hostname = parsed.hostname or parsed.netloc
-    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    try:
+        hostname = parsed.hostname or parsed.netloc
+        # Accessing .port raises ValueError for a non-numeric or out-of-range
+        # port. Callers only handle SSRFError, so report it as one instead of
+        # letting a malformed URL take the whole server down.
+        explicit_port = parsed.port
+    except ValueError as e:
+        raise SSRFError(f'Invalid URL: {e}') from e
+
+    if explicit_port == 0:
+        raise SSRFError('Invalid URL: port 0 is not a usable port')
+
+    port = explicit_port or (443 if parsed.scheme == 'https' else 80)
 
     try:
         resolved_ips = await resolve_hostname(hostname, port)
