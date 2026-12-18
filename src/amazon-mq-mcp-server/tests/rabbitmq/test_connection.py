@@ -1,6 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import pika
 import pytest
 from awslabs.amazon_mq_mcp_server.rabbitmq.connection import (
     RabbitMQConnection,
@@ -18,6 +19,26 @@ class TestRabbitMQConnection:
         assert conn.protocol == 'amqps'
         assert conn.url == 'amqps://user:pass@test-host:5671'  # pragma: allowlist secret
         assert conn.parameters.ssl_options is not None
+
+    @pytest.mark.parametrize(
+        'username,password',
+        [
+            ('user', 'Abcd/efgh1234'),
+            ('user', 'Abcd#efgh1234'),
+            ('user', 'Abcd?efgh1234'),
+            ('user', 'Abcd%efgh1234'),
+            ('us/er', 'pass'),
+        ],
+    )
+    def test_init_with_reserved_characters_in_credentials(self, username, password):
+        """Test that URL-reserved characters in credentials reach pika unchanged."""
+        conn = RabbitMQConnection('test-host', username, password)
+        credentials = conn.parameters.credentials
+        assert isinstance(credentials, pika.PlainCredentials)
+        assert credentials.username == username
+        assert credentials.password == password
+        assert conn.parameters.host == 'test-host'
+        assert conn.parameters.port == 5671
 
     @patch('awslabs.amazon_mq_mcp_server.rabbitmq.connection.pika.BlockingConnection')
     def test_get_channel(self, mock_connection_class):
