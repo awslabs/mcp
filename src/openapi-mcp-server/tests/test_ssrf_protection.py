@@ -246,8 +246,11 @@ async def test_validate_url_malformed_hostname_does_not_crash():
     ],
 )
 async def test_validate_url_invalid_port_raises_ssrf_error(url):
-    """A malformed port raises SSRFError, which callers handle by skipping
-    the spec, instead of an uncaught ValueError from urlparse."""
+    """A malformed port raises SSRFError.
+
+    Callers handle it by skipping the spec, instead of an uncaught
+    ValueError from urlparse.
+    """
     with pytest.raises(SSRFError, match='Invalid URL'):
         await validate_url_for_spec(url)
 
