@@ -135,7 +135,7 @@
       "description": "Get latest AWS docs, code samples, and other official content",
       "icon": "\ud83d\udcda",
       "id": "aws-knowledge-mcp-server",
-      "name": "AWS Knowledge MCP Server",
+      "name": "AWS Knowledge MCP Server (Deprecated)",
       "source_path": "src/aws-knowledge-mcp-server/",
       "subcategory": "Real-time Documentation Access",
       "tags": [
