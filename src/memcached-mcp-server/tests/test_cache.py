@@ -323,20 +323,14 @@ async def test_cache_delete_error(mock_client):
 
 
 @pytest.mark.asyncio
-async def test_cache_delete_many_success(mock_client):
-    """Test successful delete_many operation."""
-    mock_client.delete_many.return_value = []
-    result = await cache.cache_delete_many(['key1', 'key2'])
-    assert result == 'Successfully deleted 2 keys'
-    mock_client.delete_many.assert_called_once_with(['key1', 'key2'])
-
-
-@pytest.mark.asyncio
-async def test_cache_delete_many_partial_failure(mock_client):
-    """Test delete_many operation with partial failure."""
-    mock_client.delete_many.return_value = ['key2']
-    result = await cache.cache_delete_many(['key1', 'key2'])
-    assert result == "Failed to delete keys: ['key2']"
+@pytest.mark.parametrize('delete', [cache.cache_delete_many, cache.cache_delete_multi])
+@pytest.mark.parametrize('keys', [[], ['key1', 'key2']])
+async def test_cache_delete_many_success(mock_client, delete, keys):
+    """The client reports batch submission, not which individual keys existed."""
+    mock_client.delete_many.return_value = True
+    result = await delete(keys)
+    assert result == f'Requested deletion of {len(keys)} keys'
+    mock_client.delete_many.assert_called_once_with(keys)
 
 
 @pytest.mark.asyncio
