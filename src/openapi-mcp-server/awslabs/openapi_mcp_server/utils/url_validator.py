@@ -133,8 +133,7 @@ def validate_spec_path(
         # appending another one would make the prefix '//' and reject
         # every path under it.
         if not any(
-            resolved_str == d
-            or resolved_str.startswith(d if d.endswith(os.sep) else d + os.sep)
+            resolved_str == d or resolved_str.startswith(d if d.endswith(os.sep) else d + os.sep)
             for d in allowed_resolved
         ):
             raise SSRFError(f'Path {resolved} is not within allowed directories: {allowed_dirs}')
