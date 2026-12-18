@@ -1520,6 +1520,76 @@ class TestK8sProxySupport:
             assert mock_config.proxy == 'http://uppercase-proxy.example.com:8080'
 
 
+class TestK8sNoProxySupport:
+    """Test NO_PROXY handling against the real kubernetes REST client."""
+
+    ENDPOINT = 'https://ABC123.gr7.us-west-2.eks.amazonaws.com'
+    PROXY = 'http://proxy.example.com:3128'
+    PROXY_VARS = [
+        'HTTPS_PROXY',
+        'https_proxy',
+        'HTTP_PROXY',
+        'http_proxy',
+        'NO_PROXY',
+        'no_proxy',
+    ]
+
+    def _uses_proxy(self, env):
+        """Configure a real kubernetes Configuration and report whether it is proxied."""
+        import urllib3
+        from kubernetes import client
+        from kubernetes.client.rest import RESTClientObject
+
+        clean_env = {k: v for k, v in os.environ.items() if k not in self.PROXY_VARS}
+        clean_env.update(env)
+        with patch.dict(os.environ, clean_env, clear=True):
+            config = client.Configuration()
+            config.host = self.ENDPOINT
+            k8s_apis = K8sApis.__new__(K8sApis)
+            k8s_apis._configure_proxy_settings(config)
+            rest_client = RESTClientObject(config)
+        return isinstance(rest_client.pool_manager, urllib3.ProxyManager)
+
+    def test_endpoint_in_no_proxy_bypasses_proxy(self):
+        """Test that the proxy is bypassed when the endpoint matches NO_PROXY."""
+        assert not self._uses_proxy({'HTTPS_PROXY': self.PROXY, 'NO_PROXY': '.eks.amazonaws.com'})
+
+    def test_endpoint_not_in_no_proxy_uses_proxy(self):
+        """Test that the proxy is used when the endpoint does not match NO_PROXY."""
+        assert self._uses_proxy({'HTTPS_PROXY': self.PROXY, 'NO_PROXY': 'internal.example.com'})
+
+    def test_lowercase_no_proxy_bypasses_proxy(self):
+        """Test that lowercase no_proxy is respected."""
+        assert not self._uses_proxy({'https_proxy': self.PROXY, 'no_proxy': '.eks.amazonaws.com'})
+
+    def test_no_proxy_list_with_matching_entry_bypasses_proxy(self):
+        """Test that a comma-separated NO_PROXY list is matched entry by entry."""
+        assert not self._uses_proxy(
+            {
+                'HTTPS_PROXY': self.PROXY,
+                'NO_PROXY': 'localhost,127.0.0.1, us-west-2.eks.amazonaws.com',
+            }
+        )
+
+    def test_no_proxy_wildcard_bypasses_proxy(self):
+        """Test that NO_PROXY='*' bypasses the proxy for every host."""
+        assert not self._uses_proxy({'HTTPS_PROXY': self.PROXY, 'NO_PROXY': '*'})
+
+    def test_uppercase_no_proxy_takes_precedence(self):
+        """Test that NO_PROXY takes precedence over no_proxy, like the proxy variables."""
+        assert not self._uses_proxy(
+            {
+                'HTTPS_PROXY': self.PROXY,
+                'NO_PROXY': '.eks.amazonaws.com',
+                'no_proxy': 'internal.example.com',
+            }
+        )
+
+    def test_no_proxy_without_proxy_is_ignored(self):
+        """Test that NO_PROXY alone does not configure a proxy."""
+        assert not self._uses_proxy({'NO_PROXY': '.eks.amazonaws.com'})
+
+
 class TestK8sApisFromApiClient:
     """Tests for the K8sApis.from_api_client classmethod."""
 
