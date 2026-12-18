@@ -73,6 +73,13 @@ MCP server for accessing AWS Billing and Cost Management capabilities.
 - **Invoice units**: List and retrieve invoice unit definitions (groups of accounts that receive a separate invoice, with their receiver account and linked-account rules), filtered by name, receiver, or member account; and fetch invoice receiver profiles (legal name, address, tax registration number) for a set of accounts
 - **Procurement portal preferences**: List and retrieve procurement portal connections (SAP Business Network, Coupa) and e-invoice delivery / purchase-order retrieval settings
 
+### AWS Payments
+
+- **Account balance**: Totals of invoices due, invoices past due, and unapplied credit memos, one amount per merchant of record and currency
+- **Invoice payment status**: List invoices and credit memos with their settlement status (`OUTSTANDING`, `PROCESSING`, `SETTLED`, `CANCELED`), outstanding / processing / settled / canceled balances, and optionally the due status (`DUE` or `PAST_DUE`), due date, billing period and payment terms
+- **Payment methods**: List the payment instruments on the account and whether each is `ACTIVE`, `PENDING_SETUP`, `SETUP_IN_PROGRESS` or `INVALID`
+- **Read-only**: The tool calls only the six read-only AWS Payments APIs; it cannot make, change or cancel a payment or a payment method
+
 ### AWS Billing Preferences
 
 - **Discount sharing configuration**: Retrieve which member accounts participate in the Reserved Instance / Savings Plans discount pool and in credit sharing, whether newly created accounts join automatically, and whether sharing is open — the authoritative answer to "is this account excluded from commitment sharing", which cannot be inferred from RI/SP coverage data
@@ -371,6 +378,15 @@ AWS Invoicing:
 - invoicing:ListProcurementPortalPreferences
 - invoicing:GetProcurementPortalPreference
 
+AWS Payments (read-only; `payments:GetPaymentStatus` is required alongside the financial-record and balance actions):
+- payments:GetPaymentStatus
+- payments:GetAccountBalance
+- payments:ListFinancialRecords
+- payments:GetFinancialRecord
+- payments:BatchGetFinancialRecord
+- payments:ListPaymentInstruments
+- payments:GetPaymentInstrument
+
 AWS Billing:
 - billing:GetBillingView
 - billing:ListBillingViews
@@ -572,3 +588,6 @@ The server currently supports the following AWS services
     - `list-source-views-for-billing-view`: list source views that a custom billing view is built from
     - `get-resource-policy`: retrieve the resource-based policy attached to a billing view
     - `list-billing-view-segments`: list billing view segments over a time period to determine billing domain (BILLABLE vs PRO_FORMA) and account relationships
+
+19. **AWS Payments**
+    - `payments` tool: get_account_balance, list_financial_records, get_financial_record, batch_get_financial_records, list_payment_instruments, get_payment_instrument
