@@ -2585,6 +2585,17 @@ _READ_ONLY_QUALIFIED_MUTATOR_CALLS = [
 _SAFE_MUTATOR_PROBES = set(_READ_ONLY_MUTATOR_CALLS + _READ_ONLY_QUALIFIED_MUTATOR_CALLS)
 READONLY_BLOCKED_QUERIES += sorted(_SAFE_MUTATOR_PROBES)
 
+# Field-notation / functional-notation spellings of the write set:
+# ``(expr).fn`` invokes ``fn(expr)`` but parses as A_Indirection, not FuncCall.
+# The cast target does not exist, so a write-mode probe fails at type
+# resolution before the function runs -- proving "read-only guard rejects /
+# write-mode guard permits" for the field-notation spelling too.
+_READ_ONLY_FIELD_NOTATION_CALLS = [
+    f'SELECT (NULL::{_POLICY_PROBE_TYPE}).nextval',
+    f'SELECT (NULL::{_POLICY_PROBE_TYPE}).setval',
+]
+READONLY_BLOCKED_QUERIES += _READ_ONLY_FIELD_NOTATION_CALLS
+
 # Queries that MUST be blocked in BOTH read-only and write mode because they
 # are in the dangerous set (dangerous functions and security-sensitive GUCs),
 # which the parser-based guard rejects regardless of the readonly flag.
