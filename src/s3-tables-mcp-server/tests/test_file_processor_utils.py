@@ -20,6 +20,7 @@ from awslabs.s3_tables_mcp_server.file_processor.utils import (
     convert_column_names_to_snake_case,
     import_file_to_table,
 )
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 
@@ -814,7 +815,7 @@ async def test_import_file_to_table_with_temporal_conversion():
 
 @pytest.mark.asyncio
 async def test_convert_temporal_fields_fallback_column_by_column():
-    """Test convert_temporal_fields_in_table falls back to column-by-column conversion when direct cast fails."""
+    """Test convert_temporal_fields_in_table converts column by column, without a whole-table cast."""
     from awslabs.s3_tables_mcp_server.file_processor.utils import (
         convert_temporal_fields_in_table,
     )
@@ -929,3 +930,148 @@ async def test_convert_temporal_fields_fallback_with_individual_column_cast():
     assert converted_table.column('id').to_pylist() == [1, 2, 3]
     assert converted_table.column('score').to_pylist() == [100.5, 200.5, 300.5]
     assert converted_table.column('name').to_pylist() == ['Alice', 'Bob', 'Charlie']
+
+
+def test_convert_temporal_fields_matches_columns_by_name():
+    """Columns in a different order than the table are matched by name."""
+    from awslabs.s3_tables_mcp_server.file_processor.utils import (
+        convert_temporal_fields_in_table,
+    )
+
+    source_table = pa.table({'name': ['a', 'b'], 'id': [1, 2]})
+    target_schema = pa.schema([pa.field('id', pa.int64()), pa.field('name', pa.string())])
+
+    converted_table = convert_temporal_fields_in_table(source_table, target_schema)
+
+    assert converted_table.schema == target_schema
+    assert converted_table.to_pylist() == [{'id': 1, 'name': 'a'}, {'id': 2, 'name': 'b'}]
+
+
+def test_convert_temporal_fields_fills_missing_nullable_column():
+    """A nullable column the file leaves out is filled with nulls."""
+    from awslabs.s3_tables_mcp_server.file_processor.utils import (
+        convert_temporal_fields_in_table,
+    )
+
+    source_table = pa.table({'id': [1, 2]})
+    target_schema = pa.schema([pa.field('id', pa.int64()), pa.field('name', pa.string())])
+
+    converted_table = convert_temporal_fields_in_table(source_table, target_schema)
+
+    assert converted_table.schema == target_schema
+    assert converted_table.column('name').to_pylist() == [None, None]
+
+
+def test_convert_temporal_fields_rejects_missing_required_column():
+    """A non-nullable column the file leaves out is an error."""
+    from awslabs.s3_tables_mcp_server.file_processor.utils import (
+        convert_temporal_fields_in_table,
+    )
+
+    source_table = pa.table({'name': ['a']})
+    target_schema = pa.schema(
+        [pa.field('id', pa.int64(), nullable=False), pa.field('name', pa.string())]
+    )
+
+    with pytest.raises(ValueError, match="Required column 'id' is missing"):
+        convert_temporal_fields_in_table(source_table, target_schema)
+
+
+def test_convert_temporal_fields_rejects_unknown_column():
+    """A column the table does not have is an error."""
+    from awslabs.s3_tables_mcp_server.file_processor.utils import (
+        convert_temporal_fields_in_table,
+    )
+
+    source_table = pa.table({'id': [1], 'extra': ['x']})
+    target_schema = pa.schema([pa.field('id', pa.int64())])
+
+    with pytest.raises(ValueError, match=r"Columns not in the table schema: \['extra'\]"):
+        convert_temporal_fields_in_table(source_table, target_schema)
+
+
+@pytest.mark.parametrize(
+    'values, source_type, target_type',
+    [
+        ([1.9], pa.float64(), pa.int64()),
+        ([3_000_000_000], pa.int64(), pa.int32()),
+        ([3_000_000_000.0], pa.float64(), pa.int32()),
+    ],
+)
+def test_convert_temporal_fields_rejects_lossy_numeric_values(values, source_type, target_type):
+    """A value that does not fit the target type is an error, not truncated or wrapped."""
+    from awslabs.s3_tables_mcp_server.file_processor.utils import (
+        convert_temporal_fields_in_table,
+    )
+
+    source_table = pa.table({'qty': pa.array(values, type=source_type)})
+    target_schema = pa.schema([pa.field('qty', target_type)])
+
+    with pytest.raises(ValueError, match="Cannot convert column 'qty'"):
+        convert_temporal_fields_in_table(source_table, target_schema)
+
+
+def test_convert_temporal_fields_keeps_exact_numeric_conversions():
+    """Numeric values that fit the target type are converted."""
+    from awslabs.s3_tables_mcp_server.file_processor.utils import (
+        convert_temporal_fields_in_table,
+    )
+
+    source_table = pa.table({'qty': pa.array([2.0]), 'n': pa.array([7], type=pa.int64())})
+    target_schema = pa.schema([pa.field('qty', pa.int64()), pa.field('n', pa.int32())])
+
+    converted_table = convert_temporal_fields_in_table(source_table, target_schema)
+
+    assert converted_table.to_pylist() == [{'qty': 2, 'n': 7}]
+
+
+def test_convert_temporal_fields_truncates_sub_microsecond_timestamps():
+    """Nanosecond timestamps are converted to the table's microsecond precision."""
+    from awslabs.s3_tables_mcp_server.file_processor.utils import (
+        convert_temporal_fields_in_table,
+    )
+
+    source_table = pa.table({'ts': pa.array([1_000_000_123], type=pa.timestamp('ns'))})
+    target_schema = pa.schema([pa.field('ts', pa.timestamp('us'))])
+
+    converted_table = convert_temporal_fields_in_table(source_table, target_schema)
+
+    assert converted_table.column('ts').to_pylist() == [datetime(1970, 1, 1, 0, 0, 1)]
+
+
+@pytest.mark.asyncio
+async def test_import_file_to_table_does_not_append_lossy_values():
+    """A lossy value makes the import fail without appending any rows."""
+    mock_s3_client = MagicMock()
+    mock_s3_client.get_object.return_value = {'Body': MagicMock(read=lambda: b'bytes')}
+    mock_table = MagicMock()
+    mock_table.schema.return_value.as_arrow.return_value = pa.schema(
+        [pa.field('id', pa.int64()), pa.field('qty', pa.int32())]
+    )
+    mock_catalog = MagicMock()
+    mock_catalog.load_table.return_value = mock_table
+    source_table = pa.table({'id': [1, 2], 'qty': [1.9, 2.0]})
+
+    with (
+        patch(
+            'awslabs.s3_tables_mcp_server.file_processor.utils.pyiceberg_load_catalog',
+            return_value=mock_catalog,
+        ),
+        patch(
+            'awslabs.s3_tables_mcp_server.file_processor.utils.get_s3_client',
+            return_value=mock_s3_client,
+        ),
+    ):
+        result = await import_file_to_table(
+            warehouse='test-warehouse',
+            region='us-west-2',
+            namespace='testns',
+            table_name='testtable',
+            s3_url='s3://bucket/test.csv',
+            create_pyarrow_table=lambda file_like: source_table,
+            preserve_case=True,
+        )
+
+    assert result['status'] == 'error'
+    assert "Cannot convert column 'qty' from double to int32" in result['error']
+    mock_table.append.assert_not_called()
