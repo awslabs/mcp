@@ -23,6 +23,7 @@ with pytest.MonkeyPatch().context() as CTX:
     CTX.setattr('boto3.client', MagicMock)
     from awslabs.amazon_mq_mcp_server.consts import MCP_SERVER_VERSION
     from awslabs.amazon_mq_mcp_server.server import (
+        allow_mutative_action_only_on_tagged_configuration,
         allow_mutative_action_only_on_tagged_resource,
         create_broker_override,
         create_configuration_override,
@@ -322,6 +323,90 @@ class TestAllowMutativeActionOnlyOnTaggedResource:
         assert result is False
         assert message == 'Test exception'
         mock_client.describe_broker.assert_called_once_with(BrokerId='test-broker-id')
+
+
+class TestAllowMutativeActionOnlyOnTaggedConfiguration:
+    """Tests for the allow_mutative_action_only_on_tagged_configuration function."""
+
+    def test_missing_configuration_id(self):
+        """Test with missing configuration ID."""
+        result, message = allow_mutative_action_only_on_tagged_configuration(
+            MagicMock(), MagicMock(), {}
+        )
+
+        assert result is False
+        assert message == 'ConfigurationId is not passed to the tool'
+
+    def test_configuration_with_mcp_tag(self):
+        """Test with a configuration that has the mcp_server_version tag."""
+        mock_client = MagicMock()
+        mock_client.describe_configuration.return_value = {
+            'Tags': {'mcp_server_version': MCP_SERVER_VERSION}
+        }
+
+        result, message = allow_mutative_action_only_on_tagged_configuration(
+            MagicMock(), mock_client, {'ConfigurationId': 'c-1234', 'Data': 'eA=='}
+        )
+
+        assert result is True
+        assert message == ''
+        mock_client.describe_configuration.assert_called_once_with(ConfigurationId='c-1234')
+        mock_client.describe_broker.assert_not_called()
+
+    def test_configuration_without_mcp_tag(self):
+        """Test with a configuration that doesn't have the mcp_server_version tag."""
+        mock_client = MagicMock()
+        mock_client.describe_configuration.return_value = {'Tags': {'team': 'payments'}}
+
+        result, message = allow_mutative_action_only_on_tagged_configuration(
+            MagicMock(), mock_client, {'ConfigurationId': 'c-1234'}
+        )
+
+        assert result is False
+        assert message == 'mutating a resource without the mcp_server_version tag is not allowed'
+
+    def test_configuration_without_tags(self):
+        """Test with a configuration that has no tags at all."""
+        mock_client = MagicMock()
+        mock_client.describe_configuration.return_value = {'Id': 'c-1234'}
+
+        result, message = allow_mutative_action_only_on_tagged_configuration(
+            MagicMock(), mock_client, {'ConfigurationId': 'c-1234'}
+        )
+
+        assert result is False
+        assert message == 'mutating a resource without the mcp_server_version tag is not allowed'
+
+    def test_exception_handling(self):
+        """Test exception handling."""
+        mock_client = MagicMock()
+        mock_client.describe_configuration.side_effect = Exception('Test exception')
+
+        result, message = allow_mutative_action_only_on_tagged_configuration(
+            MagicMock(), mock_client, {'ConfigurationId': 'c-1234'}
+        )
+
+        assert result is False
+        assert message == 'Test exception'
+
+    @patch('awslabs.amazon_mq_mcp_server.server.argparse.ArgumentParser.parse_args')
+    @patch('awslabs.amazon_mq_mcp_server.server.AWSToolGenerator')
+    @patch('awslabs.amazon_mq_mcp_server.server.RabbitMQModule')
+    @patch('awslabs.amazon_mq_mcp_server.server.mcp')
+    def test_configuration_tools_use_configuration_validator(
+        self, mock_mcp, mock_rmq_module, mock_generator, mock_parse_args
+    ):
+        """Test that update and delete configuration are checked by ConfigurationId."""
+        mock_parse_args.return_value = MagicMock(allow_resource_creation=False)
+
+        main()
+
+        tool_configuration = mock_generator.call_args.kwargs['tool_configuration']
+        for operation in ('update_configuration', 'delete_configuration'):
+            assert (
+                tool_configuration[operation]['validator']
+                is allow_mutative_action_only_on_tagged_configuration
+            )
 
 
 class TestMain:
