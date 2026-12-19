@@ -58,8 +58,6 @@ class Courier(ConfigurableEntity):
 # Product Entity Configuration
 PRODUCT_CONFIG = EntityConfig(
     entity_type='MENU',
-    pk_fields=('warehouse_id',),
-    pk_delimiters='#',
     sk_fields=(
         'category',
         'product_id',
@@ -131,8 +129,6 @@ class Product(ConfigurableEntity):
 # Rating Entity Configuration
 RATING_CONFIG = EntityConfig(
     entity_type='REVIEW',
-    pk_fields=('warehouse_id',),
-    pk_delimiters='#',
     sk_fields=(
         'created_at',
         'rating_id',
@@ -163,8 +159,6 @@ class Rating(ConfigurableEntity):
 # WarehouseProfile Entity Configuration
 WAREHOUSEPROFILE_CONFIG = EntityConfig(
     entity_type='PROFILE',
-    pk_fields=('warehouse_id',),
-    pk_delimiters='#',
     pk_builder=lambda entity: f'{entity.warehouse_id}',
     pk_lookup_builder=lambda warehouse_id: f'{warehouse_id}',
     sk_builder=lambda entity: 'PROFILE',

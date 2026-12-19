@@ -54,11 +54,13 @@ class EntityConfig:
 
 
 def _reject_key_delimiter(values: Iterable[Any], delimiters: str = '#') -> None:
-    """Reject string field values that contain a key template delimiter."""
+    """Reject field values whose rendered text contains a key template delimiter."""
     if not delimiters:
         return
     for value in values:
-        if isinstance(value, str) and any(char in value for char in delimiters):
+        # Check the text the f-string key builder renders, so Decimal('1.2') counts
+        # for a '.' delimiter just like '1.2' does.
+        if value is not None and any(char in f'{value}' for char in delimiters):
             raise ValueError(
                 'Key field values cannot contain ' + ', '.join(repr(c) for c in delimiters)
             )
@@ -120,8 +122,6 @@ class ConfigurableEntity(BaseModel):
     def get_sk_prefix(cls, **kwargs) -> str:
         """Get prefix for querying multiple items"""
         config = cls.get_config()
-        if config.sk_fields:
-            _reject_key_delimiter(kwargs.values(), config.sk_delimiters)
         if config.prefix_builder:
             return config.prefix_builder(**kwargs)
         return f'{config.entity_type}#'

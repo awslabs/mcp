@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Tags and Resource Policies Operations
   - Miscellaneous Operations (describe endpoints and describe limits)
 
-- **Migration:** Use the AWS API MCP Server to perform these operations going forward.
+- **Migration:** Regenerate existing data access layers. Query results parsed by the base repository still include items whose key fields already contain a delimiter. `create`, `update` and `delete_entity` raise for those items when a checked main-table key field holds a delimiter, and so do `get` and `delete` when called with keys from the generated lookup builders. GSI key fields are checked only by the generated `build_gsi_*` methods, not on write. Rewrite affected field values without the delimiter before using the regenerated code on them.
 
 ## [1.0.0] - 2025-05-26
 
@@ -50,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **BREAKING CHANGE:** Generated Python data access layers now raise `ValueError` when a key field value contains a delimiter from its key template, so two different sets of field values can no longer build the same key and overwrite each other's item. The delimiter is taken from the template (for example `#` in `{a}#{b}`, `|` in `{a}|{b}`). Checked: main-table keys that join two or more fields, every main-table key field when several entities share a table, and GSI key strings that join two or more fields. Not checked: a single-entity table's bare `{field}` key or single field behind a static prefix, multi-attribute GSI keys, bare `{field}` GSI templates, and templates whose fields are adjacent (`{a}{b}`) or separated only by letters or digits.
+- **BREAKING CHANGE:** Generated Python data access layers now raise `ValueError` when a key field value contains a delimiter from its key template, so a delimiter inside a value can no longer make two different sets of field values build the same key and overwrite each other's item. The delimiter is taken from the template (for example `#` in `{a}#{b}`, `|` in `{a}|{b}`). Checked: main-table keys that join two or more fields, main-table key fields in a table shared by several entities when another entity's template in the same key position could produce the same text (delimiters taken from that key position), and GSI key strings that join two or more fields. Not checked: a single-entity table's bare `{field}` key or single field behind a static prefix, multi-attribute GSI keys, bare `{field}` GSI templates, and templates whose fields are adjacent (`{a}{b}`) or separated only by letters or digits, and format specs that drop information (`{a:.1}`, `{a:.1f}`).
 - **Migration:** Regenerate existing data access layers. Queries still return items whose key fields already contain a delimiter, but `create`, `get`, `update` and `delete` on them raise, and so do the generated GSI key builders when a checked GSI field holds one. Rewrite those field values without the delimiter before using the regenerated code on them.
 
 ### Security

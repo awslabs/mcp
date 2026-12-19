@@ -47,7 +47,6 @@ def test_key_builders_reject_delimiter_in_field_values():
         lambda: KeyEntity.build_pk_for_lookup(user_id='alice', course_id='a#b'),
         lambda: KeyEntity.build_sk_for_lookup('a#b'),
         lambda: KeyEntity.build_sk_for_lookup(lesson_id='a#b'),
-        lambda: KeyEntity.get_sk_prefix(lesson_id='a#b'),
     ]
     for build in cases:
         with pytest.raises(ValueError, match="Key field values cannot contain '#'"):
@@ -64,6 +63,8 @@ def test_key_builders_preserve_plain_and_numeric_values():
     assert KeyEntity.build_sk_for_lookup(lesson_id='one') == entity.sk()
     assert KeyEntity.get_sk_prefix() == 'PROGRESS#'
     assert KeyEntity.get_sk_prefix(lesson_id='one') == 'PROGRESS#'
+    # The prefix builder ignores lesson_id, so a delimiter in it cannot collide.
+    assert KeyEntity.get_sk_prefix(lesson_id='a#b') == 'PROGRESS#'
     assert KeyEntity.build_pk_for_lookup(1, Decimal('2.5')) == 'USER#1#COURSE#2.5'
     assert KeyEntity.build_sk_for_lookup(Decimal('3.5')) == 'PROGRESS#3.5'
     assert KeyEntity.get_sk_prefix(lesson_id=Decimal('3.5')) == 'PROGRESS#'
@@ -306,6 +307,64 @@ def test_bare_keys_checked_only_when_entities_share_a_table(tmp_path, monkeypatc
     with pytest.raises(ValueError, match="Key field values cannot contain '#'"):
         entities['Account'](account_id='ORDER#1').pk()
     assert entities['Order'](order_id='1').pk() == 'ORDER#1'
+
+
+@pytest.mark.unit
+def test_shared_table_checks_only_keys_that_can_collide(tmp_path, monkeypatch):
+    """Delimiters come from the same key position, and distinct prefixes are skipped."""
+    entities = _generate(
+        tmp_path,
+        monkeypatch,
+        [
+            {
+                'table_config': {'table_name': 'Social', 'partition_key': 'pk', 'sort_key': 'sk'},
+                'entities': {
+                    'Profile': _entity('PROFILE', '{user_id}', 'PROFILE', ('user_id',)),
+                    'Follow': _entity(
+                        'FOLLOW', '{user_id}', 'FOLLOW#{follower_id}', ('user_id', 'follower_id')
+                    ),
+                    'Comment': _entity(
+                        'COMMENT',
+                        '{user_id}',
+                        'COMMENT#{post_id}#{comment_id}',
+                        ('user_id', 'post_id', 'comment_id'),
+                    ),
+                },
+            }
+        ],
+    )
+    # '#' appears only in sort key templates, so it cannot make partition keys collide.
+    assert entities['Profile'](user_id='a#b').pk() == 'a#b'
+    # FOLLOW# cannot match PROFILE or COMMENT#..., so a one-field sort key is safe.
+    assert entities['Follow'](user_id='u', follower_id='a#b').sk() == 'FOLLOW#a#b'
+    # Two fields in one sort key are still checked.
+    with pytest.raises(ValueError, match="Key field values cannot contain '#'"):
+        entities['Comment'](user_id='u', post_id='p#x', comment_id='c').sk()
+
+
+@pytest.mark.unit
+def test_numeric_values_are_checked_as_rendered(tmp_path, monkeypatch):
+    """Decimal('1.2') renders a '.' delimiter, so it is rejected like the string '1.2'."""
+    schema = _entity('POINT', '{a}.{b}', None, ('a', 'b'))
+    for field in schema['fields']:
+        field['type'] = 'decimal'
+    entities = _generate(
+        tmp_path,
+        monkeypatch,
+        [
+            {
+                'table_config': {'table_name': 'Points', 'partition_key': 'pk'},
+                'entities': {'Point': schema},
+            }
+        ],
+    )
+    point = entities['Point']
+    assert point(a=Decimal('1'), b=Decimal('2')).pk() == '1.2'
+    for a, b in ((Decimal('1.2'), Decimal('3')), (Decimal('1'), Decimal('2.3'))):
+        with pytest.raises(ValueError, match="Key field values cannot contain '\\.'"):
+            point(a=a, b=b).pk()
+        with pytest.raises(ValueError, match="Key field values cannot contain '\\.'"):
+            point.build_pk_for_lookup(a, b)
 
 
 @pytest.mark.unit

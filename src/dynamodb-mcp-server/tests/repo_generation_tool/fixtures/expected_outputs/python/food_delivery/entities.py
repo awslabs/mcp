@@ -8,8 +8,6 @@ from decimal import Decimal
 # Delivery Entity Configuration
 DELIVERY_CONFIG = EntityConfig(
     entity_type='DELIVERY',
-    pk_fields=('customer_id',),
-    pk_delimiters='#',
     sk_fields=(
         'order_date',
         'delivery_id',
@@ -47,8 +45,6 @@ class Delivery(ConfigurableEntity):
 # DeliveryEvent Entity Configuration
 DELIVERYEVENT_CONFIG = EntityConfig(
     entity_type='DELIVERY_EVENT',
-    pk_fields=('delivery_id',),
-    pk_delimiters='#',
     sk_fields=(
         'event_timestamp',
         'event_id',

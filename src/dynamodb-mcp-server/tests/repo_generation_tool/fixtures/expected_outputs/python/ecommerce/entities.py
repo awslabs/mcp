@@ -38,8 +38,6 @@ USERADDRESS_CONFIG = EntityConfig(
     entity_type='ADDRESS',
     pk_fields=('user_id',),
     pk_delimiters='#',
-    sk_fields=('address_id',),
-    sk_delimiters='#',
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: f'ADDRESS#{entity.address_id}',
@@ -101,10 +99,6 @@ class Product(ConfigurableEntity):
 # ProductCategory Entity Configuration
 PRODUCTCATEGORY_CONFIG = EntityConfig(
     entity_type='CATEGORY',
-    pk_fields=('category_name',),
-    pk_delimiters='#',
-    sk_fields=('product_id',),
-    sk_delimiters='#',
     pk_builder=lambda entity: f'CATEGORY#{entity.category_name}',
     pk_lookup_builder=lambda category_name: f'CATEGORY#{category_name}',
     sk_builder=lambda entity: f'PRODUCT#{entity.product_id}',
@@ -130,8 +124,6 @@ PRODUCTREVIEW_CONFIG = EntityConfig(
     entity_type='REVIEW',
     pk_fields=('product_id',),
     pk_delimiters='#',
-    sk_fields=('review_id',),
-    sk_delimiters='#',
     pk_builder=lambda entity: f'PRODUCT#{entity.product_id}',
     pk_lookup_builder=lambda product_id: f'PRODUCT#{product_id}',
     sk_builder=lambda entity: f'REVIEW#{entity.review_id}',
@@ -194,8 +186,6 @@ ORDERITEM_CONFIG = EntityConfig(
     entity_type='ORDER_ITEM',
     pk_fields=('order_id',),
     pk_delimiters='#',
-    sk_fields=('product_id',),
-    sk_delimiters='#',
     pk_builder=lambda entity: f'ORDER#{entity.order_id}',
     pk_lookup_builder=lambda order_id: f'ORDER#{order_id}',
     sk_builder=lambda entity: f'ITEM#{entity.product_id}',
@@ -222,8 +212,6 @@ class OrderItem(ConfigurableEntity):
 # UserOrderHistory Entity Configuration
 USERORDERHISTORY_CONFIG = EntityConfig(
     entity_type='USER_ORDER',
-    pk_fields=('user_id',),
-    pk_delimiters='#',
     sk_fields=(
         'order_date',
         'order_id',

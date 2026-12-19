@@ -7,8 +7,6 @@ from base_repository import ConfigurableEntity, EntityConfig
 # Comment Entity Configuration
 COMMENT_CONFIG = EntityConfig(
     entity_type='COMMENT',
-    pk_fields=('user_id',),
-    pk_delimiters='#',
     sk_fields=(
         'post_id',
         'comment_id',
@@ -38,10 +36,6 @@ class Comment(ConfigurableEntity):
 # Follow Entity Configuration
 FOLLOW_CONFIG = EntityConfig(
     entity_type='FOLLOW',
-    pk_fields=('user_id',),
-    pk_delimiters='#',
-    sk_fields=('follower_id',),
-    sk_delimiters='#',
     pk_builder=lambda entity: f'{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'{user_id}',
     sk_builder=lambda entity: f'FOLLOW#{entity.follower_id}',
@@ -64,8 +58,6 @@ class Follow(ConfigurableEntity):
 # Like Entity Configuration
 LIKE_CONFIG = EntityConfig(
     entity_type='LIKE',
-    pk_fields=('user_id',),
-    pk_delimiters='#',
     sk_fields=(
         'post_id',
         'liker_user_id',
@@ -94,10 +86,6 @@ class Like(ConfigurableEntity):
 # Post Entity Configuration
 POST_CONFIG = EntityConfig(
     entity_type='POST',
-    pk_fields=('user_id',),
-    pk_delimiters='#',
-    sk_fields=('post_id',),
-    sk_delimiters='#',
     pk_builder=lambda entity: f'{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'{user_id}',
     sk_builder=lambda entity: f'POST#{entity.post_id}',
@@ -122,8 +110,6 @@ class Post(ConfigurableEntity):
 # UserProfile Entity Configuration
 USERPROFILE_CONFIG = EntityConfig(
     entity_type='PROFILE',
-    pk_fields=('user_id',),
-    pk_delimiters='#',
     pk_builder=lambda entity: f'{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'{user_id}',
     sk_builder=lambda entity: 'PROFILE',
