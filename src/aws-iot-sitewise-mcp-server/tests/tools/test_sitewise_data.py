@@ -302,8 +302,6 @@ class TestSiteWiseData:
             'columns': [{'name': 'asset_id', 'type': {'scalarType': 'VARCHAR'}}],
             'rows': [{'data': [{'scalarValue': 'asset-123'}]}],
             'nextToken': 'token-123',
-            'queryStatistics': {'queryExecutionTime': 100},
-            'queryStatus': 'COMPLETED',
         }
         mock_client.execute_query.return_value = mock_response
 
@@ -317,7 +315,9 @@ class TestSiteWiseData:
         assert result['success'] is True
         assert len(result['columns']) == 1
         assert len(result['rows']) == 1
-        assert result['query_status'] == 'COMPLETED'
+        assert result['next_token'] == 'token-123'
+        assert 'query_statistics' not in result
+        assert 'query_status' not in result
 
     @patch('awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_data.create_sitewise_client')
     def test_execute_query_validation_errors(self, mock_boto_client):
@@ -759,8 +759,6 @@ class TestSiteWiseData:
             'columns': [{'name': 'asset_id', 'type': {'scalarType': 'VARCHAR'}}],
             'rows': [{'data': [{'scalarValue': 'asset-123'}]}],
             'nextToken': 'next-token-123',
-            'queryStatistics': {'scannedRows': 100, 'executionTimeInMillis': 250},
-            'queryStatus': 'COMPLETED',
         }
         mock_client.execute_query.return_value = mock_response
 
@@ -776,8 +774,8 @@ class TestSiteWiseData:
         assert len(result['columns']) == 1
         assert len(result['rows']) == 1
         assert result['next_token'] == 'next-token-123'
-        assert result['query_statistics']['scannedRows'] == 100
-        assert result['query_status'] == 'COMPLETED'
+        assert 'query_statistics' not in result
+        assert 'query_status' not in result
 
         mock_client.execute_query.assert_called_once_with(
             queryStatement=query, maxResults=2000, nextToken='prev-token'
@@ -792,8 +790,6 @@ class TestSiteWiseData:
         mock_response = {
             'columns': [],
             'rows': [],
-            'queryStatistics': {},
-            'queryStatus': 'COMPLETED',
         }
         mock_client.execute_query.return_value = mock_response
 
@@ -806,9 +802,44 @@ class TestSiteWiseData:
         )
 
         assert result['success'] is True
+        assert result['columns'] == []
+        assert result['rows'] == []
+        assert result['next_token'] == ''
+        assert 'query_statistics' not in result
+        assert 'query_status' not in result
 
         # Verify only required parameters were passed
         mock_client.execute_query.assert_called_once_with(queryStatement=query, maxResults=100)
+
+    @patch('awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_data.create_sitewise_client')
+    def test_execute_query_returns_only_api_fields(self, mock_boto_client):
+        """execute_query returns only the columns, rows, and nextToken fields ExecuteQuery sends."""
+        mock_client = Mock()
+        mock_boto_client.return_value = mock_client
+
+        mock_response = {
+            'columns': [
+                {'name': 'asset_id', 'type': {'scalarType': 'VARCHAR'}},
+                {'name': 'asset_name', 'type': {'scalarType': 'VARCHAR'}},
+            ],
+            'rows': [
+                {'data': [{'scalarValue': 'asset-123'}, {'scalarValue': 'Windmill 1'}]},
+            ],
+            'nextToken': 'token-123',
+        }
+        mock_client.execute_query.return_value = mock_response
+
+        result = execute_query(
+            query_statement='SELECT asset_id, asset_name FROM asset',
+            region='us-east-1',
+            next_token=None,
+            max_results=100,
+        )
+
+        assert set(result) == {'success', 'columns', 'rows', 'next_token'}
+        assert result['columns'] == mock_response['columns']
+        assert result['rows'] == mock_response['rows']
+        assert result['next_token'] == 'token-123'
 
     @patch('awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_data.create_sitewise_client')
     def test_all_functions_client_error_handling(self, mock_boto_client):

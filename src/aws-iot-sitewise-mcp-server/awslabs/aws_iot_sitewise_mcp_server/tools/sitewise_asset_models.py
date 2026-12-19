@@ -217,7 +217,6 @@ def describe_asset_model(
             'asset_model_creation_date': response['assetModelCreationDate'].isoformat(),
             'asset_model_last_update_date': response['assetModelLastUpdateDate'].isoformat(),
             'asset_model_version': response.get('assetModelVersion', ''),
-            'asset_model_version_description': response.get('assetModelVersionDescription', ''),
             'asset_model_external_id': response.get('assetModelExternalId', ''),
         }
 
