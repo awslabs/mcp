@@ -93,10 +93,12 @@ class Jinja2Generator(BaseGenerator):
             return result
 
         def substitute_self_params(template, params):
-            """Replace {param} with {self.param} for all params in the list."""
+            """Replace {param} or {param:format} with {self.param} or {self.param:format}."""
             result = template
             for param in params:
-                result = result.replace(f'{{{param}}}', f'{{self.{param}}}')
+                pattern = r'\{' + re.escape(param) + r'(:[^}]*)?\}'
+                replacement = r'{self.' + param + r'\1}'
+                result = re.sub(pattern, replacement, result)
             return result
 
         self.env.filters['substitute_params'] = substitute_params
