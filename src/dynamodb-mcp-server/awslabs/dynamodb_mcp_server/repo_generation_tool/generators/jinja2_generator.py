@@ -469,11 +469,21 @@ class Jinja2Generator(BaseGenerator):
         """Return False only when two key templates can never render the same text.
 
         Two templates are provably different when both start with literal text and
-        neither literal prefix is a prefix of the other (``FOLLOW#{id}`` vs ``POST#{id}``).
+        neither literal prefix is a prefix of the other (``FOLLOW#{id}`` vs ``POST#{id}``),
+        or when one is fixed text that the other's literal prefix does not fit inside.
         """
         if template == other:
             return True
         prefix, other_prefix = self._literal_prefix(template), self._literal_prefix(other)
+        # A fixed template renders only its own text: another template can match it
+        # only if that template's literal prefix is a prefix of it (``ITEM`` never
+        # equals ``ITEM#{part}``).
+        if '{' not in template and '{' not in other:
+            return False
+        if '{' not in template:
+            return template.startswith(other_prefix)
+        if '{' not in other:
+            return other.startswith(prefix)
         if not prefix or not other_prefix:
             return True
         return prefix.startswith(other_prefix) or other_prefix.startswith(prefix)

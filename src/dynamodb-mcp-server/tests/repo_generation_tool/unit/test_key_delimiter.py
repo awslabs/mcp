@@ -368,6 +368,27 @@ def test_shared_table_skips_entities_whose_sort_keys_cannot_match(tmp_path, monk
 
 
 @pytest.mark.unit
+def test_fixed_sort_key_cannot_match_longer_prefix(tmp_path, monkeypatch):
+    """A fixed sort key 'ITEM' can never equal one starting 'ITEM#', so no check."""
+    entities = _generate(
+        tmp_path,
+        monkeypatch,
+        [
+            {
+                'table_config': {'table_name': 'Items', 'partition_key': 'pk', 'sort_key': 'sk'},
+                'entities': {
+                    'Item': _entity('ITEM', '{id}', 'ITEM', ('id',)),
+                    'Part': _entity(
+                        'PART', 'ORDER#{order_id}', 'ITEM#{part}', ('order_id', 'part')
+                    ),
+                },
+            }
+        ],
+    )
+    assert entities['Item'](id='ORDER#1').pk() == 'ORDER#1'
+
+
+@pytest.mark.unit
 def test_numeric_values_are_checked_as_rendered(tmp_path, monkeypatch):
     """Decimal('1.2') renders a '.' delimiter, so it is rejected like the string '1.2'."""
     schema = _entity('POINT', '{a}.{b}', None, ('a', 'b'))
