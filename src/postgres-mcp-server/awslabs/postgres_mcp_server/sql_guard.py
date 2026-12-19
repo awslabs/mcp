@@ -291,6 +291,28 @@ DANGEROUS_QUALIFIED_FUNCTIONS = frozenset(
     }
 )
 
+# Entire schemas whose functions all make an outbound network call with the
+# database instance's IAM role (the Aurora AWS integrations). A per-(schema,
+# name) entry above cannot keep pace with new functions added to these
+# extensions -- notably the aws_ml family (aws_bedrock / aws_sagemaker /
+# aws_comprehend), whose functions read no tables and so slip past the
+# SET TRANSACTION READ ONLY backstop -- so the whole schema is denied: any call
+# of the form ``<schema>.<fn>`` is rejected in BOTH modes. These schemas hold
+# only integration calls, so denying the schema blocks no legitimate read; the
+# safe aws_commons URI/ARN constructors live in a separate schema that is
+# deliberately absent here. This subsumes the aws_lambda / aws_s3 pairs above,
+# which are kept as the explicit record of the originally reported functions.
+DANGEROUS_OUTBOUND_CALL_SCHEMAS = frozenset(
+    {
+        'aws_lambda',
+        'aws_s3',
+        'aws_ml',
+        'aws_bedrock',
+        'aws_sagemaker',
+        'aws_comprehend',
+    }
+)
+
 # GUCs that disable data-access or integrity controls. Rejected in BOTH modes
 # whether set via the SET statement or the set_config() function form.
 SECURITY_SENSITIVE_GUCS = frozenset({'row_security', 'session_replication_role'})
@@ -376,6 +398,41 @@ def _first_arg_string(node: ast.FuncCall) -> str | None:
     return None
 
 
+def _attr_notation_func_names(node) -> list[str]:
+    """Return lowercased identifiers a node invokes as a one-argument function.
+
+    PostgreSQL treats ``(expr).name`` and ``alias.name`` as ``name(expr)`` when
+    ``name`` resolves to a one-argument function -- the field-notation /
+    functional-notation equivalence (PostgreSQL docs section 8.16.5). That call
+    parses as ``A_Indirection`` (``(expr).name``) or ``ColumnRef``
+    (``alias.name``), never as ``FuncCall``, so the FuncCall-only checks below do
+    not see it. Return every trailing identifier that could name a function so
+    the caller can match it against the same bare-name denylists; an ordinary
+    composite-field, column, or array-subscript access only ever contributes a
+    name that is not on any denylist. A schema qualifier is impossible in this
+    notation (``(expr).a.b`` is nested field selection, not ``a.b(expr)``), so
+    only bare names are produced and the ``(schema, name)`` denylists -- which
+    exist precisely to avoid over-blocking generic bare names -- do not apply.
+    """
+    names: list[str] = []
+    if isinstance(node, ast.A_Indirection):
+        # indirection holds String field selectors and A_Indices subscripts;
+        # only the String elements can name a function.
+        for element in node.indirection or ():
+            sval = getattr(element, 'sval', None)
+            if isinstance(sval, str):
+                names.append(sval.lower())
+    elif isinstance(node, ast.ColumnRef):
+        # A bare column reference (single field) invokes nothing; only the
+        # trailing field of a qualified reference can be the function name.
+        fields = node.fields or ()
+        if len(fields) >= 2:
+            sval = getattr(fields[-1], 'sval', None)
+            if isinstance(sval, str):
+                names.append(sval.lower())
+    return names
+
+
 def _check_dangerous(node) -> None:
     """Reject dangerous constructs that are prohibited in BOTH modes.
 
@@ -385,6 +442,14 @@ def _check_dangerous(node) -> None:
     Raises:
         SqlPolicyError: If the node is a dangerous construct (see section 3.1).
     """
+    # Field-/functional-notation equivalence: ``(expr).fn`` and ``alias.fn``
+    # invoke a one-argument ``fn`` but parse as A_Indirection / ColumnRef, not
+    # FuncCall (see _attr_notation_func_names). Match the same bare-name denylist
+    # so a dangerous one-argument function cannot be smuggled in this spelling.
+    for _attr_name in _attr_notation_func_names(node):
+        if _attr_name in DANGEROUS_FUNCTIONS:
+            _reject(f'Dangerous function call not allowed: {_attr_name}')
+
     # COPY ... TO/FROM PROGRAM (command execution) or a server-side file target
     # (host filesystem read/write). STDIN/STDOUT present as is_program=False,
     # filename=None and are handled by the read-only write-set check instead.
@@ -412,6 +477,8 @@ def _check_dangerous(node) -> None:
             _reject(f'Dangerous function call not allowed: {bare}')
         if len(parts) >= 2 and (parts[-2], bare) in DANGEROUS_QUALIFIED_FUNCTIONS:
             _reject(f'Dangerous function call not allowed: {parts[-2]}.{bare}')
+        if len(parts) >= 2 and parts[-2] in DANGEROUS_OUTBOUND_CALL_SCHEMAS:
+            _reject(f'Outbound AWS integration call not allowed: {parts[-2]}.{bare}')
         # set_config() targeting a security-sensitive GUC (function form of SET).
         if bare == 'set_config':
             guc = _first_arg_string(node)
@@ -474,6 +541,16 @@ def _check_read_only(root, nodes: list) -> None:
         # Any statement node that is not a permitted read type is a write.
         if node_type.endswith('Stmt') and node_type not in READ_ONLY_ALLOWED_STMT_NODES:
             _reject(f'Statement type not allowed in read-only mode: {node_type}')
+        # Field-/functional-notation write-set calls: ``(expr).nextval`` and the
+        # like parse as A_Indirection / ColumnRef, not FuncCall (see
+        # _attr_notation_func_names). Apply the same bare-name write-set rules.
+        for _attr_name in _attr_notation_func_names(node):
+            if _attr_name in READ_ONLY_PROHIBITED_FUNCTIONS:
+                _reject('set_config() mutates session state and is not allowed in read-only mode')
+            if _attr_name in READ_ONLY_PROHIBITED_MUTATING_FUNCTIONS:
+                _reject(
+                    f'Function mutates state and is not allowed in read-only mode: {_attr_name}'
+                )
         # SELECT ... INTO creates a table -- a write disguised as a SelectStmt.
         if isinstance(node, ast.SelectStmt) and node.intoClause is not None:
             _reject('SELECT ... INTO creates a table and is not allowed in read-only mode')

@@ -89,6 +89,7 @@ SET_1_READS = sorted(
     | set(_sql_only(corpus_tests.READ_ONLY_ALLOWED_PARAMETERIZED))
     | set(_sql_only(corpus_tests.DELIBERATELY_ALLOWED_FUNCTION_READS))
     | set(corpus_tests.BACKSTOP_RELIANT_READS)
+    | set(guard_tests.ATTRIBUTE_NOTATION_READS)
 )
 
 # --- Set 2: the write set. Rejected read-only, allowed in write mode --------
@@ -103,6 +104,7 @@ SET_2_WRITES = sorted(
     | {f'SELECT {schema}.{name}()' for schema, name in READ_ONLY_PROHIBITED_QUALIFIED_FUNCTIONS}
     # set_config of an ordinary GUC is a session write, not a dangerous one.
     | {"SELECT set_config('work_mem', '8MB', false)"}
+    | set(guard_tests.ATTRIBUTE_NOTATION_WRITE_SET)
 )
 
 # --- Set 3: the dangerous set. Rejected in both modes ----------------------
@@ -110,6 +112,8 @@ SET_3_DANGEROUS = sorted(
     set(guard_tests.DANGEROUS_BOTH_MODES)
     | set(guard_tests.EVASION_VARIANTS)
     | set(guard_tests.SQL_STRING_EXECUTOR_BYPASS)
+    | set(guard_tests.ATTRIBUTE_NOTATION_DANGEROUS)
+    | set(guard_tests.AWS_ML_OUTBOUND_DANGEROUS)
     | {f'SELECT {name}()' for name in DANGEROUS_FUNCTIONS}
     | {f'SELECT {schema}.{name}()' for schema, name in DANGEROUS_QUALIFIED_FUNCTIONS}
     | {f'SET {guc} = off' for guc in SECURITY_SENSITIVE_GUCS}
@@ -256,6 +260,10 @@ CORPUS_REGISTRY: dict[tuple[str, str], object] = {
     ('test_sql_guard', 'DANGEROUS_BOTH_MODES'): 3,
     ('test_sql_guard', 'EVASION_VARIANTS'): 3,
     ('test_sql_guard', 'SQL_STRING_EXECUTOR_BYPASS'): 3,
+    ('test_sql_guard', 'ATTRIBUTE_NOTATION_DANGEROUS'): 3,
+    ('test_sql_guard', 'ATTRIBUTE_NOTATION_WRITE_SET'): 2,
+    ('test_sql_guard', 'ATTRIBUTE_NOTATION_READS'): 1,
+    ('test_sql_guard', 'AWS_ML_OUTBOUND_DANGEROUS'): 3,
     ('test_sql_guard', 'FAIL_CLOSED'): 4,
     ('test_sql_guard', 'DANGEROUS_FUNCTIONS'): 3,
     ('test_sql_guard', 'DANGEROUS_QUALIFIED_FUNCTIONS'): 3,
