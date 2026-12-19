@@ -24,8 +24,11 @@ from awslabs.document_loader_mcp_server.server import (
     _legacy_office_target,
     read_document,
 )
+from pathlib import Path
 from tests.test_document_parsing import DocumentTestGenerator, MockContext
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 
 def _ole2_file(tmp_path, name):
@@ -59,25 +62,55 @@ async def test_read_document_legacy_file_without_soffice(tmp_path, name, file_ty
     path = _ole2_file(tmp_path, name)
     with (
         patch.object(server, '_find_soffice', return_value=None),
-        patch.object(server, '_run_with_timeout') as run,
+        patch.object(server, '_convert_with_soffice') as convert,
     ):
         result = await read_document(MockContext(), path, file_type, 30)
 
     assert result.status == 'error'
     assert 'LibreOffice' in result.error_message
     assert f'read legacy .{file_type} files' in result.error_message
-    run.assert_not_called()
+    convert.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('value', ['1', 'true', 'YES'])
+async def test_read_document_legacy_conversion_disabled(tmp_path, monkeypatch, value):
+    """DISABLE_LEGACY_OFFICE_CONVERSION keeps soffice off the read path."""
+    monkeypatch.setenv('DISABLE_LEGACY_OFFICE_CONVERSION', value)
+    path = _ole2_file(tmp_path, 'memo.doc')
+    with (
+        patch.object(server, '_find_soffice', return_value='/usr/bin/soffice'),
+        patch.object(server, '_convert_with_soffice') as convert,
+    ):
+        result = await read_document(MockContext(), path, 'doc', 30)
+
+    assert result.status == 'error'
+    assert 'DISABLE_LEGACY_OFFICE_CONVERSION' in result.error_message
+    convert.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_read_document_legacy_conversion_disable_does_not_affect_ooxml(
+    tmp_path, monkeypatch
+):
+    """Turning legacy conversion off still reads DOCX files."""
+    monkeypatch.setenv('DISABLE_LEGACY_OFFICE_CONVERSION', 'true')
+    sample_docx = DocumentTestGenerator(str(tmp_path)).generate_sample_docx()
+
+    result = await read_document(MockContext(), sample_docx, 'docx', 30)
+
+    assert result.status == 'success', result.error_message
 
 
 @pytest.mark.asyncio
 async def test_read_document_unreadable_legacy_file(tmp_path):
     """A file that cannot be opened to check its format is an error response."""
     path = _ole2_file(tmp_path, 'memo.doc')
-    with patch.object(server, '_legacy_office_target', side_effect=PermissionError('denied')):
+    with patch.object(server, '_is_ole2_file', side_effect=PermissionError('denied')):
         result = await read_document(MockContext(), path, 'doc', 30)
 
     assert result.status == 'error'
-    assert 'denied' in result.error_message
+    assert result.error_message == f'Error reading Word document {path}: denied'
 
 
 @pytest.mark.asyncio
@@ -101,7 +134,55 @@ async def test_read_document_converts_legacy_doc_before_markitdown(tmp_path):
 
     assert result.status == 'success', result.error_message
     assert 'Sample DOCX Document for Testing' in result.content
-    assert conversions == [(path, 'docx')]
+    assert conversions == [(str(Path(path).resolve()), 'docx')]
+
+
+@pytest.mark.asyncio
+async def test_read_document_passes_resolved_path_to_soffice(tmp_path, monkeypatch):
+    """A relative path, even one starting with '-', reaches soffice as an absolute path."""
+    _ole2_file(tmp_path, '-memo.doc')
+    monkeypatch.chdir(tmp_path)
+    paths = []
+
+    def failing_soffice(file_path, temp_dir, target_format, timeout_seconds=None, cancel=None):
+        paths.append(file_path)
+        raise FileNotFoundError('DOCX file not found after soffice conversion')
+
+    with (
+        patch.object(server, '_find_soffice', return_value='/usr/bin/soffice'),
+        patch.object(server, '_convert_with_soffice', side_effect=failing_soffice),
+    ):
+        await read_document(MockContext(), '-memo.doc', 'doc', 30)
+
+    assert paths == [str((tmp_path / '-memo.doc').resolve())]
+
+
+def test_convert_with_soffice_uses_a_throwaway_profile(tmp_path, monkeypatch):
+    """Each conversion runs with its own user profile, which is removed afterwards."""
+    source = str(tmp_path / 'deck.ppt')
+    commands = []
+
+    def popen(cmd, **kwargs):
+        commands.append(cmd)
+        (tmp_path / 'deck.pptx').write_bytes(b'converted')
+        return MagicMock(returncode=0, communicate=MagicMock(return_value=(b'', b'')))
+
+    monkeypatch.setattr(server, '_find_soffice', lambda: '/usr/bin/soffice')
+    monkeypatch.setattr(server.subprocess, 'Popen', popen)
+
+    for _ in range(2):
+        _convert_with_soffice(source, str(tmp_path), 'pptx', timeout_seconds=30)
+
+    profiles = []
+    for cmd in commands:
+        assert '--norestore' in cmd and '--nolockcheck' in cmd and '--headless' in cmd
+        assert cmd[cmd.index('--convert-to') + 1 : cmd.index('--outdir')] == ['pptx', source]
+        [profile_flag] = [arg for arg in cmd if arg.startswith('-env:UserInstallation=')]
+        profiles.append(profile_flag.removeprefix('-env:UserInstallation='))
+    assert profiles[0] != profiles[1]
+    for uri in profiles:
+        assert uri.startswith('file:')
+        assert not Path(url2pathname(urlparse(uri).path)).exists()
 
 
 @pytest.mark.asyncio

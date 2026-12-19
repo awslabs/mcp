@@ -102,6 +102,15 @@ def _get_base_directory() -> Path:
     return Path.cwd().resolve()
 
 
+def _legacy_office_conversion_disabled() -> bool:
+    """Whether DISABLE_LEGACY_OFFICE_CONVERSION turns off soffice conversion of .doc and .ppt files."""
+    return os.getenv('DISABLE_LEGACY_OFFICE_CONVERSION', '').strip().lower() in {
+        '1',
+        'true',
+        'yes',
+    }
+
+
 # Timeout Constants
 DEFAULT_TIMEOUT_SECONDS = 30  # 30 second default timeout
 MAX_TIMEOUT_SECONDS = 300  # 5 minute maximum timeout
@@ -314,20 +323,48 @@ def _legacy_office_target(file_path: str) -> Optional[str]:
     left to markitdown as before.
     """
     target = _LEGACY_OFFICE_TARGETS.get(Path(file_path).suffix.lower())
-    if target is None:
+    if target is None or not _is_ole2_file(file_path):
         return None
-    with open(file_path, 'rb') as f:
-        if f.read(len(_OLE2_SIGNATURE)) != _OLE2_SIGNATURE:
-            return None
     return target
 
 
+def _is_ole2_file(file_path: str) -> bool:
+    """Whether the file starts with the OLE2 compound file signature."""
+    with open(file_path, 'rb') as f:
+        return f.read(len(_OLE2_SIGNATURE)) == _OLE2_SIGNATURE
+
+
+class LegacyOfficeConversionUnavailableError(RuntimeError):
+    """Raised when a legacy .doc or .ppt file needs soffice, but conversion is off or soffice is missing."""
+
+
 def _convert_document_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> str:
-    """Synchronous document conversion for thread pool execution."""
+    """Synchronous document conversion for thread pool execution.
+
+    A legacy .doc or .ppt path is resolved before its signature is read, so the
+    file checked is the file soffice converts, and soffice gets an absolute path
+    it can't read as an option.
+    """
     _check_cancelled(cancel)
-    target = _legacy_office_target(file_path)
+    suffix = Path(file_path).suffix.lower()
+    target = _LEGACY_OFFICE_TARGETS.get(suffix)
+    if target is not None:
+        resolved_path = str(Path(file_path).resolve(strict=True))
+        if _is_ole2_file(resolved_path):
+            file_path = resolved_path
+        else:
+            target = None
     if target is None:
         return MarkItDown().convert(file_path).text_content
+
+    if _legacy_office_conversion_disabled():
+        raise LegacyOfficeConversionUnavailableError(
+            f'Reading legacy {suffix} files is disabled by the DISABLE_LEGACY_OFFICE_CONVERSION '
+            'environment variable.'
+        )
+    soffice_error = _check_soffice_available(f'read legacy {suffix} files')
+    if soffice_error:
+        raise LegacyOfficeConversionUnavailableError(soffice_error)
 
     temp_dir = tempfile.mkdtemp(prefix='docloader_soffice_')
     try:
@@ -455,24 +492,6 @@ async def _convert_with_markitdown(
         )
 
     try:
-        needs_soffice = _legacy_office_target(file_path) is not None
-    except OSError as e:
-        error_msg = f'Error reading {file_type} {file_path}: {str(e)}'
-        logger.error(error_msg)
-        await ctx.error(error_msg)
-        return DocumentReadResponse(
-            status='error', content='', file_path=file_path, error_message=error_msg
-        )
-    if needs_soffice:
-        soffice_error = _check_soffice_available(
-            f'read legacy {Path(file_path).suffix.lower()} files'
-        )
-        if soffice_error:
-            return DocumentReadResponse(
-                status='error', content='', file_path=file_path, error_message=soffice_error
-            )
-
-    try:
         # Run conversion in thread pool with timeout
         content = await _run_with_timeout(
             _convert_document_sync, file_path, timeout_seconds=timeout_seconds
@@ -480,6 +499,11 @@ async def _convert_with_markitdown(
 
         return DocumentReadResponse(
             status='success', content=content, file_path=file_path, error_message=None
+        )
+
+    except LegacyOfficeConversionUnavailableError as e:
+        return DocumentReadResponse(
+            status='error', content='', file_path=file_path, error_message=str(e)
         )
 
     except asyncio.TimeoutError:
@@ -761,16 +785,41 @@ def _convert_with_soffice(
     soffice_path = _find_soffice()
     if not soffice_path:
         raise RuntimeError('soffice binary not found')
+    _check_cancelled(cancel)
+    # A throwaway user profile per conversion keeps runs apart from each other and
+    # from a LibreOffice the user has open, which would otherwise make soffice
+    # hand the job to that instance and exit without converting.
+    profile_dir = tempfile.mkdtemp(prefix='docloader_soffice_profile_')
+    try:
+        return _run_soffice_conversion(
+            soffice_path, file_path, temp_dir, target_format, profile_dir, timeout_seconds, cancel
+        )
+    finally:
+        shutil.rmtree(profile_dir, ignore_errors=True)
+
+
+def _run_soffice_conversion(
+    soffice_path: str,
+    file_path: str,
+    temp_dir: str,
+    target_format: str,
+    profile_dir: str,
+    timeout_seconds: int,
+    cancel: Optional[_CancelToken],
+) -> str:
+    """Run one soffice conversion with ``profile_dir`` as its user profile."""
     cmd = [
         soffice_path,
+        f'-env:UserInstallation={Path(profile_dir).as_uri()}',
         '--headless',
+        '--norestore',
+        '--nolockcheck',
         '--convert-to',
         target_format,
         file_path,
         '--outdir',
         temp_dir,
     ]
-    _check_cancelled(cancel)
     # Start soffice in its own group so the whole tree can be killed together.
     proc = subprocess.Popen(  # nosec B603 - fixed command with no shell=True, args are not user-controlled
         cmd,
