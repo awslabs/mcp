@@ -343,6 +343,31 @@ def test_shared_table_checks_only_keys_that_can_collide(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
+def test_shared_table_skips_entities_whose_sort_keys_cannot_match(tmp_path, monkeypatch):
+    """A shared pk template is safe when the sort keys can never render the same text."""
+    entities = _generate(
+        tmp_path,
+        monkeypatch,
+        [
+            {
+                'table_config': {'table_name': 'Users', 'partition_key': 'pk', 'sort_key': 'sk'},
+                'entities': {
+                    'User': _entity('USER', 'USER#{user_id}', 'PROFILE', ('user_id',)),
+                    'UserAddress': _entity(
+                        'ADDRESS',
+                        'USER#{user_id}',
+                        'ADDRESS#{address_id}',
+                        ('user_id', 'address_id'),
+                    ),
+                },
+            }
+        ],
+    )
+    assert entities['User'].build_pk_for_lookup('a#b') == 'USER#a#b'
+    assert entities['UserAddress'](user_id='a#b', address_id='x').pk() == 'USER#a#b'
+
+
+@pytest.mark.unit
 def test_numeric_values_are_checked_as_rendered(tmp_path, monkeypatch):
     """Decimal('1.2') renders a '.' delimiter, so it is rejected like the string '1.2'."""
     schema = _entity('POINT', '{a}.{b}', None, ('a', 'b'))

@@ -171,8 +171,6 @@ class TenantLesson(ConfigurableEntity):
 # TenantOrganization Entity Configuration
 TENANTORGANIZATION_CONFIG = EntityConfig(
     entity_type='ORG',
-    pk_fields=('tenant_id',),
-    pk_delimiters='#',
     pk_builder=lambda entity: f'TENANT#{entity.tenant_id}',
     pk_lookup_builder=lambda tenant_id: f'TENANT#{tenant_id}',
     sk_builder=lambda entity: 'ORG#PROFILE',

@@ -9,8 +9,6 @@ from typing import Any
 # User Entity Configuration
 USER_CONFIG = EntityConfig(
     entity_type='USER',
-    pk_fields=('user_id',),
-    pk_delimiters='#',
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: 'PROFILE',
@@ -36,8 +34,6 @@ class User(ConfigurableEntity):
 # UserAddress Entity Configuration
 USERADDRESS_CONFIG = EntityConfig(
     entity_type='ADDRESS',
-    pk_fields=('user_id',),
-    pk_delimiters='#',
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: f'ADDRESS#{entity.address_id}',
@@ -65,8 +61,6 @@ class UserAddress(ConfigurableEntity):
 # Product Entity Configuration
 PRODUCT_CONFIG = EntityConfig(
     entity_type='PRODUCT',
-    pk_fields=('product_id',),
-    pk_delimiters='#',
     pk_builder=lambda entity: f'PRODUCT#{entity.product_id}',
     pk_lookup_builder=lambda product_id: f'PRODUCT#{product_id}',
     sk_builder=lambda entity: 'DETAILS',
@@ -122,8 +116,6 @@ class ProductCategory(ConfigurableEntity):
 # ProductReview Entity Configuration
 PRODUCTREVIEW_CONFIG = EntityConfig(
     entity_type='REVIEW',
-    pk_fields=('product_id',),
-    pk_delimiters='#',
     pk_builder=lambda entity: f'PRODUCT#{entity.product_id}',
     pk_lookup_builder=lambda product_id: f'PRODUCT#{product_id}',
     sk_builder=lambda entity: f'REVIEW#{entity.review_id}',
@@ -150,8 +142,6 @@ class ProductReview(ConfigurableEntity):
 # Order Entity Configuration
 ORDER_CONFIG = EntityConfig(
     entity_type='ORDER',
-    pk_fields=('order_id',),
-    pk_delimiters='#',
     pk_builder=lambda entity: f'ORDER#{entity.order_id}',
     pk_lookup_builder=lambda order_id: f'ORDER#{order_id}',
     sk_builder=lambda entity: 'DETAILS',
@@ -184,8 +174,6 @@ class Order(ConfigurableEntity):
 # OrderItem Entity Configuration
 ORDERITEM_CONFIG = EntityConfig(
     entity_type='ORDER_ITEM',
-    pk_fields=('order_id',),
-    pk_delimiters='#',
     pk_builder=lambda entity: f'ORDER#{entity.order_id}',
     pk_lookup_builder=lambda order_id: f'ORDER#{order_id}',
     sk_builder=lambda entity: f'ITEM#{entity.product_id}',

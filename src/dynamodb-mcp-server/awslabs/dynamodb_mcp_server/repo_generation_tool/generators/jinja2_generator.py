@@ -451,23 +451,40 @@ class Jinja2Generator(BaseGenerator):
         delimiters = self._template_delimiters(joined)
         return (fields, delimiters) if delimiters else ([], '')
 
-    def _table_key_templates(self, table: dict[str, Any]) -> dict[str, list[str]] | None:
-        """Return main-table pk and sk templates of a multi-entity table, else None."""
+    def _table_key_templates(self, table: dict[str, Any]) -> list[tuple[str, str]] | None:
+        """Return (pk, sk) templates of every entity in a multi-entity table, else None."""
         entities = table.get('entities', {})
         if len(entities) < 2:
             return None
-        return {
-            key: [c[f'{key}_template'] for c in entities.values() if c.get(f'{key}_template')]
-            for key in ('pk', 'sk')
-        }
+        return [
+            (c.get('pk_template') or '', c.get('sk_template') or '') for c in entities.values()
+        ]
+
+    @staticmethod
+    def _literal_prefix(template: str) -> str:
+        """Return the literal text before a template's first field."""
+        return re.split(r'\{', template, maxsplit=1)[0]
+
+    def _may_render_same(self, template: str, other: str) -> bool:
+        """Return False only when two key templates can never render the same text.
+
+        Two templates are provably different when both start with literal text and
+        neither literal prefix is a prefix of the other (``FOLLOW#{id}`` vs ``POST#{id}``).
+        """
+        if template == other:
+            return True
+        prefix, other_prefix = self._literal_prefix(template), self._literal_prefix(other)
+        if not prefix or not other_prefix:
+            return True
+        return prefix.startswith(other_prefix) or other_prefix.startswith(prefix)
 
     def _shared_key_check(self, template: str | None, others: list[str]) -> tuple[list[str], str]:
         """Return (fields, delimiters) to check for a key template in a multi-entity table.
 
-        Templates in the same key position can collide across entities even when each
-        holds one field (``{id}`` vs ``ORDER#{order_id}``). Delimiters come from that key
-        position's templates only. A one-field template is skipped when its literal
-        prefix cannot match any other template's (``FOLLOW#{id}`` vs ``POST#{id}``).
+        ``others`` holds the same-position templates of entities whose full (pk, sk)
+        key could match this entity's. A template that joins two or more fields is
+        always checked. A one-field template is checked only when it could render
+        the same text as one of ``others``. Delimiters come from these templates.
         """
         if not template:
             return [], ''
@@ -475,23 +492,14 @@ class Jinja2Generator(BaseGenerator):
         delimiters = self._template_delimiters([template, *others])
         if not fields or not delimiters:
             return [], ''
-        if len(fields) == 1:
-            prefix = re.split(r'\{', template, maxsplit=1)[0]
-
-            def distinct(other: str) -> bool:
-                other_prefix = re.split(r'\{', other, maxsplit=1)[0]
-                return bool(other_prefix) and not (
-                    other_prefix.startswith(prefix) or prefix.startswith(other_prefix)
-                )
-
-            if prefix and all(distinct(other) for other in others):
-                return [], ''
+        if len(fields) == 1 and not any(self._may_render_same(template, o) for o in others):
+            return [], ''
         return fields, delimiters
 
     def _preprocess_entity_config(
         self,
         entity_config: dict[str, Any],
-        table_key_templates: dict[str, list[str]] | None = None,
+        table_key_templates: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Preprocess entity config to extract template parameters and add GSI data."""
         # Create a copy to avoid modifying the original
@@ -513,15 +521,18 @@ class Jinja2Generator(BaseGenerator):
             pk_check = self._ambiguous_key_check(pk_template)
             sk_check = self._ambiguous_key_check(sk_template)
         else:
-
-            def others(key: str, own: str | None) -> list[str]:
-                templates = list(table_key_templates[key])
-                if own in templates:
-                    templates.remove(own)
-                return templates
-
-            pk_check = self._shared_key_check(pk_template, others('pk', pk_template))
-            sk_check = self._shared_key_check(sk_template, others('sk', sk_template))
+            # Another entity's item can only be overwritten when both its pk and its
+            # sk could render the same text as this entity's.
+            others = list(table_key_templates)
+            others.remove((pk_template or '', sk_template or ''))
+            matching = [
+                (pk, sk)
+                for pk, sk in others
+                if self._may_render_same(pk_template or '', pk)
+                and self._may_render_same(sk_template or '', sk)
+            ]
+            pk_check = self._shared_key_check(pk_template, [pk for pk, _ in matching])
+            sk_check = self._shared_key_check(sk_template, [sk for _, sk in matching])
         for key, (check_fields, delimiters) in (('pk', pk_check), ('sk', sk_check)):
             check_fields = check_fields if delimiters else []
             processed_config[f'{key}_check_fields'] = check_fields
@@ -661,7 +672,7 @@ class Jinja2Generator(BaseGenerator):
         self,
         entity_name: str,
         entity_config: dict[str, Any],
-        table_key_templates: dict[str, list[str]] | None = None,
+        table_key_templates: list[tuple[str, str]] | None = None,
     ) -> str:
         """Generate entity code using Jinja2."""
         # Preprocess entity config to extract parameters
