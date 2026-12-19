@@ -124,6 +124,25 @@ def allow_mutative_action_only_on_tagged_resource(
         return False, str(e)
 
 
+# DeleteConfiguration and UpdateConfiguration take a ConfigurationId, not a BrokerId,
+# so they need their own validator that reads the tags of the configuration.
+def allow_mutative_action_only_on_tagged_configuration(
+    mcp: MCPServer, mq_client: Any, kwargs: Dict[str, Any]
+) -> tuple[bool, str]:
+    """Check if the configuration being mutated is tagged with mcp_server_version."""
+    configuration_id = kwargs.get('ConfigurationId')
+    if configuration_id is None or configuration_id == '':
+        return False, 'ConfigurationId is not passed to the tool'
+    try:
+        configuration_info = mq_client.describe_configuration(ConfigurationId=configuration_id)
+        tags = configuration_info.get('Tags') or {}
+        if 'mcp_server_version' not in tags:
+            return False, 'mutating a resource without the mcp_server_version tag is not allowed'
+        return True, ''
+    except Exception as e:
+        return False, str(e)
+
+
 # instantiate base server
 mcp = MCPServer(
     'awslabs.amazon-mq-mcp-server',
@@ -151,7 +170,7 @@ def main():
         'create_tags': {'ignore': True},
         'create_user': {'ignore': True},
         'delete_broker': {'validator': allow_mutative_action_only_on_tagged_resource},
-        'delete_configuration': {'validator': allow_mutative_action_only_on_tagged_resource},
+        'delete_configuration': {'validator': allow_mutative_action_only_on_tagged_configuration},
         'delete_tags': {'ignore': True},
         'delete_user': {'ignore': True},
         'get_paginator': {'ignore': True},
@@ -159,7 +178,7 @@ def main():
         'promote': {'validator': allow_mutative_action_only_on_tagged_resource},
         'reboot_broker': {'validator': allow_mutative_action_only_on_tagged_resource},
         'update_broker': {'validator': allow_mutative_action_only_on_tagged_resource},
-        'update_configuration': {'validator': allow_mutative_action_only_on_tagged_resource},
+        'update_configuration': {'validator': allow_mutative_action_only_on_tagged_configuration},
         'update_user': {'ignore': True},
     }
     tool_configuration['create_broker'] = (
