@@ -128,3 +128,45 @@ class TestGetAllCloudwanRoutes:
         assert routes[0]['type'] == ''
         assert routes[0]['state'] == ''
         assert routes[0]['target'] is None
+
+    async def test_paginates_through_every_route_page(self, mock_client):
+        """Test a route table larger than one page is returned whole."""
+        mock_client.get_core_network.return_value = {
+            'CoreNetwork': {
+                'GlobalNetworkId': 'global-123',
+                'Segments': [{'Name': 'seg-a'}],
+                'Edges': [{'EdgeLocation': 'us-east-1'}],
+            }
+        }
+        mock_client.get_network_routes.side_effect = [
+            {
+                'NetworkRoutes': [
+                    {
+                        'DestinationCidrBlock': '10.0.0.0/16',
+                        'Type': 'PROPAGATED',
+                        'State': 'ACTIVE',
+                        'Destinations': [{'CoreNetworkAttachmentId': 'att-123'}],
+                    }
+                ],
+                'NextToken': 'page-2',
+            },
+            {
+                'NetworkRoutes': [
+                    {
+                        'DestinationCidrBlock': '10.1.0.0/16',
+                        'Type': 'PROPAGATED',
+                        'State': 'ACTIVE',
+                        'Destinations': [{'CoreNetworkAttachmentId': 'att-456'}],
+                    }
+                ]
+            },
+        ]
+
+        result = await routes_module.get_all_cwan_routes('us-east-1', 'core-123')
+
+        routes = result['regions']['us-east-1']['segments']['seg-a']['routes']
+        assert [route['destination'] for route in routes] == ['10.0.0.0/16', '10.1.0.0/16']
+        assert mock_client.get_network_routes.call_count == 2
+        first_call, second_call = mock_client.get_network_routes.call_args_list
+        assert 'NextToken' not in first_call.kwargs
+        assert second_call.kwargs['NextToken'] == 'page-2'

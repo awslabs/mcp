@@ -199,3 +199,90 @@ class TestGetCloudwanRoutes:
         mock_get_client.assert_called_with(
             'networkmanager', region_name='us-east-1', profile_name='test-profile'
         )
+
+    @patch.object(routes_module, 'get_aws_client')
+    async def test_segment_routes_are_paginated(self, mock_get_client, mock_core_network):
+        """Test a segment route table larger than one page is returned whole."""
+        mock_client = MagicMock()
+        mock_get_client.return_value = mock_client
+        mock_client.get_core_network.return_value = mock_core_network
+        mock_client.get_network_routes.side_effect = [
+            {
+                'NetworkRoutes': [
+                    {
+                        'DestinationCidrBlock': '10.0.0.0/16',
+                        'Destinations': [{'CoreNetworkAttachmentId': 'attachment-123'}],
+                        'Type': 'PROPAGATED',
+                        'State': 'ACTIVE',
+                    }
+                ],
+                'NextToken': 'page-2',
+            },
+            {
+                'NetworkRoutes': [
+                    {
+                        'DestinationCidrBlock': '192.168.0.0/24',
+                        'Destinations': [{'ResourceId': 'resource-456'}],
+                        'Type': 'STATIC',
+                        'State': 'BLACKHOLE',
+                    }
+                ]
+            },
+        ]
+
+        result = await routes_module.get_cwan_routes(
+            core_network_id='core-network-123', region='us-east-1', segment='segment-a'
+        )
+
+        assert [route['destination'] for route in result['segment']['routes']] == [
+            '10.0.0.0/16',
+            '192.168.0.0/24',
+        ]
+        assert mock_client.get_network_routes.call_count == 2
+        first_call, second_call = mock_client.get_network_routes.call_args_list
+        assert 'NextToken' not in first_call.kwargs
+        assert second_call.kwargs['NextToken'] == 'page-2'
+
+    @patch.object(routes_module, 'get_aws_client')
+    async def test_network_function_group_routes_are_paginated(
+        self, mock_get_client, mock_core_network
+    ):
+        """Test a network function group route table larger than one page is returned whole."""
+        mock_client = MagicMock()
+        mock_get_client.return_value = mock_client
+        mock_client.get_core_network.return_value = mock_core_network
+        mock_client.get_network_routes.side_effect = [
+            {
+                'NetworkRoutes': [
+                    {
+                        'DestinationCidrBlock': '10.0.0.0/16',
+                        'Destinations': [{'CoreNetworkAttachmentId': 'attachment-123'}],
+                        'Type': 'PROPAGATED',
+                        'State': 'ACTIVE',
+                    }
+                ],
+                'NextToken': 'page-2',
+            },
+            {
+                'NetworkRoutes': [
+                    {
+                        'DestinationCidrBlock': '192.168.0.0/24',
+                        'Destinations': [{'ResourceId': 'resource-456'}],
+                        'Type': 'STATIC',
+                        'State': 'BLACKHOLE',
+                    }
+                ]
+            },
+        ]
+
+        result = await routes_module.get_cwan_routes(
+            core_network_id='core-network-123',
+            region='us-east-1',
+            network_function_group='nfg-1',
+        )
+
+        assert [route['destination'] for route in result['network_function_group']['routes']] == [
+            '10.0.0.0/16',
+            '192.168.0.0/24',
+        ]
+        assert mock_client.get_network_routes.call_count == 2

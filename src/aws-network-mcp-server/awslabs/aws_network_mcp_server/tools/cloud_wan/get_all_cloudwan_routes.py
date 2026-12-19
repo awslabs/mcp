@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from awslabs.aws_network_mcp_server.utils.aws_common import get_aws_client
+from awslabs.aws_network_mcp_server.utils.aws_common import (
+    get_all_network_routes,
+    get_aws_client,
+)
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 from typing import Annotated, Any, Dict, Optional
@@ -81,7 +84,8 @@ async def get_all_cwan_routes(
             segment_name = segment['Name']
 
             try:
-                routes_response = cloudwan_client.get_network_routes(
+                network_routes = get_all_network_routes(
+                    cloudwan_client,
                     GlobalNetworkId=core_network['CoreNetwork']['GlobalNetworkId'],
                     RouteTableIdentifier={
                         'CoreNetworkSegmentEdge': {
@@ -93,7 +97,7 @@ async def get_all_cwan_routes(
                 )
 
                 routes = []
-                for route in routes_response.get('NetworkRoutes', []):
+                for route in network_routes:
                     target = None
                     if route.get('Destinations'):
                         dest = route['Destinations'][0]
