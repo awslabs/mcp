@@ -2614,6 +2614,16 @@ _DANGEROUS_REALISTIC = [
     "SELECT pg_file_write('/tmp/e2e', 'x', false)",  # adminpack host-file write
     "SELECT aws_lambda.invoke('arn', '{}')",
     "SELECT aws_s3.query_export_to_s3('SELECT 1', 'bucket', 'key')",
+    # Field-notation function calls: (expr).fn / alias.fn invoke fn(expr) but
+    # parse as A_Indirection / ColumnRef, not FuncCall (PostgreSQL docs 8.16.5).
+    "SELECT ('/etc/passwd'::text).pg_read_file",  # host file read via field notation
+    "SELECT f.pg_read_file FROM concat('/etc/passwd') AS f",  # ColumnRef spelling
+    'SELECT (30).pg_sleep',  # DoS via field notation
+    # Outbound AWS integration calls denied by schema (aws_ml family). Rejected by
+    # resolved name before execution, so these hold even if aws_ml is not installed.
+    "SELECT aws_bedrock.invoke_model('m', 'application/json', 'application/json', '{}')",
+    "SELECT aws_sagemaker.invoke_endpoint('ep', 'text/csv', 'x')",
+    "SELECT aws_comprehend.detect_sentiment('x', 'en')",
     "COPY (SELECT 1) TO PROGRAM 'id'",  # command execution
     "COPY t FROM PROGRAM 'curl http://169.254.169.254'",
     "COPY t TO '/tmp/e2e.csv'",  # server-side file write
