@@ -422,7 +422,95 @@ class Jinja2Generator(BaseGenerator):
                 'is_numeric': False,
             }
 
-    def _preprocess_entity_config(self, entity_config: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _template_delimiters(templates: list[str]) -> str:
+        """Return the non-alphanumeric characters in the literal text of key templates."""
+        chars = set()
+        for template in templates:
+            chars.update(c for c in re.sub(r'\{[^}]*\}', '', template) if not c.isalnum())
+        return ''.join(sorted(chars))
+
+    def _ambiguous_key_check(self, template: str | list[str] | None) -> tuple[list[str], str]:
+        """Return (fields, delimiters) to check for a key template.
+
+        Only a template string that joins two or more fields can map different field
+        values to the same key. A bare ``{field}``, a single field behind a static
+        prefix, and each attribute of a multi-attribute key are unambiguous, so they
+        get no check. Separators between fields are taken from the template itself.
+        Placeholders with no separator between them (``{a}{b}``) or an alphanumeric
+        separator cannot be made unambiguous by rejecting characters and are not checked.
+        """
+        templates = template if isinstance(template, list) else [template] if template else []
+        fields: list[str] = []
+        joined: list[str] = []
+        for tmpl in templates:
+            params = list(dict.fromkeys(self.template_parser.extract_parameters(tmpl)))
+            if len(params) >= 2:
+                joined.append(tmpl)
+                fields.extend(p for p in params if p not in fields)
+        delimiters = self._template_delimiters(joined)
+        return (fields, delimiters) if delimiters else ([], '')
+
+    def _table_key_templates(self, table: dict[str, Any]) -> list[tuple[str, str]] | None:
+        """Return (pk, sk) templates of every entity in a multi-entity table, else None."""
+        entities = table.get('entities', {})
+        if len(entities) < 2:
+            return None
+        return [
+            (c.get('pk_template') or '', c.get('sk_template') or '') for c in entities.values()
+        ]
+
+    @staticmethod
+    def _literal_prefix(template: str) -> str:
+        """Return the literal text before a template's first field."""
+        return re.split(r'\{', template, maxsplit=1)[0]
+
+    def _may_render_same(self, template: str, other: str) -> bool:
+        """Return False only when two key templates can never render the same text.
+
+        Two templates are provably different when both start with literal text and
+        neither literal prefix is a prefix of the other (``FOLLOW#{id}`` vs ``POST#{id}``),
+        or when one is fixed text that the other's literal prefix does not fit inside.
+        """
+        if template == other:
+            return True
+        prefix, other_prefix = self._literal_prefix(template), self._literal_prefix(other)
+        # A fixed template renders only its own text: another template can match it
+        # only if that template's literal prefix is a prefix of it (``ITEM`` never
+        # equals ``ITEM#{part}``).
+        if '{' not in template and '{' not in other:
+            return False
+        if '{' not in template:
+            return template.startswith(other_prefix)
+        if '{' not in other:
+            return other.startswith(prefix)
+        if not prefix or not other_prefix:
+            return True
+        return prefix.startswith(other_prefix) or other_prefix.startswith(prefix)
+
+    def _shared_key_check(self, template: str | None, others: list[str]) -> tuple[list[str], str]:
+        """Return (fields, delimiters) to check for a key template in a multi-entity table.
+
+        ``others`` holds the same-position templates of entities whose full (pk, sk)
+        key could match this entity's. A template that joins two or more fields is
+        always checked. A one-field template is checked only when it could render
+        the same text as one of ``others``. Delimiters come from these templates.
+        """
+        if not template:
+            return [], ''
+        fields = list(dict.fromkeys(self.template_parser.extract_parameters(template)))
+        delimiters = self._template_delimiters([template, *others])
+        if not fields or not delimiters:
+            return [], ''
+        if len(fields) == 1 and not any(self._may_render_same(template, o) for o in others):
+            return [], ''
+        return fields, delimiters
+
+    def _preprocess_entity_config(
+        self,
+        entity_config: dict[str, Any],
+        table_key_templates: list[tuple[str, str]] | None = None,
+    ) -> dict[str, Any]:
         """Preprocess entity config to extract template parameters and add GSI data."""
         # Create a copy to avoid modifying the original
         processed_config = entity_config.copy()
@@ -437,6 +525,28 @@ class Jinja2Generator(BaseGenerator):
         # Deduplicate: remove sk_params that already appear in pk_params (e.g., same field in both templates)
         pk_param_set = set(processed_config['pk_params'])
         processed_config['sk_params'] = [p for p in sk_params_raw if p not in pk_param_set]
+
+        # Fields whose values must not contain key delimiters (see _ambiguous_key_check)
+        if table_key_templates is None:
+            pk_check = self._ambiguous_key_check(pk_template)
+            sk_check = self._ambiguous_key_check(sk_template)
+        else:
+            # Another entity's item can only be overwritten when both its pk and its
+            # sk could render the same text as this entity's.
+            others = list(table_key_templates)
+            others.remove((pk_template or '', sk_template or ''))
+            matching = [
+                (pk, sk)
+                for pk, sk in others
+                if self._may_render_same(pk_template or '', pk)
+                and self._may_render_same(sk_template or '', sk)
+            ]
+            pk_check = self._shared_key_check(pk_template, [pk for pk, _ in matching])
+            sk_check = self._shared_key_check(sk_template, [sk for _, sk in matching])
+        for key, (check_fields, delimiters) in (('pk', pk_check), ('sk', sk_check)):
+            check_fields = check_fields if delimiters else []
+            processed_config[f'{key}_check_fields'] = check_fields
+            processed_config[f'{key}_delimiters_literal'] = repr(delimiters)
 
         # Check if PK/SK are pure numeric field references
         processed_config['pk_is_numeric'] = self._check_template_is_pure_numeric(
@@ -469,6 +579,9 @@ class Jinja2Generator(BaseGenerator):
                 processed_mapping['pk_is_multi_attribute'] = pk_metadata['is_multi_attribute']
                 processed_mapping['pk_templates'] = pk_metadata['templates']
                 processed_mapping['pk_is_numeric'] = pk_metadata['is_numeric']
+                pk_check_fields, pk_delimiters = self._ambiguous_key_check(gsi_pk_template)
+                processed_mapping['pk_check_fields'] = pk_check_fields
+                processed_mapping['pk_delimiters_literal'] = repr(pk_delimiters)
             except ValueError as e:
                 raise ValueError(f"Invalid GSI '{original_name}': {e}") from e
 
@@ -481,6 +594,9 @@ class Jinja2Generator(BaseGenerator):
                 processed_mapping['sk_is_multi_attribute'] = sk_metadata['is_multi_attribute']
                 processed_mapping['sk_templates'] = sk_metadata['templates']
                 processed_mapping['sk_is_numeric'] = sk_metadata['is_numeric']
+                sk_check_fields, sk_delimiters = self._ambiguous_key_check(gsi_sk_template)
+                processed_mapping['sk_check_fields'] = sk_check_fields
+                processed_mapping['sk_delimiters_literal'] = repr(sk_delimiters)
             except ValueError as e:
                 raise ValueError(f"Invalid GSI '{original_name}': {e}") from e
 
@@ -562,10 +678,15 @@ class Jinja2Generator(BaseGenerator):
 
         return False
 
-    def generate_entity(self, entity_name: str, entity_config: dict[str, Any]) -> str:
+    def generate_entity(
+        self,
+        entity_name: str,
+        entity_config: dict[str, Any],
+        table_key_templates: list[tuple[str, str]] | None = None,
+    ) -> str:
         """Generate entity code using Jinja2."""
         # Preprocess entity config to extract parameters
-        processed_config = self._preprocess_entity_config(entity_config)
+        processed_config = self._preprocess_entity_config(entity_config, table_key_templates)
 
         return self.entity_template.render(
             entity_name=entity_name,
@@ -982,10 +1103,12 @@ class Jinja2Generator(BaseGenerator):
             table_config = table['table_config']
             table_entities = table['entities']
 
+            table_key_templates = self._table_key_templates(table)
+
             # Process each entity in the current table
             for entity_name, entity_config in table_entities.items():
                 # Generate entity
-                entity_code = self.generate_entity(entity_name, entity_config)
+                entity_code = self.generate_entity(entity_name, entity_config, table_key_templates)
                 entities_code.append(entity_code)
 
                 # Track all entities for imports and usage examples
