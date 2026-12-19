@@ -422,7 +422,55 @@ class Jinja2Generator(BaseGenerator):
                 'is_numeric': False,
             }
 
-    def _preprocess_entity_config(self, entity_config: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _template_delimiters(templates: list[str]) -> str:
+        """Return the non-alphanumeric characters in the literal text of key templates."""
+        chars = set()
+        for template in templates:
+            chars.update(c for c in re.sub(r'\{[^}]*\}', '', template) if not c.isalnum())
+        return ''.join(sorted(chars))
+
+    def _ambiguous_key_check(self, template: str | list[str] | None) -> tuple[list[str], str]:
+        """Return (fields, delimiters) to check for a key template.
+
+        Only a template string that joins two or more fields can map different field
+        values to the same key. A bare ``{field}``, a single field behind a static
+        prefix, and each attribute of a multi-attribute key are unambiguous, so they
+        get no check. Separators between fields are taken from the template itself.
+        Placeholders with no separator between them (``{a}{b}``) or an alphanumeric
+        separator cannot be made unambiguous by rejecting characters and are not checked.
+        """
+        templates = template if isinstance(template, list) else [template] if template else []
+        fields: list[str] = []
+        joined: list[str] = []
+        for tmpl in templates:
+            params = list(dict.fromkeys(self.template_parser.extract_parameters(tmpl)))
+            if len(params) >= 2:
+                joined.append(tmpl)
+                fields.extend(p for p in params if p not in fields)
+        delimiters = self._template_delimiters(joined)
+        return (fields, delimiters) if delimiters else ([], '')
+
+    def _table_key_delimiters(self, table: dict[str, Any]) -> str | None:
+        """Return delimiters shared by main-table keys of a multi-entity table, else None.
+
+        Entities that share a table can collide across their key templates even when
+        each template holds a single field (``{id}`` vs ``ORDER#{order_id}``), so every
+        main-table key field in such a table is checked against all key delimiters.
+        """
+        entities = table.get('entities', {})
+        if len(entities) < 2:
+            return None
+        templates = []
+        for config in entities.values():
+            templates.extend(
+                t for t in (config.get('pk_template'), config.get('sk_template')) if t
+            )
+        return self._template_delimiters(templates)
+
+    def _preprocess_entity_config(
+        self, entity_config: dict[str, Any], table_key_delimiters: str | None = None
+    ) -> dict[str, Any]:
         """Preprocess entity config to extract template parameters and add GSI data."""
         # Create a copy to avoid modifying the original
         processed_config = entity_config.copy()
@@ -437,7 +485,18 @@ class Jinja2Generator(BaseGenerator):
         # Deduplicate: remove sk_params that already appear in pk_params (e.g., same field in both templates)
         pk_param_set = set(processed_config['pk_params'])
         processed_config['sk_params'] = [p for p in sk_params_raw if p not in pk_param_set]
-        processed_config['sk_key_fields'] = sk_params_raw
+
+        # Fields whose values must not contain key delimiters (see _ambiguous_key_check)
+        if table_key_delimiters is None:
+            pk_check = self._ambiguous_key_check(pk_template)
+            sk_check = self._ambiguous_key_check(sk_template)
+        else:
+            pk_check = (processed_config['pk_params'], table_key_delimiters)
+            sk_check = (sk_params_raw, table_key_delimiters)
+        for key, (check_fields, delimiters) in (('pk', pk_check), ('sk', sk_check)):
+            check_fields = check_fields if delimiters else []
+            processed_config[f'{key}_check_fields'] = check_fields
+            processed_config[f'{key}_delimiters_literal'] = repr(delimiters)
 
         # Check if PK/SK are pure numeric field references
         processed_config['pk_is_numeric'] = self._check_template_is_pure_numeric(
@@ -470,6 +529,9 @@ class Jinja2Generator(BaseGenerator):
                 processed_mapping['pk_is_multi_attribute'] = pk_metadata['is_multi_attribute']
                 processed_mapping['pk_templates'] = pk_metadata['templates']
                 processed_mapping['pk_is_numeric'] = pk_metadata['is_numeric']
+                pk_check_fields, pk_delimiters = self._ambiguous_key_check(gsi_pk_template)
+                processed_mapping['pk_check_fields'] = pk_check_fields
+                processed_mapping['pk_delimiters_literal'] = repr(pk_delimiters)
             except ValueError as e:
                 raise ValueError(f"Invalid GSI '{original_name}': {e}") from e
 
@@ -482,6 +544,9 @@ class Jinja2Generator(BaseGenerator):
                 processed_mapping['sk_is_multi_attribute'] = sk_metadata['is_multi_attribute']
                 processed_mapping['sk_templates'] = sk_metadata['templates']
                 processed_mapping['sk_is_numeric'] = sk_metadata['is_numeric']
+                sk_check_fields, sk_delimiters = self._ambiguous_key_check(gsi_sk_template)
+                processed_mapping['sk_check_fields'] = sk_check_fields
+                processed_mapping['sk_delimiters_literal'] = repr(sk_delimiters)
             except ValueError as e:
                 raise ValueError(f"Invalid GSI '{original_name}': {e}") from e
 
@@ -563,10 +628,15 @@ class Jinja2Generator(BaseGenerator):
 
         return False
 
-    def generate_entity(self, entity_name: str, entity_config: dict[str, Any]) -> str:
+    def generate_entity(
+        self,
+        entity_name: str,
+        entity_config: dict[str, Any],
+        table_key_delimiters: str | None = None,
+    ) -> str:
         """Generate entity code using Jinja2."""
         # Preprocess entity config to extract parameters
-        processed_config = self._preprocess_entity_config(entity_config)
+        processed_config = self._preprocess_entity_config(entity_config, table_key_delimiters)
 
         return self.entity_template.render(
             entity_name=entity_name,
@@ -983,10 +1053,14 @@ class Jinja2Generator(BaseGenerator):
             table_config = table['table_config']
             table_entities = table['entities']
 
+            table_key_delimiters = self._table_key_delimiters(table)
+
             # Process each entity in the current table
             for entity_name, entity_config in table_entities.items():
                 # Generate entity
-                entity_code = self.generate_entity(entity_name, entity_config)
+                entity_code = self.generate_entity(
+                    entity_name, entity_config, table_key_delimiters
+                )
                 entities_code.append(entity_code)
 
                 # Track all entities for imports and usage examples

@@ -9,10 +9,12 @@ from decimal import Decimal
 DELIVERY_CONFIG = EntityConfig(
     entity_type='DELIVERY',
     pk_fields=('customer_id',),
+    pk_delimiters='#',
     sk_fields=(
         'order_date',
         'delivery_id',
     ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'CUSTOMER#{entity.customer_id}',
     pk_lookup_builder=lambda customer_id: f'CUSTOMER#{customer_id}',
     sk_builder=lambda entity: f'DELIVERY#{entity.order_date}#{entity.delivery_id}',
@@ -46,10 +48,12 @@ class Delivery(ConfigurableEntity):
 DELIVERYEVENT_CONFIG = EntityConfig(
     entity_type='DELIVERY_EVENT',
     pk_fields=('delivery_id',),
+    pk_delimiters='#',
     sk_fields=(
         'event_timestamp',
         'event_id',
     ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'DELIVERY#{entity.delivery_id}',
     pk_lookup_builder=lambda delivery_id: f'DELIVERY#{delivery_id}',
     sk_builder=lambda entity: f'EVENT#{entity.event_timestamp}#{entity.event_id}',
@@ -74,8 +78,6 @@ class DeliveryEvent(ConfigurableEntity):
 # Restaurant Entity Configuration
 RESTAURANT_CONFIG = EntityConfig(
     entity_type='RESTAURANT',
-    pk_fields=('restaurant_id',),
-    sk_fields=(),
     pk_builder=lambda entity: f'RESTAURANT#{entity.restaurant_id}',
     pk_lookup_builder=lambda restaurant_id: f'RESTAURANT#{restaurant_id}',
     sk_builder=lambda entity: 'PROFILE',
@@ -101,8 +103,6 @@ class Restaurant(ConfigurableEntity):
 # Driver Entity Configuration
 DRIVER_CONFIG = EntityConfig(
     entity_type='DRIVER',
-    pk_fields=('driver_id',),
-    sk_fields=(),
     pk_builder=lambda entity: f'DRIVER#{entity.driver_id}',
     pk_lookup_builder=lambda driver_id: f'DRIVER#{driver_id}',
     sk_builder=None,  # No sort key for this entity

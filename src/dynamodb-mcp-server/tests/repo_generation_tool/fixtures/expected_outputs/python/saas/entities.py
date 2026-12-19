@@ -10,7 +10,7 @@ from typing import Any
 ORGANIZATION_CONFIG = EntityConfig(
     entity_type='ORGANIZATION',
     pk_fields=('org_id',),
-    sk_fields=(),
+    pk_delimiters='#',
     pk_builder=lambda entity: f'ORG#{entity.org_id}',
     pk_lookup_builder=lambda org_id: f'ORG#{org_id}',
     sk_builder=lambda entity: 'DETAILS',
@@ -41,7 +41,9 @@ class Organization(ConfigurableEntity):
 ORGANIZATIONINVITE_CONFIG = EntityConfig(
     entity_type='INVITE',
     pk_fields=('org_id',),
+    pk_delimiters='#',
     sk_fields=('invite_id',),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'ORG#{entity.org_id}',
     pk_lookup_builder=lambda org_id: f'ORG#{org_id}',
     sk_builder=lambda entity: f'INVITE#{entity.invite_id}',
@@ -70,7 +72,9 @@ class OrganizationInvite(ConfigurableEntity):
 ORGANIZATIONMEMBER_CONFIG = EntityConfig(
     entity_type='MEMBER',
     pk_fields=('org_id',),
+    pk_delimiters='#',
     sk_fields=('user_id',),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'ORG#{entity.org_id}',
     pk_lookup_builder=lambda org_id: f'ORG#{org_id}',
     sk_builder=lambda entity: f'MEMBER#{entity.user_id}',
@@ -100,10 +104,12 @@ class OrganizationMember(ConfigurableEntity):
 ORGANIZATIONPROJECT_CONFIG = EntityConfig(
     entity_type='ORG_PROJECT',
     pk_fields=('org_id',),
+    pk_delimiters='#',
     sk_fields=(
         'created_at',
         'project_id',
     ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'ORG#{entity.org_id}',
     pk_lookup_builder=lambda org_id: f'ORG#{org_id}',
     sk_builder=lambda entity: f'PROJECT#{entity.created_at}#{entity.project_id}',
@@ -132,7 +138,7 @@ class OrganizationProject(ConfigurableEntity):
 PROJECT_CONFIG = EntityConfig(
     entity_type='PROJECT',
     pk_fields=('project_id',),
-    sk_fields=(),
+    pk_delimiters='#',
     pk_builder=lambda entity: f'PROJECT#{entity.project_id}',
     pk_lookup_builder=lambda project_id: f'PROJECT#{project_id}',
     sk_builder=lambda entity: 'DETAILS',
@@ -167,7 +173,9 @@ class Project(ConfigurableEntity):
 PROJECTMILESTONE_CONFIG = EntityConfig(
     entity_type='MILESTONE',
     pk_fields=('project_id',),
+    pk_delimiters='#',
     sk_fields=('milestone_id',),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'PROJECT#{entity.project_id}',
     pk_lookup_builder=lambda project_id: f'PROJECT#{project_id}',
     sk_builder=lambda entity: f'MILESTONE#{entity.milestone_id}',
@@ -196,11 +204,13 @@ class ProjectMilestone(ConfigurableEntity):
 PROJECTTASK_CONFIG = EntityConfig(
     entity_type='PROJECT_TASK',
     pk_fields=('project_id',),
+    pk_delimiters='#',
     sk_fields=(
         'status',
         'priority',
         'task_id',
     ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'PROJECT#{entity.project_id}',
     pk_lookup_builder=lambda project_id: f'PROJECT#{project_id}',
     sk_builder=lambda entity: f'TASK#{entity.status}#{entity.priority}#{entity.task_id}',
@@ -229,7 +239,7 @@ class ProjectTask(ConfigurableEntity):
 TASK_CONFIG = EntityConfig(
     entity_type='TASK',
     pk_fields=('task_id',),
-    sk_fields=(),
+    pk_delimiters='#',
     pk_builder=lambda entity: f'TASK#{entity.task_id}',
     pk_lookup_builder=lambda task_id: f'TASK#{task_id}',
     sk_builder=lambda entity: 'DETAILS',
@@ -265,10 +275,12 @@ class Task(ConfigurableEntity):
 TASKCOMMENT_CONFIG = EntityConfig(
     entity_type='COMMENT',
     pk_fields=('task_id',),
+    pk_delimiters='#',
     sk_fields=(
         'created_at',
         'comment_id',
     ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'TASK#{entity.task_id}',
     pk_lookup_builder=lambda task_id: f'TASK#{task_id}',
     sk_builder=lambda entity: f'COMMENT#{entity.created_at}#{entity.comment_id}',
@@ -297,11 +309,13 @@ class TaskComment(ConfigurableEntity):
 USERTASK_CONFIG = EntityConfig(
     entity_type='USER_TASK',
     pk_fields=('user_id',),
+    pk_delimiters='#',
     sk_fields=(
         'status',
         'due_date',
         'task_id',
     ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: f'TASK#{entity.status}#{entity.due_date}#{entity.task_id}',

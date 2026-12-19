@@ -1,15 +1,13 @@
 # Auto-generated entities
 from __future__ import annotations
 
-from base_repository import ConfigurableEntity, EntityConfig, KeyType, _reject_key_delimiter
+from base_repository import ConfigurableEntity, EntityConfig, KeyType
 from decimal import Decimal
 
 
 # Game Entity Configuration
 GAME_CONFIG = EntityConfig(
     entity_type='GAME',
-    pk_fields=('game_id',),
-    sk_fields=(),
     pk_builder=lambda entity: f'{entity.game_id}',
     pk_lookup_builder=lambda game_id: f'{game_id}',
     sk_builder=lambda entity: 'METADATA',
@@ -36,8 +34,6 @@ class Game(ConfigurableEntity):
 # LeaderboardEntry Entity Configuration
 LEADERBOARDENTRY_CONFIG = EntityConfig(
     entity_type='SCORE',
-    pk_fields=('game_id',),
-    sk_fields=('score',),
     pk_builder=lambda entity: f'{entity.game_id}',
     pk_lookup_builder=lambda game_id: f'{game_id}',
     sk_builder=lambda entity: entity.score,
@@ -64,25 +60,21 @@ class LeaderboardEntry(ConfigurableEntity):
     @classmethod
     def build_gsi_pk_for_lookup_player_scores_index(cls, player_id) -> KeyType:
         """Build GSI partition key for PlayerScoresIndex lookup operations"""
-        _reject_key_delimiter((player_id,))
         return f'{player_id}'
 
     @classmethod
     def build_gsi_sk_for_lookup_player_scores_index(cls, score) -> KeyType:
         """Build GSI sort key for PlayerScoresIndex lookup operations"""
-        _reject_key_delimiter((score,))
         return score
 
     # GSI Key Builder Instance Methods
 
     def build_gsi_pk_player_scores_index(self) -> KeyType:
         """Build GSI partition key for PlayerScoresIndex from entity instance"""
-        _reject_key_delimiter((self.player_id,))
         return f'{self.player_id}'
 
     def build_gsi_sk_player_scores_index(self) -> KeyType:
         """Build GSI sort key for PlayerScoresIndex from entity instance"""
-        _reject_key_delimiter((self.score,))
         return self.score
 
     # GSI Prefix Helper Methods
@@ -101,8 +93,6 @@ class LeaderboardEntry(ConfigurableEntity):
 # PlayerAchievement Entity Configuration
 PLAYERACHIEVEMENT_CONFIG = EntityConfig(
     entity_type='ACHIEVEMENT',
-    pk_fields=('player_id',),
-    sk_fields=('achievement_id',),
     pk_builder=lambda entity: f'{entity.player_id}',
     pk_lookup_builder=lambda player_id: f'{player_id}',
     sk_builder=lambda entity: f'{entity.achievement_id}',
@@ -130,25 +120,21 @@ class PlayerAchievement(ConfigurableEntity):
     @classmethod
     def build_gsi_pk_for_lookup_game_achievements_index(cls, game_id) -> KeyType:
         """Build GSI partition key for GameAchievementsIndex lookup operations"""
-        _reject_key_delimiter((game_id,))
         return f'{game_id}'
 
     @classmethod
     def build_gsi_sk_for_lookup_game_achievements_index(cls, points) -> KeyType:
         """Build GSI sort key for GameAchievementsIndex lookup operations"""
-        _reject_key_delimiter((points,))
         return points
 
     # GSI Key Builder Instance Methods
 
     def build_gsi_pk_game_achievements_index(self) -> KeyType:
         """Build GSI partition key for GameAchievementsIndex from entity instance"""
-        _reject_key_delimiter((self.game_id,))
         return f'{self.game_id}'
 
     def build_gsi_sk_game_achievements_index(self) -> KeyType:
         """Build GSI sort key for GameAchievementsIndex from entity instance"""
-        _reject_key_delimiter((self.points,))
         return self.points
 
     # GSI Prefix Helper Methods
@@ -167,8 +153,6 @@ class PlayerAchievement(ConfigurableEntity):
 # TournamentEntry Entity Configuration
 TOURNAMENTENTRY_CONFIG = EntityConfig(
     entity_type='TOURNAMENT',
-    pk_fields=('tournament_id',),
-    sk_fields=('ranking',),
     pk_builder=lambda entity: f'{entity.tournament_id}',
     pk_lookup_builder=lambda tournament_id: f'{tournament_id}',
     sk_builder=lambda entity: entity.ranking,

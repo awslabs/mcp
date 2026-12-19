@@ -45,14 +45,23 @@ class EntityConfig:
     sk_builder: Callable[[Any], KeyType] | None = None
     sk_lookup_builder: Callable[..., KeyType] | None = None
     prefix_builder: Callable[..., str] | None = None  # Prefix is always string
+    # Fields whose values are joined into a key with literal delimiters, and the
+    # delimiter characters those values must not contain. Empty fields = no check.
     pk_fields: tuple[str, ...] = ()
     sk_fields: tuple[str, ...] = ()
+    pk_delimiters: str = '#'
+    sk_delimiters: str = '#'
 
 
-def _reject_key_delimiter(values: Iterable[Any]) -> None:
-    """Reject field values that make #-delimited keys ambiguous."""
-    if any(isinstance(value, str) and '#' in value for value in values):
-        raise ValueError("Key field values cannot contain '#'")
+def _reject_key_delimiter(values: Iterable[Any], delimiters: str = '#') -> None:
+    """Reject string field values that contain a key template delimiter."""
+    if not delimiters:
+        return
+    for value in values:
+        if isinstance(value, str) and any(char in value for char in delimiters):
+            raise ValueError(
+                'Key field values cannot contain ' + ', '.join(repr(c) for c in delimiters)
+            )
 
 
 class ConfigurableEntity(BaseModel):
@@ -68,7 +77,9 @@ class ConfigurableEntity(BaseModel):
     def pk(self) -> KeyType:
         """Get partition key value"""
         config = self.get_config()
-        _reject_key_delimiter(getattr(self, name) for name in config.pk_fields)
+        _reject_key_delimiter(
+            (getattr(self, name) for name in config.pk_fields), config.pk_delimiters
+        )
         return config.pk_builder(self)
 
     def sk(self) -> KeyType | None:
@@ -76,13 +87,17 @@ class ConfigurableEntity(BaseModel):
         config = self.get_config()
         if config.sk_builder is None:
             return None
-        _reject_key_delimiter(getattr(self, name) for name in config.sk_fields)
+        _reject_key_delimiter(
+            (getattr(self, name) for name in config.sk_fields), config.sk_delimiters
+        )
         return config.sk_builder(self)
 
     @classmethod
     def build_pk_for_lookup(cls, *args, **kwargs) -> KeyType:
         """Build partition key for lookups"""
-        _reject_key_delimiter((*args, *kwargs.values()))
+        config = cls.get_config()
+        if config.pk_fields:
+            _reject_key_delimiter((*args, *kwargs.values()), config.pk_delimiters)
         if args:
             return cls.get_config().pk_lookup_builder(*args)
         else:
@@ -94,7 +109,8 @@ class ConfigurableEntity(BaseModel):
         config = cls.get_config()
         if config.sk_lookup_builder is None:
             return None
-        _reject_key_delimiter((*args, *kwargs.values()))
+        if config.sk_fields:
+            _reject_key_delimiter((*args, *kwargs.values()), config.sk_delimiters)
         if args:
             return config.sk_lookup_builder(*args)
         else:
@@ -104,7 +120,8 @@ class ConfigurableEntity(BaseModel):
     def get_sk_prefix(cls, **kwargs) -> str:
         """Get prefix for querying multiple items"""
         config = cls.get_config()
-        _reject_key_delimiter(kwargs.values())
+        if config.sk_fields:
+            _reject_key_delimiter(kwargs.values(), config.sk_delimiters)
         if config.prefix_builder:
             return config.prefix_builder(**kwargs)
         return f'{config.entity_type}#'

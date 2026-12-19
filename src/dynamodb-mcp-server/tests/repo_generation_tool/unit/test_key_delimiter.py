@@ -154,7 +154,167 @@ def test_generated_composite_key_rejects_colliding_inputs(tmp_path, monkeypatch)
             progress.build_gsi_pk_for_lookup_gsi1(user_id, course_id)
         with pytest.raises(ValueError, match="Key field values cannot contain '#'"):
             progress(user_id=user_id, course_id=course_id, lesson_id='one').build_gsi_pk_gsi1()
+    # A single field behind a static prefix cannot collide, so it is not checked.
+    assert progress.build_gsi_sk_for_lookup_gsi1('one#two') == 'LESSON#one#two'
+    assert progress(user_id='alice', course_id='math', lesson_id='one#two').sk() == (
+        'PROGRESS#one#two'
+    )
+
+
+def _generate(tmp_path, monkeypatch, tables):
+    """Generate a data access layer for the given tables and return its entities module."""
+    schema_file = tmp_path / 'schema.json'
+    schema_file.write_text(json.dumps({'tables': tables}))
+    output_dir = tmp_path / 'generated'
+    Jinja2Generator(str(schema_file)).generate_all(str(output_dir))
+    monkeypatch.syspath_prepend(str(output_dir))
+    return runpy.run_path(str(output_dir / 'entities.py'))
+
+
+def _entity(entity_type, pk_template, sk_template, field_names, gsi_mappings=()):
+    config = {
+        'entity_type': entity_type,
+        'pk_template': pk_template,
+        'fields': [{'name': name, 'type': 'string', 'required': True} for name in field_names],
+        'access_patterns': [],
+        'gsi_mappings': list(gsi_mappings),
+    }
+    if sk_template is not None:
+        config['sk_template'] = sk_template
+    return config
+
+
+@pytest.mark.unit
+def test_gsi_attributes_stored_as_their_own_attribute_are_not_checked(tmp_path, monkeypatch):
+    """Multi-attribute GSI keys and bare {field} GSI templates cannot collide."""
+    entities = _generate(
+        tmp_path,
+        monkeypatch,
+        [
+            {
+                'table_config': {
+                    'table_name': 'Warehouses',
+                    'partition_key': 'warehouse_id',
+                    'sort_key': 'sort_key',
+                },
+                'gsi_list': [
+                    {
+                        'name': 'ProductsByCategory',
+                        'partition_key': 'city',
+                        'sort_key': ['category', 'sort_key'],
+                    },
+                    {'name': 'WarehousesByName', 'partition_key': 'city', 'sort_key': 'name'},
+                ],
+                'entities': {
+                    'Product': _entity(
+                        'PRODUCT',
+                        '{warehouse_id}',
+                        'MENU#{category}#{product_id}',
+                        ('warehouse_id', 'city', 'category', 'product_id', 'sort_key'),
+                        [
+                            {
+                                'name': 'ProductsByCategory',
+                                'pk_template': '{city}',
+                                'sk_template': ['{category}', '{sort_key}'],
+                            }
+                        ],
+                    ),
+                    'WarehouseProfile': _entity(
+                        'PROFILE',
+                        '{warehouse_id}',
+                        'PROFILE',
+                        ('warehouse_id', 'city', 'name'),
+                        [
+                            {
+                                'name': 'WarehousesByName',
+                                'pk_template': '{city}',
+                                'sk_template': '{name}',
+                            }
+                        ],
+                    ),
+                },
+            }
+        ],
+    )
+    product = entities['Product'](
+        warehouse_id='w1', city='Pune', category='tea', product_id='p1', sort_key='MENU#tea#p1'
+    )
+    assert product.build_gsi_sk_products_by_category() == ('tea', 'MENU#tea#p1')
+    assert entities['Product'].build_gsi_sk_for_lookup_products_by_category(
+        'tea', 'MENU#tea#p1'
+    ) == ('tea', 'MENU#tea#p1')
+    profile = entities['WarehouseProfile'](warehouse_id='w1', city='Pune', name='Warehouse #5')
+    assert profile.build_gsi_sk_warehouses_by_name() == 'Warehouse #5'
+    assert (
+        entities['WarehouseProfile'].build_gsi_sk_for_lookup_warehouses_by_name('Warehouse #5')
+        == 'Warehouse #5'
+    )
+    # The main-table sort key still joins two fields, so it is still checked.
     with pytest.raises(ValueError, match="Key field values cannot contain '#'"):
-        progress.build_gsi_sk_for_lookup_gsi1('one#two')
+        entities['Product'](
+            warehouse_id='w1', city='Pune', category='a#b', product_id='p1', sort_key='x'
+        ).sk()
+
+
+@pytest.mark.unit
+def test_delimiter_is_taken_from_the_template(tmp_path, monkeypatch):
+    """A template joined with another separator rejects that separator, not '#'."""
+    entities = _generate(
+        tmp_path,
+        monkeypatch,
+        [
+            {
+                'table_config': {'table_name': 'Pipes', 'partition_key': 'pk'},
+                'entities': {'Pipe': _entity('PIPE', '{a}|{b}', None, ('a', 'b'))},
+            }
+        ],
+    )
+    pipe = entities['Pipe']
+    assert pipe(a='x#1', b='y').pk() == 'x#1|y'
+    for a, b in (('p1|x', 'c1'), ('p1', 'x|c1')):
+        with pytest.raises(ValueError, match="Key field values cannot contain '\\|'"):
+            pipe(a=a, b=b).pk()
+        with pytest.raises(ValueError, match="Key field values cannot contain '\\|'"):
+            pipe.build_pk_for_lookup(a, b)
+
+
+@pytest.mark.unit
+def test_bare_keys_checked_only_when_entities_share_a_table(tmp_path, monkeypatch):
+    """A bare {field} key cannot collide alone, but can with another entity in its table."""
+    entities = _generate(
+        tmp_path,
+        monkeypatch,
+        [
+            {
+                'table_config': {'table_name': 'Recipients', 'partition_key': 'recipient_id'},
+                'entities': {
+                    'Recipient': _entity('RECIPIENT', '{recipient_id}', None, ('recipient_id',))
+                },
+            },
+            {
+                'table_config': {'table_name': 'Shared', 'partition_key': 'pk', 'sort_key': 'sk'},
+                'entities': {
+                    'Account': _entity('ACCOUNT', '{account_id}', 'ACCOUNT', ('account_id',)),
+                    'Order': _entity('ORDER', 'ORDER#{order_id}', 'ACCOUNT', ('order_id',)),
+                },
+            },
+        ],
+    )
+    assert entities['Recipient'](recipient_id='r#1').pk() == 'r#1'
+    assert entities['Recipient'].build_pk_for_lookup('r#1') == 'r#1'
+    # account_id='ORDER#1' would overwrite Order(order_id='1').
     with pytest.raises(ValueError, match="Key field values cannot contain '#'"):
-        progress(user_id='alice', course_id='math', lesson_id='one#two').build_gsi_sk_gsi1()
+        entities['Account'](account_id='ORDER#1').pk()
+    assert entities['Order'](order_id='1').pk() == 'ORDER#1'
+
+
+@pytest.mark.unit
+def test_reject_key_delimiter_names_every_delimiter():
+    """The error lists each delimiter a value must not contain."""
+    from awslabs.dynamodb_mcp_server.repo_generation_tool.languages.python.base_repository import (
+        _reject_key_delimiter,
+    )
+
+    _reject_key_delimiter(['a#b'], '')
+    with pytest.raises(ValueError, match="cannot contain '#', '\\|'"):
+        _reject_key_delimiter(['a|b'], '#|')

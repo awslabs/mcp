@@ -50,7 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Generated Python data access layers now raise `ValueError` when a key field value contains `#`, preventing ambiguous composite keys. Regenerate existing layers before use; items with `#` in key field values require migration to delimiter-free values before the regenerated code can address them.
+- **BREAKING CHANGE:** Generated Python data access layers now raise `ValueError` when a key field value contains a delimiter from its key template, so two different sets of field values can no longer build the same key and overwrite each other's item. The delimiter is taken from the template (for example `#` in `{a}#{b}`, `|` in `{a}|{b}`). Checked: main-table keys that join two or more fields, every main-table key field when several entities share a table, and GSI key strings that join two or more fields. Not checked: a single-entity table's bare `{field}` key or single field behind a static prefix, multi-attribute GSI keys, bare `{field}` GSI templates, and templates whose fields are adjacent (`{a}{b}`) or separated only by letters or digits.
+- **Migration:** Regenerate existing data access layers. Queries still return items whose key fields already contain a delimiter, but `create`, `get`, `update` and `delete` on them raise, and so do the generated GSI key builders when a checked GSI field holds one. Rewrite those field values without the delimiter before using the regenerated code on them.
 
 ### Security
 
