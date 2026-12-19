@@ -608,3 +608,48 @@ class TestSqlAnalyzer:
     def test_unterminated_block_comment_is_not_a_comment(self):
         """Test that an unclosed '/*' is kept and a later '--' comment is still removed."""
         assert SqlAnalyzer._remove_sql_comments('SELECT */*--x\n1') == 'SELECT */* \n1'
+
+    def test_string_literal_contents_are_not_scanned_for_write_keywords(self):
+        """Test that a write keyword inside a string literal is not a write operation."""
+        queries = [
+            "SELECT * FROM audit_log WHERE statement = 'DELETE FROM users'",
+            "SELECT * FROM t WHERE msg LIKE '%INSERT INTO%'",
+            "SELECT 'UPDATE' AS x",
+            "SELECT * FROM t WHERE note = 'create table x (id int)'",
+            "SELECT 'it''s a DELETE' FROM t",
+        ]
+        for query in queries:
+            assert not SqlAnalyzer.contains_write_operations(query), repr(query)
+            assert SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_replace_string_function_is_not_a_write(self):
+        """Test that REPLACE() in a SELECT is a read and REPLACE INTO is a write."""
+        function_form = "SELECT REPLACE(col, 'a', 'b') FROM t"
+        assert not SqlAnalyzer.contains_write_operations(function_form)
+        assert SqlAnalyzer.is_read_only_query(function_form)
+        assert SqlAnalyzer.contains_write_operations('REPLACE INTO t VALUES (1)')
+        assert not SqlAnalyzer.is_read_only_query('REPLACE INTO t VALUES (1)')
+
+    def test_write_after_a_string_literal_is_still_detected(self):
+        """Test that a statement stacked after a literal is still a write."""
+        query = "SELECT 'a' FROM t; DELETE FROM t"
+        assert SqlAnalyzer.contains_write_operations(query)
+        assert not SqlAnalyzer.is_read_only_query(query)
+
+    def test_unterminated_string_literal_is_still_scanned(self):
+        """Test that text after an unterminated quote is still scanned."""
+        assert SqlAnalyzer.contains_write_operations("SELECT 'oops; DELETE FROM t")
+
+    def test_quoted_identifier_contents_are_not_scanned(self):
+        """Test that a quoted identifier that matches a keyword is not a write."""
+        query = 'SELECT "delete" FROM t'
+        assert not SqlAnalyzer.contains_write_operations(query)
+        assert SqlAnalyzer.is_read_only_query(query)
+
+    def test_blank_string_literals_keeps_statement_shape(self):
+        """Test that blanking literals keeps the quotes and the query shape."""
+        assert SqlAnalyzer._blank_string_literals("SELECT 'abc' FROM t") == "SELECT '   ' FROM t"
+        assert (
+            SqlAnalyzer._blank_string_literals("SELECT 'it''s' FROM t") == "SELECT '     ' FROM t"
+        )
+        assert SqlAnalyzer._blank_string_literals('SELECT 1') == 'SELECT 1'

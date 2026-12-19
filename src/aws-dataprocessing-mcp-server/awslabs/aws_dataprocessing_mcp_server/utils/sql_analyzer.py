@@ -24,8 +24,12 @@ class SqlAnalyzer:
     # Pre-compiled regex patterns for better performance
     # Patterns for write operations that modify data or schema
     WRITE_OPERATION_PATTERNS = [
-        # Data modification operations
-        r'\b(?:INSERT|UPDATE|DELETE|TRUNCATE|MERGE|REPLACE|UPSERT)\b',
+        # Data modification operations. REPLACE is deliberately absent: in the
+        # engines this analyzer guards, the statement form is REPLACE INTO, and
+        # a bare REPLACE is the string function (SELECT REPLACE(col, 'a', 'b')).
+        r'\b(?:INSERT|UPDATE|DELETE|TRUNCATE|MERGE|UPSERT)\b',
+        # The statement form of REPLACE, which is a write.
+        r'\bREPLACE\s+INTO\b',
         # Schema modification operations (DDL) - more specific than generic CREATE|DROP|ALTER
         r'\b(?:CREATE|DROP|ALTER)\s+(?:TABLE|VIEW|INDEX|TRIGGER|PROCEDURE|FUNCTION|EVENT)\b',
         # Generic DDL operations (fallback for less common objects)
@@ -122,6 +126,56 @@ class SqlAnalyzer:
         return ''.join(out)
 
     @classmethod
+    def _blank_string_literals(cls, sql: str) -> str:
+        """Blank the contents of quoted literals and identifiers.
+
+        The keyword patterns below are matched against the query text, so text
+        the engine treats as data has to be out of their reach: a write keyword
+        inside a string literal (``WHERE statement = 'DELETE FROM users'``) or
+        inside a quoted identifier is not a write operation, and rejecting such
+        a query turns a legitimate read into an error in read-only mode.
+
+        The quotes are kept, so word boundaries and the shape of the statement
+        are unchanged. A doubled quote stays inside the literal, as the engine
+        reads it. An unterminated literal is left as it is, so a query that
+        opens a quote and never closes it is still scanned in full.
+
+        Args:
+            sql: The SQL query string
+
+        Returns:
+            SQL string with literal contents replaced by spaces
+        """
+        out: list[str] = []
+        i = 0
+        n = len(sql)
+        while i < n:
+            ch = sql[i]
+            if ch not in ("'", '"'):
+                out.append(ch)
+                i += 1
+                continue
+            start = i
+            j = i + 1
+            closed = False
+            while j < n:
+                if sql[j] == ch:
+                    if j + 1 < n and sql[j + 1] == ch:
+                        j += 2
+                        continue
+                    closed = True
+                    break
+                j += 1
+            if not closed:
+                out.append(sql[start:])
+                break
+            out.append(ch)
+            out.append(' ' * (j - start - 1))
+            out.append(ch)
+            i = j + 1
+        return ''.join(out)
+
+    @classmethod
     def _normalize_whitespace(cls, sql: str) -> str:
         """Normalize whitespace in SQL string.
 
@@ -197,12 +251,16 @@ class SqlAnalyzer:
         if not cleaned_sql:
             return False
 
+        # Match against the code only: literal contents are data, and a keyword
+        # there does not make the statement a write.
+        scanned_sql = cls._blank_string_literals(cleaned_sql)
+
         # Use compiled patterns for better performance
         compiled_patterns = cls._get_compiled_write_patterns()
 
         # Check for write operation patterns using compiled regex
         for compiled_pattern in compiled_patterns:
-            if compiled_pattern.search(cleaned_sql):
+            if compiled_pattern.search(scanned_sql):
                 return True
 
         return False
