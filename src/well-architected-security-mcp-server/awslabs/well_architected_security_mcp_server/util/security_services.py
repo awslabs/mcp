@@ -16,7 +16,7 @@
 
 import datetime
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import boto3
 from mcp.server.mcpserver import Context
@@ -38,8 +38,18 @@ async def get_analyzer_findings_count(
         Count of findings as string, or "Unknown" if there was an error
     """
     try:
-        response = analyzer_client.list_findings(analyzerArn=analyzer_arn)
-        return str(len(response.get("findings", [])))
+        findings_count = 0
+        next_token = None
+        while True:
+            request_kwargs = {"analyzerArn": analyzer_arn}
+            if next_token:
+                request_kwargs["nextToken"] = next_token
+            response = analyzer_client.list_findings(**request_kwargs)
+            findings_count += len(response.get("findings", []))
+            next_token = response.get("nextToken")
+            if not next_token:
+                break
+        return str(findings_count)
     except Exception as e:
         await ctx.warning(f"Error getting findings count: {e}")
         return "Unknown"
@@ -560,6 +570,37 @@ async def check_inspector(region: str, session: boto3.Session, ctx: Context) -> 
 # New functions to get findings from security services
 
 
+def _paginate_pages(
+    fetch_page: Callable[[int, Optional[str]], Tuple[List[Any], Optional[str]]],
+    max_page_size: int,
+    max_items: int,
+) -> Tuple[List[Any], Optional[str], bool]:
+    """Collect items across pages until exhausted or max_items is reached.
+
+    Returns the collected items, the continuation token when truncated, and
+    whether the result was truncated.
+    """
+    items: List[Any] = []
+    next_token = None
+    if max_items <= 0:
+        return items, None, False
+
+    while len(items) < max_items:
+        remaining = max_items - len(items)
+        page_size = min(max_page_size, remaining)
+        page_items, next_token = fetch_page(page_size, next_token)
+        if len(page_items) > remaining:
+            items.extend(page_items[:remaining])
+            return items, next_token, True
+        items.extend(page_items)
+        if not next_token:
+            return items, None, False
+        if len(items) >= max_items:
+            return items, next_token, True
+
+    return items, None, False
+
+
 async def get_guardduty_findings(
     region: str,
     session: boto3.Session,
@@ -637,13 +678,23 @@ async def get_guardduty_findings(
                 f"[DEBUG:GuardDuty] Using provided filter criteria: {json.dumps(filter_criteria)}"
             )
 
-        # List findings with the filter criteria
-        print(f"[DEBUG:GuardDuty] Calling list_findings with max results: {max_findings}")
-        findings_response = guardduty_client.list_findings(
-            DetectorId=detector_id, FindingCriteria=filter_criteria, MaxResults=max_findings
-        )
+        # List findings with the filter criteria. GuardDuty accepts at most 50
+        # results per request, so walk continuation tokens until max_findings.
+        def fetch_guardduty_page(page_size, next_token):
+            request_kwargs = {
+                "DetectorId": detector_id,
+                "FindingCriteria": filter_criteria,
+                "MaxResults": page_size,
+            }
+            if next_token:
+                request_kwargs["NextToken"] = next_token
+            response = guardduty_client.list_findings(**request_kwargs)
+            return response.get("FindingIds", []), response.get("NextToken")
 
-        finding_ids = findings_response.get("FindingIds", [])
+        print(f"[DEBUG:GuardDuty] Calling list_findings with max results: {max_findings}")
+        finding_ids, next_token, truncated = _paginate_pages(
+            fetch_guardduty_page, max_page_size=50, max_items=max_findings
+        )
         print(f"[DEBUG:GuardDuty] Retrieved {len(finding_ids)} finding IDs")
 
         if not finding_ids:
@@ -652,26 +703,28 @@ async def get_guardduty_findings(
                 "enabled": True,
                 "message": "No GuardDuty findings match the filter criteria",
                 "findings": [],
+                "truncated": truncated,
+                "next_token": next_token,
                 "debug_info": "GuardDuty query returned no findings matching the criteria",
             }
 
-        # Get finding details
+        # Get finding details in batches of 50 (the GetFindings API maximum)
         print(f"[DEBUG:GuardDuty] Retrieving details for {len(finding_ids)} findings")
-        findings_details = guardduty_client.get_findings(
-            DetectorId=detector_id, FindingIds=finding_ids
-        )
-
-        # Process findings to clean up non-serializable objects (like datetime)
         findings = []
-        raw_findings_count = len(findings_details.get("Findings", []))
-        print(
-            f"[DEBUG:GuardDuty] Processing {raw_findings_count} findings from get_findings response"
-        )
-
-        for finding in findings_details.get("Findings", []):
-            # Convert datetime objects to strings
-            finding = _clean_datetime_objects(finding)
-            findings.append(finding)
+        raw_findings_count = 0
+        for i in range(0, len(finding_ids), 50):
+            findings_details = guardduty_client.get_findings(
+                DetectorId=detector_id, FindingIds=finding_ids[i : i + 50]
+            )
+            batch_findings = findings_details.get("Findings", [])
+            raw_findings_count += len(batch_findings)
+            print(
+                f"[DEBUG:GuardDuty] Processing {len(batch_findings)} findings from get_findings response"
+            )
+            for finding in batch_findings:
+                # Convert datetime objects to strings
+                finding = _clean_datetime_objects(finding)
+                findings.append(finding)
 
         print(f"[DEBUG:GuardDuty] Successfully processed {len(findings)} findings")
 
@@ -684,9 +737,12 @@ async def get_guardduty_findings(
 
         return {
             "enabled": True,
-            "message": f"Retrieved {len(findings)} GuardDuty findings",
+            "message": f"Retrieved {len(findings)} GuardDuty findings"
+            + (" (truncated; more findings available)" if truncated else ""),
             "findings": findings,
             "summary": summary,
+            "truncated": truncated,
+            "next_token": next_token,
             "debug_info": {
                 "detector_id": detector_id,
                 "finding_ids_retrieved": len(finding_ids),
@@ -759,18 +815,25 @@ async def get_securityhub_findings(
                 ],
             }
 
-        # Get findings with the filter criteria
-        findings_response = securityhub_client.get_findings(
-            Filters=filter_criteria, MaxResults=max_findings
-        )
+        # Get findings with the filter criteria, following continuation tokens
+        def fetch_securityhub_page(page_size, next_token):
+            request_kwargs = {"Filters": filter_criteria, "MaxResults": page_size}
+            if next_token:
+                request_kwargs["NextToken"] = next_token
+            response = securityhub_client.get_findings(**request_kwargs)
+            return response.get("Findings", []), response.get("NextToken")
 
-        findings = findings_response.get("Findings", [])
+        findings, next_token, truncated = _paginate_pages(
+            fetch_securityhub_page, max_page_size=100, max_items=max_findings
+        )
 
         if not findings:
             return {
                 "enabled": True,
                 "message": "No Security Hub findings match the filter criteria",
                 "findings": [],
+                "truncated": truncated,
+                "next_token": next_token,
             }
 
         # Process findings to clean up non-serializable objects (like datetime)
@@ -782,9 +845,12 @@ async def get_securityhub_findings(
 
         return {
             "enabled": True,
-            "message": f"Retrieved {len(processed_findings)} Security Hub findings",
+            "message": f"Retrieved {len(processed_findings)} Security Hub findings"
+            + (" (truncated; more findings available)" if truncated else ""),
             "findings": processed_findings,
             "summary": _summarize_securityhub_findings(processed_findings),
+            "truncated": truncated,
+            "next_token": next_token,
         }
     except Exception as e:
         await ctx.error(f"Error getting Security Hub findings: {e}")
@@ -841,18 +907,28 @@ async def get_inspector_findings(
                 "findingStatus": [{"comparison": "EQUALS", "value": "ACTIVE"}],
             }
 
-        # List findings with the filter criteria
-        findings_response = inspector_client.list_findings(
-            filterCriteria=filter_criteria, maxResults=max_findings
-        )
+        # List findings with the filter criteria, following continuation tokens
+        def fetch_inspector_page(page_size, next_token):
+            request_kwargs = {
+                "filterCriteria": filter_criteria,
+                "maxResults": page_size,
+            }
+            if next_token:
+                request_kwargs["nextToken"] = next_token
+            response = inspector_client.list_findings(**request_kwargs)
+            return response.get("findings", []), response.get("nextToken")
 
-        findings = findings_response.get("findings", [])
+        findings, next_token, truncated = _paginate_pages(
+            fetch_inspector_page, max_page_size=100, max_items=max_findings
+        )
 
         if not findings:
             return {
                 "enabled": True,
                 "message": "No Inspector findings match the filter criteria",
                 "findings": [],
+                "truncated": truncated,
+                "next_token": next_token,
             }
 
         # Process findings to clean up non-serializable objects (like datetime)
@@ -864,9 +940,12 @@ async def get_inspector_findings(
 
         return {
             "enabled": True,
-            "message": f"Retrieved {len(processed_findings)} Inspector findings",
+            "message": f"Retrieved {len(processed_findings)} Inspector findings"
+            + (" (truncated; more findings available)" if truncated else ""),
             "findings": processed_findings,
             "summary": _summarize_inspector_findings(processed_findings),
+            "truncated": truncated,
+            "next_token": next_token,
         }
     except Exception as e:
         await ctx.error(f"Error getting Inspector findings: {e}")
@@ -879,7 +958,11 @@ async def get_inspector_findings(
 
 
 async def get_access_analyzer_findings(
-    region: str, session: boto3.Session, ctx: Context, analyzer_arn: Optional[str] = None
+    region: str,
+    session: boto3.Session,
+    ctx: Context,
+    analyzer_arn: Optional[str] = None,
+    max_findings: int = 100,
 ) -> Dict:
     """Get findings from IAM Access Analyzer in the specified region.
 
@@ -888,6 +971,7 @@ async def get_access_analyzer_findings(
         session: boto3 Session for AWS API calls
         ctx: MCP context for error reporting
         analyzer_arn: Optional ARN of a specific analyzer to get findings from
+        max_findings: Maximum number of findings to return (default: 100)
 
     Returns:
         Dictionary containing IAM Access Analyzer findings
@@ -916,45 +1000,70 @@ async def get_access_analyzer_findings(
             }
 
         all_findings = []
+        next_token = None
+        truncated = False
 
         # If analyzer_arn is provided, only get findings for that analyzer
         if analyzer_arn:
             analyzers = [a for a in analyzers if a.get("arn") == analyzer_arn]
 
-        # Get findings for each analyzer
+        # Get findings for each analyzer, following continuation tokens
         for analyzer in analyzers:
-            analyzer_arn = analyzer.get("arn")
-            if not analyzer_arn:
+            if len(all_findings) >= max_findings:
+                truncated = True
+                next_token = None
+                break
+
+            current_analyzer_arn = analyzer.get("arn")
+            if not current_analyzer_arn:
                 continue
 
-            findings_response = analyzer_client.list_findings(
-                analyzerArn=analyzer_arn, maxResults=100
-            )
+            remaining = max_findings - len(all_findings)
 
-            finding_ids = findings_response.get("findings", [])
+            def fetch_analyzer_page(page_size, page_token, arn=current_analyzer_arn):
+                request_kwargs = {"analyzerArn": arn, "maxResults": page_size}
+                if page_token:
+                    request_kwargs["nextToken"] = page_token
+                response = analyzer_client.list_findings(**request_kwargs)
+                return response.get("findings", []), response.get("nextToken")
+
+            finding_ids, analyzer_next_token, analyzer_truncated = _paginate_pages(
+                fetch_analyzer_page, max_page_size=100, max_items=remaining
+            )
 
             # Get details for each finding
             for finding_id in finding_ids:
                 finding_details = analyzer_client.get_finding(
-                    analyzerArn=analyzer_arn, id=finding_id
+                    analyzerArn=current_analyzer_arn, id=finding_id
                 )
 
                 # Clean up non-serializable objects
                 finding_details = _clean_datetime_objects(finding_details)
                 all_findings.append(finding_details)
 
+            if analyzer_truncated:
+                truncated = True
+                next_token = analyzer_next_token
+                break
+            next_token = None
+
         if not all_findings:
             return {
                 "enabled": True,
                 "message": "No IAM Access Analyzer findings found",
                 "findings": [],
+                "truncated": truncated,
+                "next_token": next_token,
             }
 
         return {
             "enabled": True,
-            "message": f"Retrieved {len(all_findings)} IAM Access Analyzer findings",
+            "message": f"Retrieved {len(all_findings)} IAM Access Analyzer findings"
+            + (" (truncated; more findings available)" if truncated else ""),
             "findings": all_findings,
             "summary": _summarize_access_analyzer_findings(all_findings),
+            "truncated": truncated,
+            "next_token": next_token,
         }
     except Exception as e:
         await ctx.error(f"Error getting IAM Access Analyzer findings: {e}")
@@ -1517,12 +1626,20 @@ async def get_macie_findings(
         if filter_criteria is None:
             filter_criteria = {"criterion": {"severity.score": {"gt": 7}}}
 
-        # List findings with the filter criteria
-        findings_response = macie_client.list_findings(
-            findingCriteria=filter_criteria, maxResults=max_findings
-        )
+        # List findings with the filter criteria, following continuation tokens
+        def fetch_macie_page(page_size, next_token):
+            request_kwargs = {
+                "findingCriteria": filter_criteria,
+                "maxResults": page_size,
+            }
+            if next_token:
+                request_kwargs["nextToken"] = next_token
+            response = macie_client.list_findings(**request_kwargs)
+            return response.get("findingIds", []), response.get("nextToken")
 
-        finding_ids = findings_response.get("findingIds", [])
+        finding_ids, next_token, truncated = _paginate_pages(
+            fetch_macie_page, max_page_size=50, max_items=max_findings
+        )
         print(f"[DEBUG:Macie] Retrieved {len(finding_ids)} finding IDs")
 
         if not finding_ids:
@@ -1530,21 +1647,24 @@ async def get_macie_findings(
                 "enabled": True,
                 "message": "No Macie findings match the filter criteria",
                 "findings": [],
+                "truncated": truncated,
+                "next_token": next_token,
             }
 
-        # Get finding details
+        # Get finding details in batches of 50
         print(f"[DEBUG:Macie] Retrieving details for {len(finding_ids)} findings")
-        findings_details = macie_client.get_findings(findingIds=finding_ids)
-
-        # Process findings to clean up non-serializable objects (like datetime)
         findings = []
-        raw_findings_count = len(findings_details.get("findings", []))
-        print(f"[DEBUG:Macie] Processing {raw_findings_count} findings from get_findings response")
+        raw_findings_count = 0
+        for i in range(0, len(finding_ids), 50):
+            findings_details = macie_client.get_findings(findingIds=finding_ids[i : i + 50])
+            batch_findings = findings_details.get("findings", [])
+            raw_findings_count += len(batch_findings)
+            print(f"[DEBUG:Macie] Processing {len(batch_findings)} findings from get_findings response")
 
-        for finding in findings_details.get("findings", []):
-            # Convert datetime objects to strings
-            finding = _clean_datetime_objects(finding)
-            findings.append(finding)
+            for finding in batch_findings:
+                # Convert datetime objects to strings
+                finding = _clean_datetime_objects(finding)
+                findings.append(finding)
 
         print(f"[DEBUG:Macie] Successfully processed {len(findings)} findings")
 
@@ -1554,9 +1674,12 @@ async def get_macie_findings(
 
         return {
             "enabled": True,
-            "message": f"Retrieved {len(findings)} Macie findings",
+            "message": f"Retrieved {len(findings)} Macie findings"
+            + (" (truncated; more findings available)" if truncated else ""),
             "findings": findings,
             "summary": summary,
+            "truncated": truncated,
+            "next_token": next_token,
         }
     except Exception as e:
         await ctx.error(f"Error getting Macie findings: {e}")

@@ -347,6 +347,8 @@ async def get_security_findings(
     - enabled: Whether the service is enabled in the specified region
     - findings: List of findings from the service (if service is enabled)
     - summary: Summary statistics about the findings (if service is enabled)
+    - truncated: Whether more findings exist beyond the max_findings limit
+    - next_token: Continuation token for retrieving the next page when truncated
     - message: Status message or error information
 
     ## AWS permissions required
@@ -470,7 +472,9 @@ async def get_security_findings(
             )
         elif service_name == "accessanalyzer":
             print(f"Retrieving IAM Access Analyzer findings from {region}...")
-            result = await get_access_analyzer_findings(region, session, ctx)
+            result = await get_access_analyzer_findings(
+                region, session, ctx, max_findings=max_findings
+            )
         elif service_name == "trustedadvisor":
             print("Retrieving Trusted Advisor security checks with Error/Warning status...")
             # For Trusted Advisor, we'll focus on security category checks
