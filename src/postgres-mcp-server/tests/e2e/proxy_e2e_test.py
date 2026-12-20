@@ -915,7 +915,6 @@ async def main_async(args) -> int:
     server.configured_ca_bundle = args.ca_bundle
     server.privilege_check_policy = args.privilege_check
     server.configured_secret_arns.clear()
-    server.configured_default_secret_arn = ''
     # This harness exists to exercise proxy routing, so it opts in. The server's
     # own default is 'off' -- see --rds_proxy. Without this the suites below would
     # all report "no proxy" and fail for the wrong reason.

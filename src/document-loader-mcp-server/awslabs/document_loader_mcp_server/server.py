@@ -35,6 +35,7 @@ from loguru import logger
 from markitdown import MarkItDown
 from pathlib import Path
 from pdf2image import convert_from_path
+from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pydantic import BaseModel, Field
 from typing import Any, Callable, List, Optional, TypeVar
 
@@ -132,14 +133,7 @@ def _get_soffice_timeout() -> int:
     return DEFAULT_SOFFICE_TIMEOUT_SECONDS
 
 
-ALLOWED_EXTENSIONS = {
-    '.pdf',
-    '.docx',
-    '.doc',
-    '.xlsx',
-    '.xls',
-    '.pptx',
-    '.ppt',
+IMAGE_EXTENSIONS = {
     '.png',
     '.jpg',
     '.jpeg',
@@ -148,6 +142,28 @@ ALLOWED_EXTENSIONS = {
     '.tiff',
     '.tif',
     '.webp',
+}
+ALLOWED_EXTENSIONS = {
+    '.pdf',
+    '.docx',
+    '.doc',
+    '.xlsx',
+    '.xls',
+    '.pptx',
+    '.ppt',
+} | IMAGE_EXTENSIONS
+
+
+# File extensions each read_document file_type reads. The legacy and current
+# Office extensions of one application are accepted for either file_type.
+FILE_TYPE_EXTENSIONS = {
+    'pdf': {'.pdf'},
+    'docx': {'.docx', '.doc'},
+    'doc': {'.docx', '.doc'},
+    'xlsx': {'.xlsx', '.xls'},
+    'xls': {'.xlsx', '.xls'},
+    'pptx': {'.pptx', '.ppt'},
+    'ppt': {'.pptx', '.ppt'},
 }
 
 
@@ -252,10 +268,29 @@ async def _run_with_timeout(func: Callable[..., T], *args: Any, timeout_seconds:
         raise
 
 
+def _is_pdf_password_error(error: Exception) -> bool:
+    """Return True if a PDF could not be opened because it needs a password.
+
+    pdfplumber wraps pdfminer's PDFPasswordIncorrect in its own exception, whose
+    message is empty, so the cause has to be read from the exception's arguments.
+    """
+    return isinstance(error, PDFPasswordIncorrect) or any(
+        isinstance(arg, PDFPasswordIncorrect) for arg in error.args
+    )
+
+
 def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> str:
     """Synchronous PDF text extraction for thread pool execution."""
     text_content = ''
-    with pdfplumber.open(file_path) as pdf:
+    try:
+        opened = pdfplumber.open(file_path)
+    except Exception as e:
+        if _is_pdf_password_error(e):
+            raise ValueError(
+                'the PDF needs a password to open. Remove the password and try again.'
+            ) from e
+        raise
+    with opened as pdf:
         for page_num, page in enumerate(pdf.pages, 1):
             _check_cancelled(cancel)
             text_content += f'\n--- Page {page_num} ---\n'
@@ -358,6 +393,24 @@ def validate_file_path(ctx: Context, file_path: str) -> Optional[str]:
         error_msg = f'Error validating file path {file_path}: {str(e)}'
         logger.error(error_msg)
         return error_msg
+
+
+def _file_type_mismatch(file_path: str, file_type: str) -> Optional[str]:
+    """Return an error if a supported file is not the kind file_type names.
+
+    Only the extension in ``file_path`` is compared, so nothing is read from
+    disk. Extensions outside ALLOWED_EXTENSIONS are left to validate_file_path,
+    which reports them as unsupported.
+    """
+    suffix = Path(file_path).suffix.lower()
+    if suffix not in ALLOWED_EXTENSIONS or suffix in FILE_TYPE_EXTENSIONS[file_type]:
+        return None
+    if suffix in IMAGE_EXTENSIONS:
+        return f'{suffix} is an image file, not a document. Use read_image to load it.'
+    return (
+        f"File extension {suffix} does not match file_type '{file_type}'. "
+        f"Use file_type='{suffix.lstrip('.')}'."
+    )
 
 
 async def _convert_with_markitdown(
@@ -475,6 +528,15 @@ async def read_document(
             error_message=f'Unsupported file_type: {file_type}. Supported types: {", ".join(sorted(supported_types))}',
         )
 
+    # Reject a supported file of another kind, such as an image or a PDF
+    # passed with file_type='docx', before a parser is chosen for it. The path
+    # is validated first so a missing or out-of-bounds file is reported as such.
+    error_message = validate_file_path(ctx, file_path) or _file_type_mismatch(file_path, file_type)
+    if error_message:
+        return DocumentReadResponse(
+            status='error', content='', file_path=file_path, error_message=error_message
+        )
+
     # Handle PDF files with pdfplumber
     if file_type == 'pdf':
         return await _read_pdf_content(ctx, file_path, timeout_seconds)
@@ -512,6 +574,13 @@ async def read_image(
     validation_error = validate_file_path(ctx, file_path)
     if validation_error:
         raise ValueError(validation_error)
+
+    # validate_file_path also accepts the document types read_document handles
+    suffix = Path(file_path).suffix.lower()
+    if suffix not in IMAGE_EXTENSIONS:
+        raise ValueError(
+            f'Unsupported image type: {suffix}. Allowed: {", ".join(sorted(IMAGE_EXTENSIONS))}'
+        )
 
     try:
         # Run image loading in thread pool with timeout

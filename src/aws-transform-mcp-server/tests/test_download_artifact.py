@@ -331,6 +331,18 @@ class TestDownloadArtifactOutputPathDirectory:
         assert parsed['success'] is True
         assert (tmp_path / 'existing.d' / 'report.zip').read_bytes() == b'zip'
 
+    async def test_metadata_filename_cannot_overwrite_directory(self, handler, ctx, tmp_path):
+        destination = tmp_path / 'report.zip'
+        destination.mkdir()
+        existing_file = destination / 'keep.txt'
+        existing_file.write_bytes(b'original')
+
+        parsed = await self._run(handler, ctx, tmp_path, None)
+
+        assert parsed['success'] is False
+        assert 'must resolve to a regular file' in parsed['error']['message']
+        assert existing_file.read_bytes() == b'original'
+
     async def test_extensionless_basename_is_a_directory(self, handler, ctx, tmp_path):
         parsed = await self._run(handler, ctx, tmp_path, str(tmp_path / 'out'))
         assert parsed['success'] is True

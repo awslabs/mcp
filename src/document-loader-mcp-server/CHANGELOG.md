@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `read_document` now says when a PDF needs a password to open. It used to
+  return `Error reading PDF file <path>: ` with nothing after the colon.
+  PDFs that only restrict copying or printing are read as before.
 - `extract_slides_as_images` now writes slide images only inside the resolved
   output directory under `DOCUMENT_BASE_DIR`. Each slide is written to a new
   temporary file in that directory and then moved into place.
@@ -26,8 +29,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the whole process tree, including any process it started, is killed before the
   conversion's temporary folder is removed. A conversion that finishes, or that
   fails or exceeds `SOFFICE_TIMEOUT_SECONDS`, behaves as before (#5104).
+- `read_image` now rejects files that are not images. It used to accept any
+  type `read_document` supports and return, for example, a PDF as an image
+  with MIME type `application/pdf`.
+- `read_document` now returns an error when the file is not the kind that
+  `file_type` names. It used to return `success` with empty content for an
+  image, and a PDF parser error for a Word file read with `file_type='pdf'`.
+  The error names the `file_type` to use, or `read_image` for an image (#5249).
 
 ### Changed
+- `read_document` now returns an error when a supported document's extension
+  does not match `file_type`. A PDF read with `file_type='docx'` or
+  `file_type='xlsx'` used to be converted anyway; call it with
+  `file_type='pdf'` instead (#5249).
 - `extract_slides_as_images` now returns an error if a slide file path in the
   output directory already exists as a symlink. Output file names, image
   content, and the response format are unchanged.

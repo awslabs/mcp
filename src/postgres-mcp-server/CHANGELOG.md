@@ -13,6 +13,49 @@ Behavior changes in this release that can break an existing caller or
 deployment. Each is intentional; they are collected here because the remedy is
 not always obvious from the entries below.
 
+- **The server connects only to targets you pin with `--secret_arn`, and never
+  falls back.** Previously the secret, and so the database user, came from a
+  per-target `--secret_arn`, else a bare default `--secret_arn`, else the
+  target's own master secret (or master user name for IAM). The AI chooses the
+  target, so it could reach the master user of any cluster the server's AWS
+  identity could read. Now `--secret_arn` must be `<target>=<secret ARN>`, where
+  the target is a cluster identifier (Aurora or RDS Multi-AZ DB cluster) or a
+  standalone instance's endpoint address; a target without a pin is refused. The
+  only exception is an Aurora express cluster that this server process created
+  with `create_cluster`, which connects over `pgwire_iam` as its master user,
+  subject to `--privilege_check`, until the server restarts. Express clusters
+  created any other way, including those restored from a snapshot (which can look
+  like express clusters), need a pin, and so does an express cluster given as the
+  startup target. A bare `--secret_arn <arn>` now stops the server at startup. Remedy: add one `--secret_arn
+  <target>=<secret ARN>` per target, preferably a least-privilege role's secret
+  (the master secret still works under `--privilege_check warn`). Pins are read
+  at startup, so a change needs a restart. See "Choosing the database user" in
+  the README.
+- **A pin's secret must be in the target's region.** A pin whose secret ARN
+  names another region than the target is refused. An `rdsapi` connection is
+  saved under the cluster name alone, so once one is saved, an `rdsapi`
+  connection to a same-named cluster in another region is refused until the
+  server restarts. Remedy: pin a secret from the target's region, and run one
+  server per region when the same cluster names exist in several.
+- **Serverless `create_cluster` no longer saves a connection.** The job result
+  gives the writer endpoint, the master secret ARN and the steps to pin a secret
+  and restart. Express `create_cluster` saves its master IAM connection only
+  after the privilege check allows it, so not under `--privilege_check enforce`.
+- **`rdsapi` refuses parameters it does not use.** `connect_to_database`,
+  `run_query` and `get_table_schema` refuse a non-empty `db_endpoint` for
+  `rdsapi`, and `connect_to_database` refuses `port` and `rds_proxy` for it;
+  leave them out. `rdsapi` also refuses a cluster whose Data API is off, and
+  anything other than Aurora PostgreSQL. At startup, `--port` or `--db_endpoint`
+  with `--connection_method RDS_API` stops the server.
+- **Tool parameters:** `db_endpoint` is optional (empty by default) and
+  `connect_to_database.port` is optional. A `port` that differs from the one AWS
+  reports is refused with the real port, instead of being silently replaced.
+  `--port` no longer defaults to 5432.
+- **An instance that belongs to a cluster is refused as a standalone (`RPG`)
+  target.** Connect with the cluster's identifier and pass the instance endpoint
+  as `db_endpoint`.
+- **`is_database_connected` with an empty `db_endpoint` checks only for an
+  `rdsapi` connection;** pass the endpoint to check a `pgwire` connection.
 - **Rejection error strings changed.** A blocked query previously returned one
   of two fixed strings — `Your MCP tool only allows readonly query. …` or
   `Your query contains risky injection patterns` — regardless of what was
@@ -40,6 +83,46 @@ not always obvious from the entries below.
 
 ### Fixed
 
+- `create_cluster` no longer saves an unchecked master connection, which let
+  later queries run as an `rds_superuser` member even under `--privilege_check
+  enforce`.
+- `connect_to_database` saves a new connection only after the privilege check
+  passes. Before, a query sent at the same time could run on a connection the
+  check was about to reject.
+- `create_cluster` no longer fails with `AttributeError` when the caller lacks
+  IAM permissions to attach the IAM database-access policy (the IAM client has
+  no `AccessDeniedException`); access denied is handled, and a failure after the
+  cluster exists reports that the cluster was created.
+- Starting with `--db_type RPG --db_endpoint …` and no `--db_cluster_arn` no
+  longer crashes.
+- `create_cluster` handles access denied on attaching the IAM database-access
+  policy the same way for IAM users as for roles, and a failure listing policies
+  after a successful attach is no longer reported as an attach failure.
+- When `create_cluster` fails after AWS accepted the create (for example the
+  wait for the cluster times out, or the writer instance cannot be created), the
+  result says the cluster exists and is still running.
+- Express `create_cluster` retries the master's login while new IAM access takes
+  effect, instead of giving up on the first failure. A privilege rejection is not
+  retried.
+- An explicit `rds_proxy` on reconnect is compared with whether the saved
+  connection actually uses a proxy: `off` is refused only for a proxied
+  connection, and `auto` only for one made without proxy detection. A call that
+  loses a race to save the same target also has its region, port and `rds_proxy`
+  checked, and a failure closing its unused connection no longer fails the call.
+- Reconnecting to a saved target no longer reads its secret, looks up a proxy or
+  builds a new connection; only the lookup that identifies the target is repeated.
+- `get_database_connection_info` reports the target's real port (it always showed
+  5432) and its region.
+- An invalid `--db_type` or `--connection_method`, or `--db_type` without
+  `--connection_method`, stops the server with exit code 2 and names the flag and
+  its accepted values. An unexpected startup error is logged with its traceback.
+- Each pinned secret is checked at startup in its own region rather than
+  `--region`.
+- Cluster identifiers and endpoints are matched case-insensitively everywhere,
+  including saved connections, and a saved connection is never overwritten.
+- Errors say what to do next: a lookup miss lists the saved endpoints or says to
+  call `connect_to_database`, and a refused startup connection names the flag to
+  change.
 - A query using both an array slice and `query_parameters` no longer fails at
   execution on the direct (psycopg / PG Wire) path. The SQL policy guard and the
   psycopg executor each carried their own rule for deciding which `:name`
