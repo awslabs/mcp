@@ -44,9 +44,10 @@ Best practices for Aurora PostgreSQL development using MCP server. Covers provis
 ## Cluster Setup
 
 **Initial Config:**
-- Create via MCP tool start_create_cluster_job
-- MCP tool Start_create_cluster_job return immediately with job id
-- Create script to call MCP tool get_job_status with jod id to check cluster creation status
+- Create via MCP tool create_cluster
+- For a regular cluster, MCP tool create_cluster returns immediately with a job id
+- Call MCP tool get_job_status with the job id to check cluster creation status
+- Pin a secret for the cluster with --secret_arn and restart the MCP server before connecting
 - Create Postgres database via MCP tool run_query
 - Store credentials in Secrets Manager
 - Enable Performance Insights and Enhanced Monitoring
