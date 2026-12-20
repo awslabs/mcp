@@ -156,6 +156,11 @@ def _promql_syntax_only(query: str) -> str:
 
     An unterminated literal is left as it is, so a query that opens a string and never
     closes it is still scanned in full.
+
+    This check is defence in depth on a path where the query is never executed: it
+    travels to the Prometheus API as HTTP parameters. If a future change ever hands
+    this text to a shell, blanking the literals would hide a pattern the shell would
+    run, so the literal contents have to be scanned again at that point.
     """
     return _PROMQL_STRING_LITERAL.sub('""', query)
 
