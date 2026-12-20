@@ -44,6 +44,32 @@ class Page(BaseModel):
     content: str = Field(description='Cleaned text content of the page')
 
 
+class _AllowlistedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to a URL the allowlist accepts.
+
+    urllib follows 30x responses on its own, so a fetch that was validated once
+    against the allowlist could end up on any host the server can reach: an
+    allowlisted page that redirects elsewhere sends the request to that address,
+    and the body comes back as if it were the allowlisted page. Every hop is
+    checked against the same allowlist here, so a redirect off it raises instead
+    of fetching. aws-documentation-mcp-server in this repository enforces its
+    allowlist on redirects the same way, with an httpx response hook.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Validate the redirect target before urllib follows it."""
+        try:
+            validate_urls(newurl)
+        except URLValidationError as e:
+            raise URLValidationError(
+                f'Redirect to a URL outside the allowlist refused: {newurl}'
+            ) from e
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_AllowlistedRedirectHandler)
+
+
 def _get(url: str) -> str:
     """Fetch content from a URL with proper headers and timeout.
 
@@ -55,9 +81,10 @@ def _get(url: str) -> str:
 
     Raises:
         urllib.error.URLError: If the request fails
+        URLValidationError: If a redirect leaves the allowlist
     """
     req = urllib.request.Request(url, headers={'User-Agent': doc_config.user_agent})
-    with urllib.request.urlopen(req, timeout=doc_config.timeout) as r:  # nosec
+    with _OPENER.open(req, timeout=doc_config.timeout) as r:  # nosec
         return r.read().decode('utf-8', errors='ignore')
 
 
@@ -74,7 +101,8 @@ def parse_llms_txt(url: str) -> list[tuple[str, str]]:
         URLValidationError: If any extracted URL is not allowed
 
     """
-    txt = _get(url)
+    validated_source = validate_urls(url)[0]
+    txt = _get(validated_source)
     links = []
     for match in _MD_LINK.finditer(txt):
         title = match.group(1).strip() or match.group(2).strip()
