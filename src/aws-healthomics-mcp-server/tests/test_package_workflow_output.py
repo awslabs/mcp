@@ -413,7 +413,7 @@ class TestPackageWorkflowOutputPath:
                 main_file_content=SAMPLE_WDL,
                 main_file_name='main.wdl',
                 additional_files=None,
-                output_path='/some/path.zip',
+                output_path=str(tmp_path / 'path.zip'),
             )
 
         assert isinstance(result, str)
@@ -442,7 +442,7 @@ class TestPackageWorkflowOutputPath:
         assert 'already exists' in parsed['error']
 
     @pytest.mark.asyncio
-    async def test_error_os_error(self):
+    async def test_error_os_error(self, tmp_path):
         """OSError from write is caught and returns JSON error."""
         ctx = AsyncMock()
 
@@ -455,7 +455,7 @@ class TestPackageWorkflowOutputPath:
                 main_file_content=SAMPLE_WDL,
                 main_file_name='main.wdl',
                 additional_files=None,
-                output_path='/some/path.zip',
+                output_path=str(tmp_path / 'path.zip'),
             )
 
         assert isinstance(result, str)
@@ -464,7 +464,7 @@ class TestPackageWorkflowOutputPath:
         assert 'disk full' in parsed['error']
 
     @pytest.mark.asyncio
-    async def test_error_permission_error(self):
+    async def test_error_permission_error(self, tmp_path):
         """PermissionError from write is caught and returns JSON error."""
         ctx = AsyncMock()
 
@@ -477,7 +477,7 @@ class TestPackageWorkflowOutputPath:
                 main_file_content=SAMPLE_WDL,
                 main_file_name='main.wdl',
                 additional_files=None,
-                output_path='/some/path.zip',
+                output_path=str(tmp_path / 'path.zip'),
             )
 
         assert isinstance(result, str)

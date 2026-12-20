@@ -39,6 +39,7 @@ The MCP server provides tools for:
   -- with_express_configuration: false creates a regular cluster with serverless instance (5-10 minutes)
   -- for regular clusters, get_job_status should be polled every 60 seconds, not every few seconds
 - **Database Connections**: Connect to databases, manage multiple connections
+  -- the server connects only to targets the user pinned a secret to in mcp.json (see "Pinning a secret" below). The secret decides the database user; no tool accepts a user, password or secret.
   -- for express clusters (with_express_configuration=true), use pgwire_iam connection_method only. The default master username is "postgres".
   -- for regular clusters, use rdsapi connection_method by default. The cluster must have the Data API (RDSAPI) enabled.
   -- pgwire or pgwire_iam on regular clusters requires additional VPC security group configuration, since the MCP server runs outside the cluster's VPC and the cluster does not allow public access by default.
@@ -47,6 +48,20 @@ The MCP server provides tools for:
 - **Query Execution**: Run SQL queries with safety guardrails
 - **Schema Exploration**: Get table schemas and metadata
 
+### Pinning a secret
+
+The server logs in only with a Secrets Manager secret the user pinned to the cluster or instance. The installed mcp.json has no pins, so before connecting to an existing database the user must add one argument per target to the server's `args` in mcp.json and restart the server (pins are read at startup only):
+
+```
+"--secret_arn", "<cluster identifier>=<secret ARN>"
+```
+
+- For an Aurora or RDS Multi-AZ DB cluster the key is the cluster identifier; for a standalone RDS instance it is the instance endpoint address (host only).
+- The secret must be in the same region as the target, and contain `username` and `password`.
+- Prefer the secret of a least-privilege database role over the cluster's master secret.
+- A target without a pin is refused, and the error names the argument to add. Tell the user what to add; do not try other connection methods or targets to get around it.
+- The one exception: an express cluster that this server created with create_cluster can be queried as its master user without a pin, until the server restarts.
+
 ### Connection Management
 
 **Connecting to a Database:**
@@ -54,11 +69,11 @@ The MCP server provides tools for:
 Call mcp_postgres_connect_to_database with:
 - database_type: "APG" (Aurora Postgres) or "RPG" (RDS Postgres)
 - connection_method: "rdsapi", "pgwire", or "pgwire_iam"
-- cluster_identifier: your cluster name
-- db_endpoint: database instance endpoint, not needed when connection_method is rdsapi
+- cluster_identifier: your cluster name (empty for a standalone RDS instance)
+- db_endpoint: omit for rdsapi; optional for a cluster (defaults to the writer endpoint); required for a standalone RDS instance
 - database: database name
-- port: 5432
 - region: AWS region
+Do not pass port: the server uses the port AWS reports. port and rds_proxy must be omitted for rdsapi.
 ```
 
 **Checking Active Connections:**
@@ -74,7 +89,7 @@ Call mcp_postgres_run_query using results from mcp_postgres_connect_to_database 
 Call mcp_postgres_run_query with:
 - connection_method: same as connection
 - cluster_identifier: your cluster
-- db_endpoint: cluster endpoint
+- db_endpoint: omit for rdsapi; for pgwire/pgwire_iam, the db_endpoint returned by connect_to_database
 - database: database name
 - sql: your SQL query
 - query_parameters: optional parameters array
@@ -93,25 +108,31 @@ Call mcp_postgres_run_query with:
 
 **Goal:** Set up a new Aurora Postgres cluster and establish connection
 
-**Steps:**
-1. Create cluster asynchronously:
+**Express cluster (quick dev/test):**
+1. Create the cluster (synchronous, under a minute):
+   ```
+   Call mcp_postgres_create_cluster with region, cluster_identifier and with_express_configuration: true
+   ```
+2. If the result has "connection": "saved", query it right away with run_query (connection_method "pgwire_iam", the db_endpoint from the result). The connection logs in as the master user; the result includes a warning saying so.
+3. If the result has "connection": "not_saved", follow its next_steps. Under --privilege_check enforce no master connection is saved, and the user must pin a least-privilege role's secret and restart the server.
+
+**Regular (serverless) cluster:**
+1. Create the cluster asynchronously:
    ```
    Call mcp_postgres_create_cluster with region and cluster_identifier
    Returns job_id for monitoring
    ```
-
 2. Monitor cluster creation:
    ```
    Call mcp_postgres_get_job_status with job_id
-   Poll every 30-60 seconds until COMPLETED
+   Poll every 60 seconds until state is "succeeded" or "failed"
    ```
-
-3. Connect to the cluster:
+3. No connection is saved. The job result gives master_secret_arn and next_steps. Ask the user to pin a secret for the cluster (preferably a least-privilege role created as the master user; master_secret_arn works under --privilege_check warn) and restart the server. See "Pinning a secret".
+4. After the restart, connect:
    ```
-   Call mcp_postgres_connect_to_database with cluster details
+   Call mcp_postgres_connect_to_database with cluster_identifier, connection_method "rdsapi", database and region
    ```
-
-4. Create your application database:
+5. Optional, create an application database (needs rdsapi and --allow_write_query):
    ```
    Call mcp_postgres_run_query with:
    sql: "CREATE DATABASE myapp;"

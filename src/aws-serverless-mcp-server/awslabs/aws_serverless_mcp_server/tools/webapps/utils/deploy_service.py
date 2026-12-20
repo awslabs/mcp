@@ -18,6 +18,7 @@ Handles the deployment of web applications to AWS serverless infrastructure.
 """
 
 import asyncio
+import json
 import os
 from awslabs.aws_serverless_mcp_server.models import DeployWebAppRequest
 from awslabs.aws_serverless_mcp_server.template.renderer import render_template
@@ -268,19 +269,20 @@ async def build_and_deploy_application(
     stack_name = configuration.project_name
 
     try:
-        # Create samconfig.toml file
+        # Create samconfig.toml file. Values are emitted as JSON strings, which are
+        # valid TOML basic strings, so they cannot break out of their assignment.
         sam_config_path = os.path.join(project_root, 'samconfig.toml')
         sam_config_content = f"""version = 0.1
     [default]
     [default.deploy]
     [default.deploy.parameters]
-    stack_name = "{stack_name}"
+    stack_name = {json.dumps(stack_name)}
     resolve_s3 = true
     confirm_changeset = false
     capabilities = "CAPABILITY_IAM"
     """
         if configuration.region:
-            sam_config_content += f'region = "{configuration.region}"\n'
+            sam_config_content += f'region = {json.dumps(configuration.region)}\n'
         with open(sam_config_path, 'w', encoding='utf-8') as f:
             f.write(sam_config_content)
         logger.debug(f'Created samconfig.toml at {sam_config_path}')
