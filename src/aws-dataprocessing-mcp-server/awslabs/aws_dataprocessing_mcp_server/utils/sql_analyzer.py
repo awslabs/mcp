@@ -78,7 +78,11 @@ class SqlAnalyzer:
 
     @classmethod
     def _remove_sql_comments(cls, sql: str) -> str:
-        """Remove SQL comments from the query string.
+        """Remove SQL comments the way the SQL engine reads them.
+
+        Scans left to right like the Trino lexer, so a comment marker inside a
+        quoted string or identifier, or inside another comment, is not a comment.
+        A line comment ends at CR or LF. An unterminated '/*' is not a comment.
 
         Args:
             sql: The SQL query string
@@ -86,13 +90,36 @@ class SqlAnalyzer:
         Returns:
             SQL string with comments removed
         """
-        # Remove multi-line comments /* ... */
-        sql = re.sub(r'/\*.*?\*/', ' ', sql, flags=re.DOTALL)
-
-        # Remove single-line comments -- ...
-        sql = re.sub(r'--.*$', ' ', sql, flags=re.MULTILINE)
-
-        return sql
+        out = []
+        i = 0
+        n = len(sql)
+        while i < n:
+            ch = sql[i]
+            if ch in ("'", '"', '`'):
+                # Quoted span; a doubled quote is an escaped quote
+                j = i + 1
+                while j < n:
+                    if sql[j] == ch:
+                        if j + 1 < n and sql[j + 1] == ch:
+                            j += 2
+                            continue
+                        break
+                    j += 1
+                out.append(sql[i : j + 1])
+                i = j + 1
+            elif sql.startswith('--', i):
+                j = i + 2
+                while j < n and sql[j] not in '\r\n':
+                    j += 1
+                i = j
+                out.append(' ')
+            elif sql.startswith('/*', i) and sql.find('*/', i + 2) != -1:
+                out.append(' ')
+                i = sql.find('*/', i + 2) + 2
+            else:
+                out.append(ch)
+                i += 1
+        return ''.join(out)
 
     @classmethod
     def _normalize_whitespace(cls, sql: str) -> str:
