@@ -69,21 +69,16 @@ class OutputManager:
         self, access_pattern_mapping: dict[str, Any], generator_type: str
     ) -> None:
         """Write access_pattern_mapping.json."""
-        mapping_file = self.output_path / 'access_pattern_mapping.json'
-        with open(mapping_file, 'w', encoding='utf-8', newline='\n') as f:
-            json.dump(
-                {
-                    'metadata': {
-                        'generated_at': {'timestamp': 'auto-generated'},
-                        'total_patterns': len(access_pattern_mapping),
-                        'generator_type': generator_type,
-                    },
-                    'access_pattern_mapping': access_pattern_mapping,
-                },
-                f,
-                indent=2,
-            )
-            f.write('\n')  # Add trailing newline for pre-commit compatibility
+        mapping = {
+            'metadata': {
+                'generated_at': {'timestamp': 'auto-generated'},
+                'total_patterns': len(access_pattern_mapping),
+                'generator_type': generator_type,
+            },
+            'access_pattern_mapping': access_pattern_mapping,
+        }
+        # _write_file adds the trailing newline that pre-commit expects
+        self._write_file('access_pattern_mapping.json', json.dumps(mapping, indent=2))
 
     def _write_file(self, file_path: str, content: str) -> None:
         """Write a single file with content - language agnostic."""
@@ -105,17 +100,9 @@ class OutputManager:
 
         # Copy the file
         source_file = language_dir / dest_filename
-        dest_file = self.output_path / dest_filename
 
         if source_file.exists():
-            # Create parent directories if they don't exist (for nested paths)
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
-
-            with (
-                open(source_file, encoding='utf-8') as src,
-                open(dest_file, 'w', encoding='utf-8', newline='\n') as dst,
-            ):
-                dst.write(src.read())
+            self._write_file(dest_filename, source_file.read_text(encoding='utf-8'))
         else:
             print(f'Warning: Support file not found: {source_file}')
 
