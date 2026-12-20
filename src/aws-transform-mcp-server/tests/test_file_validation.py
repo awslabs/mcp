@@ -212,7 +212,7 @@ class TestValidateWritePath:
     def test_tilde_expansion_in_save_path(self):
         from awslabs.aws_transform_mcp_server.file_validation import validate_write_path
 
-        with pytest.raises(ValueError, match='working directory'):
+        with pytest.raises(ValueError, match='outside the allowed write directory'):
             validate_write_path('~/.ssh', 'key')
 
     def test_blocked_dir_logs_warning(self):
@@ -230,21 +230,21 @@ class TestValidateWritePath:
         """SavePath outside CWD must be rejected — prevents arbitrary file write."""
         from awslabs.aws_transform_mcp_server.file_validation import validate_write_path
 
-        with pytest.raises(ValueError, match='working directory'):
+        with pytest.raises(ValueError, match='outside the allowed write directory'):
             validate_write_path('/etc/cron.d', 'backdoor')
 
     def test_write_to_home_dir_raises_valueerror(self):
         """Writing to ~ (home directory) must be blocked — not within CWD."""
         from awslabs.aws_transform_mcp_server.file_validation import validate_write_path
 
-        with pytest.raises(ValueError, match='working directory'):
+        with pytest.raises(ValueError, match='outside the allowed write directory'):
             validate_write_path('~', '.bashrc')
 
     def test_write_to_autostart_raises_valueerror(self):
         """Writing to autostart folder must be blocked."""
         from awslabs.aws_transform_mcp_server.file_validation import validate_write_path
 
-        with pytest.raises(ValueError, match='working directory'):
+        with pytest.raises(ValueError, match='outside the allowed write directory'):
             validate_write_path(os.path.expanduser('~/.config/autostart'), 'evil.desktop')
 
     def test_blocked_filename_on_write_raises_valueerror(self):
@@ -328,13 +328,25 @@ class TestValidateWritePath:
             monkeypatch.setattr(os, 'getcwd', lambda: tmpdir)
             assert file_validation._resolve_write_base() == os.path.realpath(tmpdir)
 
-    def test_write_base_honors_env_override(self, monkeypatch):
-        """An operator-set write dir env var pins the base explicitly."""
+    def test_write_base_honors_env_override(self, tmp_path, monkeypatch):
+        """A configured directory takes precedence over the startup working directory."""
         from awslabs.aws_transform_mcp_server import file_validation
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            monkeypatch.setenv(file_validation.WRITE_BASE_ENV_VAR, tmpdir)
-            assert file_validation._resolve_write_base() == os.path.realpath(tmpdir)
+        startup = tmp_path / 'server'
+        downloads = tmp_path / 'downloads'
+        startup.mkdir()
+        downloads.mkdir()
+        monkeypatch.chdir(startup)
+        monkeypatch.setenv(file_validation.WRITE_BASE_ENV_VAR, str(downloads))
+        monkeypatch.setattr(
+            file_validation, '_ALLOWED_WRITE_BASE', file_validation._resolve_write_base()
+        )
+
+        path = file_validation.validate_write_path(str(downloads), 'report.txt')
+        assert path == str(downloads.resolve() / 'report.txt')
+        with pytest.raises(ValueError, match='outside the allowed write directory') as exc:
+            file_validation.validate_write_path(str(startup), 'report.txt')
+        assert str(downloads.resolve()) in str(exc.value)
 
 
 def test_get_write_base_returns_allowed_base():
