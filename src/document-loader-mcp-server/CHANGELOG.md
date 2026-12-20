@@ -13,8 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "No converter attempted a conversion". They are now converted to DOCX or PPTX
   with LibreOffice (soffice) and then read. Without LibreOffice, the error says
   that it is needed. `.doc` and `.ppt` files that are really DOCX or PPTX are
-  read as before (#5313). Each conversion runs soffice headless with a
-  throwaway profile, and `DISABLE_LEGACY_OFFICE_CONVERSION` turns it off.
+  read as before (#5313). soffice converts a private copy of the bytes that
+  were checked, runs headless with a throwaway profile that has macros and
+  link updates turned off, and reports failures without its command line.
+  `DISABLE_LEGACY_OFFICE_CONVERSION` turns legacy conversion off, also for
+  `.ppt` files in `extract_slides_as_images`.
 - `read_document` now says when a PDF needs a password to open. It used to
   return `Error reading PDF file <path>: ` with nothing after the colon.
   PDFs that only restrict copying or printing are read as before.
