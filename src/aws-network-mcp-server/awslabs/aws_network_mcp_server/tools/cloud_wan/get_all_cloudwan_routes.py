@@ -58,6 +58,10 @@ async def get_all_cwan_routes(
             - regions: Dict keyed by edge location containing:
                 - segments: Dict keyed by segment name containing:
                     - routes: List of route entries with destination, target, type, and state
+                    - error: Present only when that segment's routes could not be read; the
+                      routes list is then empty, and the message says why (for example a
+                      throttled or denied call). An empty routes list without an error means
+                      the segment has no routes.
 
     Example workflow:
     1. Call get_cloudwan_details() to understand network structure
@@ -114,7 +118,12 @@ async def get_all_cwan_routes(
 
                 result['regions'][edge_location]['segments'][segment_name] = {'routes': routes}
 
-            except Exception:
-                result['regions'][edge_location]['segments'][segment_name] = {'routes': []}
+            except Exception as e:
+                # A failed read is not an empty route table: say so, so a segment
+                # whose routes could not be fetched is not read as one with no routes.
+                result['regions'][edge_location]['segments'][segment_name] = {
+                    'routes': [],
+                    'error': str(e),
+                }
 
     return result

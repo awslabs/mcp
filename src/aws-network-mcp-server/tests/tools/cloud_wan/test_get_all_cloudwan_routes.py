@@ -102,7 +102,9 @@ class TestGetAllCloudwanRoutes:
 
         result = await routes_module.get_all_cwan_routes('us-east-1', 'core-123')
 
-        assert result['regions']['us-east-1']['segments']['seg-a']['routes'] == []
+        segment = result['regions']['us-east-1']['segments']['seg-a']
+        assert segment['routes'] == []
+        assert segment['error'] == 'Access denied'
 
     async def test_missing_fields(self, mock_client):
         """Test handling of routes with missing fields."""
@@ -170,3 +172,38 @@ class TestGetAllCloudwanRoutes:
         first_call, second_call = mock_client.get_network_routes.call_args_list
         assert 'NextToken' not in first_call.kwargs
         assert second_call.kwargs['NextToken'] == 'page-2'
+
+    async def test_failed_segment_is_not_reported_as_an_empty_route_table(self, mock_client):
+        """Test one segment failing does not look like a segment with no routes."""
+        mock_client.get_core_network.return_value = {
+            'CoreNetwork': {
+                'GlobalNetworkId': 'global-123',
+                'Segments': [{'Name': 'prod'}, {'Name': 'dev'}],
+                'Edges': [{'EdgeLocation': 'us-east-1'}],
+            }
+        }
+
+        def routes(**kwargs):
+            segment = kwargs['RouteTableIdentifier']['CoreNetworkSegmentEdge']['SegmentName']
+            if segment == 'dev':
+                raise Exception('ThrottlingException: Rate exceeded')
+            return {
+                'NetworkRoutes': [
+                    {
+                        'DestinationCidrBlock': '10.0.0.0/16',
+                        'Type': 'PROPAGATED',
+                        'State': 'ACTIVE',
+                        'Destinations': [{'CoreNetworkAttachmentId': 'att-prod'}],
+                    }
+                ]
+            }
+
+        mock_client.get_network_routes.side_effect = routes
+
+        result = await routes_module.get_all_cwan_routes('us-east-1', 'core-123')
+
+        segments = result['regions']['us-east-1']['segments']
+        assert len(segments['prod']['routes']) == 1
+        assert 'error' not in segments['prod']
+        assert segments['dev']['routes'] == []
+        assert segments['dev']['error'] == 'ThrottlingException: Rate exceeded'
