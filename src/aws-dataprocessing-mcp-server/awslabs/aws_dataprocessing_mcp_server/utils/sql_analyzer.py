@@ -140,6 +140,11 @@ class SqlAnalyzer:
         reads it. An unterminated literal is left as it is, so a query that
         opens a quote and never closes it is still scanned in full.
 
+        The gate this feeds reads SQL that is handed to the Athena driver and never
+        executed as a shell command, so a keyword inside a literal cannot run. If a
+        future change ever passes this text to a shell, the literal contents have to
+        be scanned again: blanking them would hide a command there.
+
         Args:
             sql: The SQL query string
 
