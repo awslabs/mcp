@@ -33,6 +33,7 @@ from awslabs.aws_documentation_mcp_server.server_utils import (
     add_search_result_cache_item,
     read_documentation_impl,
     read_sections_impl,
+    reject_unknown_arguments,
     search_table_impl,
 )
 
@@ -204,6 +205,7 @@ async def read_documentation(
     Returns:
         Markdown content of the AWS documentation
     """
+    await reject_unknown_arguments(ctx, ('url', 'max_length', 'start_index'))
     url_str = await _require_page_url(ctx, str(url))
 
     return await read_documentation_impl(ctx, url_str, max_length, start_index, SESSION_UUID)
@@ -275,6 +277,7 @@ async def read_sections(
     Returns:
         Filtered markdown content containing only the requested sections
     """
+    await reject_unknown_arguments(ctx, ('url', 'section_titles'))
     url_str = await _require_page_url(ctx, str(url))
 
     if not section_titles:
@@ -368,6 +371,7 @@ async def search_table(
     Returns:
         SearchTableResponse with matching rows grouped by table
     """
+    await reject_unknown_arguments(ctx, ('url', 'section_title', 'query', 'max_rows'))
     url_str = await _require_page_url(ctx, str(url))
 
     if not query or not query.strip():
@@ -451,6 +455,10 @@ async def search_documentation(
     Returns:
         List of search results with URLs, titles, query ID, context snippets, and facets for filtering
     """
+    await reject_unknown_arguments(
+        ctx,
+        ('search_phrase', 'search_intent', 'limit', 'product_types', 'guide_types'),
+    )
     logger.debug(f'Searching AWS documentation for: {search_phrase}')
 
     request_body = {
@@ -695,6 +703,7 @@ async def recommend(
     Returns:
         List of recommended pages with URLs, titles, and context
     """
+    await reject_unknown_arguments(ctx, ('url',))
     url_str = str(url)
     await _require_supported_domain(ctx, url_str)
     # Recommendations are indexed by '.html' page, so a followed '.md' link must map to one.

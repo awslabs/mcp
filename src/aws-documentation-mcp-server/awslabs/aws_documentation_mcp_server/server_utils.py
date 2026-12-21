@@ -30,6 +30,7 @@ from awslabs.aws_documentation_mcp_server.util import (
     truncate_large_tables,
 )
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib.metadata import version
 from loguru import logger
@@ -83,6 +84,35 @@ _ACCEPT_HTML = 'text/html'
 # - '/a/index.html' 301s to '/a/' everywhere on the site
 # - a missing page gets a 302 to '/a/' instead
 _DIRECTORY_INDEX_FILENAME = 'index.html'
+
+
+async def reject_unknown_arguments(ctx: Context, valid_arguments: Sequence[str]) -> None:
+    """Reject tool call arguments that are not among the tool's declared parameters.
+
+    The MCP SDK validates tool arguments with Pydantic's default ``extra='ignore'``,
+    so a misspelled argument would otherwise be dropped before reaching the tool.
+    Read the raw call arguments from the request context and report the unknown
+    names together with the accepted ones.
+    """
+    try:
+        params = ctx.request_context.params
+    except (AttributeError, ValueError):
+        return
+    if not isinstance(params, Mapping):
+        return
+    raw_arguments = params.get('arguments')
+    if not isinstance(raw_arguments, Mapping):
+        return
+    unknown = [str(name) for name in raw_arguments if name not in valid_arguments]
+    if not unknown:
+        return
+    quoted = ', '.join(f'"{name}"' for name in unknown)
+    noun = 'argument' if len(unknown) == 1 else 'arguments'
+    valid = ', '.join(valid_arguments) if valid_arguments else 'none'
+    error_msg = f'Unknown {noun} {quoted}. Valid arguments: {valid}'
+    logger.error(error_msg)
+    await ctx.error(error_msg)
+    raise DocumentationToolError(error_msg)
 
 
 def _normalize_path(path: str) -> str:
