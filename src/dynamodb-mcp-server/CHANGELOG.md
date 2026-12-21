@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Security
+
+- **CVE-2025-65896** — `asyncmy` (pulled in through `awslabs.mysql-mcp-server`)
+  0.2.11 and earlier exposed an `escape_dict` path through which dict keys could
+  reach SQL unescaped (GHSA-qhqw-rrw9-25rm, critical). Added a direct
+  `asyncmy>=0.2.12` floor and relocked to 0.3.0.
+
 ### Added
 
 - Initial project setup
