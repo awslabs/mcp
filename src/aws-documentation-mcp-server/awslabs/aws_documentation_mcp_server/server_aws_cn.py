@@ -19,6 +19,7 @@ from awslabs.aws_documentation_mcp_server.server_utils import (
     DEFAULT_MAX_LENGTH,
     DEFAULT_USER_AGENT,
     read_documentation_impl,
+    reject_unknown_arguments,
 )
 
 # Import utility functions
@@ -129,6 +130,7 @@ async def read_documentation(
     Returns:
         Markdown content of the AWS China documentation
     """
+    await reject_unknown_arguments(ctx, ('url', 'max_length', 'start_index'))
     # Validate that URL is from docs.amazonaws.cn and ends with .html or .md
     url_str = str(url)
     if not url_matches_allowlist(url_str, CN_ALLOWED_DOMAIN_REGEXES):
@@ -171,6 +173,7 @@ async def get_available_services(
     Returns:
         Markdown content of the AWS China documentation about available services
     """
+    await reject_unknown_arguments(ctx, ())
     url_str = 'https://docs.amazonaws.cn/en_us/aws/latest/userguide/services.html'
     url_with_session = f'{url_str}?session={SESSION_UUID}'
 
