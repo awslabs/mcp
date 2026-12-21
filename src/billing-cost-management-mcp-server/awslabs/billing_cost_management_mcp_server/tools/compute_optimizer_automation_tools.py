@@ -1313,7 +1313,7 @@ def _validate_parseable_params(
 def _validate_filters(
     operation: str, filters: Optional[Union[str, List[Dict[str, Any]]]]
 ) -> Optional[Dict[str, Any]]:
-    """Validate the `filters` JSON string and its filter names for an operation.
+    """Validate the `filters` value and its filter names for an operation.
 
     Returns a friendly error response (rather than surfacing a raw JSON error or an
     AWS ValidationException) when the filters are malformed or use an unknown filter
@@ -1321,7 +1321,7 @@ def _validate_filters(
 
     Args:
         operation: The requested operation.
-        filters: The raw JSON string supplied for the `filters` parameter, if any.
+        filters: The value supplied for the `filters` parameter, if any.
 
     Returns:
         An error response dict if the filters are invalid, otherwise None.

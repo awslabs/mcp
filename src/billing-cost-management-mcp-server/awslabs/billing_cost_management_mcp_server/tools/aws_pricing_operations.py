@@ -551,7 +551,7 @@ async def get_pricing_from_api(
     Args:
         ctx: MCP context
         service_code: AWS service code
-        filters: Optional filters as a JSON string or the parsed value
+        filters: Optional filters
         max_items: Most products to return. None fetches every page.
         next_token: Continuation token from a previous response.
 

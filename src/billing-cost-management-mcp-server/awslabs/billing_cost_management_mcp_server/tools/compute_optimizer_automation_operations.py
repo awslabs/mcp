@@ -515,7 +515,7 @@ async def list_automation_events(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional list (or JSON string) of {name, values} filter objects.
+        filters: Optional {name, values} filter objects.
             Valid filter names: AccountId, ResourceType, EventType, EventStatus.
         start_time: Optional inclusive start of the time range (YYYY-MM-DD or
             YYYY-MM-DDTHH:MM:SS, interpreted as UTC).
@@ -577,7 +577,7 @@ async def list_automation_event_summaries(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional list (or JSON string) of {name, values} filter objects.
+        filters: Optional {name, values} filter objects.
             Valid filter names: AccountId, ResourceType, EventType, EventStatus.
         start_date: Optional inclusive start date string for filtering.
         end_date: Optional exclusive end date string for filtering.
@@ -640,7 +640,7 @@ async def list_automation_rules(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional list (or JSON string) of {name, values} filter objects.
+        filters: Optional {name, values} filter objects.
             Valid filter names: Name, RecommendedActionType, Status, RuleType,
             OrganizationConfigurationRuleApplyOrder, AccountId.
         max_items: Total number of items to return. None fetches every page.
@@ -683,7 +683,7 @@ async def list_recommended_actions(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional list (or JSON string) of {name, values} filter objects.
+        filters: Optional {name, values} filter objects.
             Valid filter names: ResourceType, RecommendedActionType, ResourceId,
             LookBackPeriodInDays, CurrentResourceDetailsEbsVolumeType, ResourceTagsKey,
             ResourceTagsValue, AccountId, RestartNeeded.
@@ -714,7 +714,7 @@ async def list_recommended_action_summaries(
     Args:
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
-        filters: Optional list (or JSON string) of {name, values} filter objects.
+        filters: Optional {name, values} filter objects.
             Same valid filter names as list_recommended_actions.
         max_items: Total number of items to return. None fetches every page.
         next_token: Optional pagination token from a previous response.
@@ -751,10 +751,10 @@ async def list_automation_rule_preview(
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
         rule_type: The type of rule ('OrganizationRule' or 'AccountRule'). Required.
-        recommended_action_types: JSON string array of recommended action types to
+        recommended_action_types: Recommended action types to
             include. Required.
-        organization_scope: Optional object or JSON string with an accountIds list.
-        criteria: Optional object (or JSON string) of the rule criteria conditions.
+        organization_scope: Optional scope with an accountIds list.
+        criteria: Optional rule criteria conditions.
         max_items: Total number of items to return. None fetches every page.
         next_token: Optional pagination token from a previous response.
 
@@ -793,10 +793,10 @@ async def list_automation_rule_preview_summaries(
         ctx: The MCP context object.
         client: The Compute Optimizer Automation boto3 client.
         rule_type: The type of rule ('OrganizationRule' or 'AccountRule'). Required.
-        recommended_action_types: JSON string array of recommended action types to
+        recommended_action_types: Recommended action types to
             include. Required.
-        organization_scope: Optional object or JSON string with an accountIds list.
-        criteria: Optional object (or JSON string) of the rule criteria conditions.
+        organization_scope: Optional scope with an accountIds list.
+        criteria: Optional rule criteria conditions.
         max_items: Total number of items to return. None fetches every page.
         next_token: Optional pagination token from a previous response.
 

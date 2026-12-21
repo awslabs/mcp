@@ -92,7 +92,7 @@ async def get_billing_preferences(
         features: The feature to retrieve (required). The API accepts exactly one;
             a bare string is wrapped into the single-item list it expects, and a JSON array
             string is decoded.
-        filters: Filters as a list or a JSON string, for example
+        filters: Optional filters, for example
             ``[{"name": "PREFERENCE_KEY", "value": ["credit/4242"]}]``.
         max_items: Most billing preferences to return. None fetches every page.
         next_token: Pagination token from a previous response to resume from.

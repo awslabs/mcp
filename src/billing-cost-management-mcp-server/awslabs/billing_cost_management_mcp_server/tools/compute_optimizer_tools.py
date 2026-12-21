@@ -1473,8 +1473,8 @@ async def get_rds_recommendations(
         ctx: MCP context
         co_client: AWS Compute Optimizer client
         max_items: Total number of recommendations to return; None fetches every page
-        filters: Optional filters as a JSON string or the parsed value
-        account_ids: Optional list of account IDs as a JSON string or the parsed value
+        filters: Optional filters
+        account_ids: Optional account ID (a list of one, or the bare ID)
         next_token: The pagination.next_token from a previous response
         resource_arns: Optional list of RDS DB instance or cluster ARNs
         cpu_vendor_architectures: Optional resolved list for

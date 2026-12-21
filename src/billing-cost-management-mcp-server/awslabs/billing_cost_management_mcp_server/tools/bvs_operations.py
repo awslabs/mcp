@@ -233,12 +233,12 @@ async def list_billing_views(
             Must be used together with active_after_inclusive, later than it and in the
             same UTC calendar month. A date-only value means 00:00:00 of that day;
             use YYYY-MM-DDT23:59:59 to include the whole day.
-        arns: Optional list or JSON string of billing view ARNs to filter by
+        arns: Optional billing view ARNs to filter by
             (maximum 10 items).
-        billing_view_types: Optional list or JSON string of billing view types
+        billing_view_types: Optional billing view types
             to filter by (PRIMARY, BILLING_GROUP, CUSTOM, BILLING_TRANSFER,
             BILLING_TRANSFER_SHOWBACK).
-        names: Optional list or JSON string of StringSearch objects with
+        names: Optional StringSearch objects with
             searchOption and searchValue fields for filtering by name.
         owner_account_id: Optional owner account ID to filter by (12-digit AWS account ID).
         source_account_id: Optional 12-digit AWS account ID. The service returns only

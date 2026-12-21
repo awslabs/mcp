@@ -496,8 +496,8 @@ async def get_cost_and_usage_comparisons(
         comparison_start_date: Start date for comparison period
         comparison_end_date: End date for comparison period
         metric_for_comparison: Metric to compare
-        group_by: Optional grouping as a JSON string or the parsed value
-        filter_expr: Optional filter as a JSON string or the parsed value
+        group_by: Optional grouping
+        filter_expr: Optional filter
         max_items: Total items to return. None fetches every page.
         next_token: Pagination token from a previous response
         billing_view_arn: Optional billing view ARN
@@ -600,8 +600,8 @@ async def get_cost_comparison_drivers(
         comparison_start_date: Start date for comparison period
         comparison_end_date: End date for comparison period
         metric_for_comparison: Metric to compare
-        group_by: Optional grouping as a JSON string or the parsed value
-        filter_expr: Optional filter as a JSON string or the parsed value
+        group_by: Optional grouping
+        filter_expr: Optional filter
         max_items: Total items to return. None fetches every page.
         next_token: Pagination token from a previous response
         billing_view_arn: Optional billing view ARN

@@ -383,10 +383,10 @@ async def get_reservation_coverage(
         start_date: Start date for the query
         end_date: End date for the query
         granularity: Time granularity (DAILY/MONTHLY)
-        metrics: Metrics to retrieve as a JSON string or the parsed value
-        group_by: Grouping dimensions as a JSON string or the parsed value
-        filter_expr: Filter expression as a JSON string or the parsed value
-        sort_by: Sort configuration as a JSON string or the parsed value
+        metrics: Metrics to retrieve
+        group_by: Grouping dimensions
+        filter_expr: Filter expression
+        sort_by: Sort configuration
         max_items: Total number of groups to return. None fetches every page.
         next_token: The token from a previous response.
         max_pages: Not supported; set only to report a validation error.
@@ -558,9 +558,9 @@ async def get_reservation_utilization(
         start_date: Start date for the query
         end_date: End date for the query
         granularity: Time granularity (DAILY/MONTHLY)
-        group_by: Grouping dimensions as a JSON string or the parsed value
-        filter_expr: Filter expression as a JSON string or the parsed value
-        sort_by: Sort configuration as a JSON string or the parsed value
+        group_by: Grouping dimensions
+        filter_expr: Filter expression
+        sort_by: Sort configuration
         max_items: Not supported with group_by, where pages have a fixed size of 500 groups;
             set only to report a validation error. Ignored without group_by.
         next_token: The token from a previous response. Ignored without group_by.

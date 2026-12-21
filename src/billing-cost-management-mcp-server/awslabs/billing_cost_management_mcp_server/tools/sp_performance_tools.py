@@ -291,12 +291,12 @@ async def get_savings_plans_coverage(
         start_date: Start date for the query
         end_date: End date for the query
         granularity: Time granularity (DAILY/MONTHLY/HOURLY)
-        metrics: Metrics to retrieve as a JSON string or the parsed value
-        group_by: Grouping dimensions as a JSON string or the parsed value
-        filter_expr: Filter expression as a JSON string or the parsed value
+        metrics: Metrics to retrieve
+        group_by: Grouping dimensions
+        filter_expr: Filter expression
         max_items: Total number of coverage entries to return. None fetches every page.
         next_token: The token from a previous response.
-        sort_by: Sort definition as a JSON string or the parsed value
+        sort_by: Sort definition
 
     Returns:
         Dict containing coverage data
@@ -378,7 +378,7 @@ async def get_savings_plans_utilization(
         start_date: Start date for the query
         end_date: End date for the query
         granularity: Time granularity (DAILY/MONTHLY/HOURLY)
-        filter_expr: Filter expression as a JSON string or the parsed value
+        filter_expr: Filter expression
 
     Returns:
         Dict containing utilization data
@@ -470,10 +470,10 @@ async def get_savings_plans_utilization_details(
         ce_client: Cost Explorer client
         start_date: Start date for the query
         end_date: End date for the query
-        filter_expr: Filter expression as a JSON string or the parsed value
+        filter_expr: Filter expression
         max_items: Total number of Savings Plans to return. None fetches every page.
         next_token: The token from a previous response.
-        sort_by: Sort definition as a JSON string or the parsed value
+        sort_by: Sort definition
 
     Returns:
         Dict containing detailed utilization data

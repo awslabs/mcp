@@ -81,7 +81,7 @@ def _request_params(
     Args:
         base: Required parameters of the operation (e.g. ``Arn``).
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional object or JSON string with filter criteria.
+        filters: Optional filter criteria.
 
     Returns:
         Request parameters without the token or page size.
@@ -174,7 +174,7 @@ async def list_billing_groups(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional object or JSON string with filter criteria.
+        filters: Optional filter criteria.
         max_items: Most billing groups to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -282,7 +282,7 @@ async def list_account_associations(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional object or JSON string with filter criteria.
+        filters: Optional filter criteria.
         max_items: Most linked accounts to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -358,7 +358,7 @@ async def list_billing_group_cost_reports(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional object or JSON string with filter criteria.
+        filters: Optional filter criteria.
         max_items: Most cost reports to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -427,8 +427,8 @@ async def get_billing_group_cost_report(
     Args:
         ctx: The MCP context object.
         arn: The billing group ARN.
-        billing_period_range: Optional object or JSON string with billing period range.
-        group_by: Optional list or JSON string of group by attributes.
+        billing_period_range: Optional billing period range.
+        group_by: Optional group by attributes.
         max_items: Most cost report results to return. None fetches every page. Pages hold 200
             to 300 results, so a max_items below 200 can return up to 200.
         next_token: Optional pagination token to continue from.
@@ -579,7 +579,7 @@ async def list_custom_line_items(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional object or JSON string with filter criteria.
+        filters: Optional filter criteria.
         max_items: Most custom line items to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -627,7 +627,7 @@ async def list_custom_line_item_versions(
     Args:
         ctx: The MCP context object.
         arn: The custom line item ARN.
-        filters: Optional object or JSON string with filter criteria.
+        filters: Optional filter criteria.
         max_items: Most versions to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -678,7 +678,7 @@ async def list_resources_associated_to_custom_line_item(
         ctx: The MCP context object.
         arn: The custom line item ARN.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional object or JSON string with filter criteria.
+        filters: Optional filter criteria.
         max_items: Most associated resources to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -865,7 +865,7 @@ async def list_pricing_rules(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional object or JSON string with filter criteria.
+        filters: Optional filter criteria.
         max_items: Most pricing rules to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -913,7 +913,7 @@ async def list_pricing_plans(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional object or JSON string with filter criteria.
+        filters: Optional filter criteria.
         max_items: Most pricing plans to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 

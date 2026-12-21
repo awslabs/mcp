@@ -285,7 +285,7 @@ async def get_free_tier_usage_data(
     Args:
         ctx: The MCP context
         freetier_client: Free Tier API client
-        filter_expr: Optional filter as a JSON string or the parsed value
+        filter_expr: Optional filter
         max_items: Total usage rows to return. None fetches every page.
         next_token: Continuation token from a previous response.
 
