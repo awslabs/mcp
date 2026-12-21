@@ -232,7 +232,10 @@ async def list_billing_views(
 is built from.
 
 A custom billing view is created as a "multi-source view" by combining cost management data
-from up to 20 source views. Source views are managed billing views (typically PRIMARY or other
+from multiple source views. The number of source views is limited by the account's adjustable
+"Source views per billing view" quota (default 20); see
+https://docs.aws.amazon.com/cost-management/latest/userguide/management-limits.html.
+Source views are managed billing views (typically PRIMARY or other
 CUSTOM billing views) from the same or different AWS organizations. This enables consolidation
 of cost management data across multiple organizations into a single custom billing view.
 
