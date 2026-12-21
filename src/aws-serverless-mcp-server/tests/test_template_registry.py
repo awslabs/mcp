@@ -15,6 +15,7 @@
 
 import os
 import pytest
+import sys
 from awslabs.aws_serverless_mcp_server.template.registry import (
     DeploymentTypes,
     Template,
@@ -95,6 +96,28 @@ class TestTemplateRegistry:
 
         # The path should default to the current directory
         assert path.endswith('templates')
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_get_templates_path_uses_active_python_version_and_package_name(self):
+        """Test fallback site-packages paths use active Python version and package name."""
+        checked_paths = []
+        python_version = f'python{sys.version_info.major}.{sys.version_info.minor}'
+
+        def fake_exists(self):
+            checked_paths.append(str(self).replace('\\', '/'))
+            return False
+
+        with patch.object(Path, 'exists', autospec=True, side_effect=fake_exists):
+            get_templates_path()
+
+        assert any(
+            python_version in p and 'aws_serverless_mcp_server' in p for p in checked_paths
+        )
+        assert not any('aws_lambda_mcp_server' in p for p in checked_paths)
+        assert any(
+            p.endswith(f'/usr/local/lib/{python_version}/site-packages/aws_serverless_mcp_server/templates')
+            for p in checked_paths
+        )
 
     @pytest.mark.asyncio
     async def test_get_template_for_deployment_with_framework(self):
