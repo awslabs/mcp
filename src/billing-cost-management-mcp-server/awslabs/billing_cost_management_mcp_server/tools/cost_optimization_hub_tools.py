@@ -572,13 +572,14 @@ Available Filter Parameters (pass as JSON string):
   "us-east-1" returns them and "Global" drops them.
   The default list keeps only one of Compute Savings Plans, EC2 Instance Savings Plans and
   EC2 Reserved Instances (preferred in that order among the resourceTypes and actionTypes
-  allowed) and hides the other two in every region; the region filter does not change
-  which is kept. So "us-east-1" can return none of them. To list them by region, set
-  include_all_recommendations=true or pass resourceTypes with only one of the three (e.g.
-  ["Ec2ReservedInstances"]). A rollbackPossible filter also changes which are kept: it can
-  hide all three or show more than one. Adding "Global" to the region codes keeps Compute and
-  SageMaker Savings Plans, but their list savings cover all regions; for one region's
-  share, use list_recommendation_summaries.
+  allowed) and hides the other two in every region. Without a rollbackPossible filter, the
+  region filter does not change which is kept, so "us-east-1" can return none of them.
+  To list them by region, set include_all_recommendations=true or pass resourceTypes with
+  only one of the three (e.g. ["Ec2ReservedInstances"]). A rollbackPossible filter can also
+  change which is kept.
+  Adding "Global" to the region codes keeps Compute and SageMaker Savings Plans, but their
+  list savings cover all regions; for one region's share, use
+  list_recommendation_summaries.
   list_recommendation_summaries attributes the savings of every Savings Plans and Reserved
   Instances type to the regions where the usage ran, so "us-east-1" returns them and
   "Global" returns $0. The same region filter can therefore show no Compute Savings Plans

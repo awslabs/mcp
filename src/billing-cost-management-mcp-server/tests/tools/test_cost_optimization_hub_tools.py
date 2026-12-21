@@ -1970,16 +1970,15 @@ async def test_description_scopes_global_region_to_compute_and_sagemaker_savings
     )
     assert f'{global_types} {regional_types}' in description
     assert (
-        'hides the other two in every region; the region filter does not change which is kept. '
-        'So "us-east-1" can return none of them.'
+        'hides the other two in every region. Without a rollbackPossible filter, the region filter '
+        'does not change which is kept, so "us-east-1" can return none of them.'
     ) in description
     assert (
         'set include_all_recommendations=true or pass resourceTypes with only one of the three'
     ) in description
-    assert (
-        'A rollbackPossible filter also changes which are kept: it can hide all three or show '
-        'more than one.'
-    ) in description
+    assert 'A rollbackPossible filter can also change which is kept.' in description
+    assert 'it can hide all three or show more than one' not in description
+    assert 'the region filter does not change which is kept. So' not in description
     assert 'a misspelled or unknown region returns no results rather than an error' in (
         description
     )
