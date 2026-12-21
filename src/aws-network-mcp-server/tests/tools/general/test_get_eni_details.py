@@ -306,3 +306,39 @@ class TestGetEniDetails:
             GroupIds=['sg-12345678', 'sg-87654321']
         )
         assert len(result['security_groups']) == 2
+
+    @patch.object(eni_details_module, 'get_aws_client')
+    async def test_get_eni_details_no_security_groups(
+        self, mock_get_client, mock_ec2_client, sample_eni_data
+    ):
+        """Test ENI with no security groups, such as a NAT gateway's.
+
+        DescribeSecurityGroups with an empty GroupIds list returns every security group
+        in the region, so the tool must not call it.
+        """
+        mock_get_client.return_value = mock_ec2_client
+
+        eni_data = sample_eni_data.copy()
+        eni_data['InterfaceType'] = 'nat_gateway'
+        eni_data['Groups'] = []
+
+        mock_ec2_client.describe_network_interfaces.return_value = {
+            'NetworkInterfaces': [eni_data]
+        }
+        # What the API returns for an empty GroupIds list: groups the ENI does not have.
+        mock_ec2_client.describe_security_groups.return_value = {
+            'SecurityGroups': [
+                {'GroupId': 'sg-unrelated1', 'IpPermissions': [], 'IpPermissionsEgress': []},
+                {'GroupId': 'sg-unrelated2', 'IpPermissions': [], 'IpPermissionsEgress': []},
+            ]
+        }
+        mock_ec2_client.describe_network_acls.return_value = {'NetworkAcls': []}
+        mock_ec2_client.describe_route_tables.return_value = {'RouteTables': []}
+
+        result = await eni_details_module.get_eni_details(
+            eni_id='eni-12345678', region='us-east-1'
+        )
+
+        mock_ec2_client.describe_security_groups.assert_not_called()
+        assert result['security_groups'] == []
+        assert result['basic_info']['type'] == 'nat_gateway'
