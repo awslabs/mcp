@@ -316,10 +316,12 @@ def test_internal_create_connection_missing_master_secret_raises(mocker):
     mock_rds.describe_db_instances.return_value = {
         'DBInstances': [{}]  # No MasterUserSecret
     }
-    mocker.patch('awslabs.mssql_mcp_server.server.boto3.client', return_value=mock_rds)
+    rds_client_spy = mocker.patch(
+        'awslabs.mssql_mcp_server.server.boto3.client', return_value=mock_rds
+    )
 
     try:
-        with pytest.raises(ValueError, match='MasterUserSecret'):
+        with pytest.raises(ValueError, match='No secret resolved'):
             internal_create_connection(
                 region='us-east-1',
                 connection_method=ConnectionMethod.MSSQL_PASSWORD,
@@ -328,6 +330,7 @@ def test_internal_create_connection_missing_master_secret_raises(mocker):
                 port=1433,
                 database='testdb',
             )
+        rds_client_spy.assert_not_called()  # no master-secret fallback either
     finally:
         srv.server_config.readonly_query = old_readonly
         srv.server_config.configured_default_secret_arn = old_default

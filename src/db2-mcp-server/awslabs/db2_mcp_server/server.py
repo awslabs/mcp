@@ -16,11 +16,9 @@
 
 import argparse
 import asyncio
-import boto3
 import json
 import secrets
 import sys
-from awslabs.db2_mcp_server import __user_agent__
 from awslabs.db2_mcp_server.connection.db_connection_map import (
     DEFAULT_DB2_SSL_PORT,
     ConnectionMethod,
@@ -35,7 +33,6 @@ from awslabs.db2_mcp_server.mutable_sql_detector import (
     detect_mutating_keywords,
     detect_transaction_bypass_attempt,
 )
-from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from dataclasses import dataclass, field
 from loguru import logger
@@ -111,8 +108,9 @@ def _resolve_secret_arn(instance_identifier: str) -> str:
     """Resolve the Secrets Manager ARN for a target, from OPERATOR configuration only.
 
     Precedence: an ARN the operator pinned to this ``instance_identifier`` > the
-    operator's bare default ARN > ``''``, which lets the caller fall back to the RDS
-    managed master secret discovered via DescribeDBInstances.
+    operator's bare default ARN > ``''``. An empty result means the target is
+    refused: there is no fallback to the RDS managed master secret discovered
+    via DescribeDBInstances (see internal_create_connection).
 
     Why the ARN is not a tool parameter
     -----------------------------------
@@ -626,34 +624,20 @@ def internal_create_connection(
             'port': port,
         }
 
-    # Resolve the secret: explicit -> startup default -> RDS managed master secret.
+    # Resolve the secret: per-target pin -> startup default. No RDS master-secret
+    # fallback. The model chooses the instance, so letting an unpinned target
+    # resolve to its RDS MasterUserSecret would connect it as the master user of
+    # any instance this server's AWS identity can describe.
     if not secret_arn:
         secret_arn = server_config.default_secret_arn
     if not secret_arn:
-        rds = boto3.client(
-            'rds', region_name=region, config=Config(user_agent_extra=__user_agent__)
+        raise ValueError(
+            f"No secret resolved for RDS instance '{instance_identifier}': "
+            'no per-target --secret_arn matched this instance and no bare default '
+            '--secret_arn was configured. Supply --secret_arn <arn> (bare default) '
+            f'or --secret_arn {instance_identifier}=<arn> (per-target). Connecting '
+            'to the RDS-managed master secret is no longer supported.'
         )
-        try:
-            response = rds.describe_db_instances(DBInstanceIdentifier=instance_identifier)
-        except ClientError as e:
-            code = e.response['Error']['Code']
-            if code == 'DBInstanceNotFound':
-                raise ValueError(
-                    f"RDS instance '{instance_identifier}' not found in region '{region}'"
-                ) from e
-            raise ValueError(
-                f'Failed to describe RDS instance: {e.response["Error"]["Message"]}'
-            ) from e
-        instances = response.get('DBInstances', [])
-        if not instances:
-            raise ValueError(f"No instance found for '{instance_identifier}'")
-        master_secret = instances[0].get('MasterUserSecret') or {}
-        secret_arn = master_secret.get('SecretArn')
-        if not secret_arn:
-            raise ValueError(
-                f"RDS instance '{instance_identifier}' has no managed master secret. "
-                'Enable RDS-managed credentials (--manage-master-user-password) or pass secret_arn.'
-            )
 
     db_connection = IbmDbConnection(
         host=db_endpoint,
@@ -828,11 +812,11 @@ def _looks_like_rds_endpoint(host: str) -> bool:
     The ``rds.amazonaws.com`` suffix check is security-relevant, not cosmetic. Without
     it this returned True for ANY dotted hostname -- 'evil.example.com' and
     'db2.tunnel.corp.internal' both passed -- and the caller then treats the first
-    label as an RDS instance id: it calls DescribeDBInstances for an unrelated
-    instance, fetches THAT instance's managed master secret, and connects with it to
-    the host originally supplied. A one-character typo, or an attacker-supplied
-    db_endpoint, becomes credential misdirection. A non-RDS host must fall through to
-    requiring an explicit secret_arn instead.
+    label as an RDS instance id: it validates and connects against an unrelated
+    instance under its operator-configured secret instead of the one intended. A
+    one-character typo, or an attacker-supplied db_endpoint, becomes credential
+    misdirection. A non-RDS host must fall through to requiring an explicit
+    secret_arn instead.
 
     Suffixes are matched against a fixed tuple covering the standard commercial and
     partition-specific RDS domains (China uses .com.cn), each anchored with a leading
@@ -876,8 +860,9 @@ def main():
             '(matched against the instance_identifier parameter of connect_to_database).\n'
             '  - "<arn>" without "=" -- a bare default used for any target the operator '
             'did not pin explicitly (at most one allowed).\n'
-            'Resolution order: pinned ARN > bare default > the RDS MasterUserSecret '
-            'discovered via DescribeDBInstances. The LLM cannot supply an ARN value -- it '
+            'Resolution order: pinned ARN > bare default. An unpinned target with no '
+            'bare default is refused; there is no fallback to the RDS MasterUserSecret. '
+            'The LLM cannot supply an ARN value -- it '
             'only chooses which instance to target; ARNs come exclusively from this flag.'
         ),
     )
