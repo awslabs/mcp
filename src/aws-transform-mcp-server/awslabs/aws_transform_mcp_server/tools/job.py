@@ -23,6 +23,7 @@ from awslabs.aws_transform_mcp_server.tool_utils import (
     DELETE_IDEMPOTENT,
     MUTATE,
     error_result,
+    extract_job_status,
     failure_result,
     format_job_response,
     success_result,
@@ -54,6 +55,23 @@ _NOT_CONFIGURED_ACTION = 'Call configure with authMode "cookie" or "sso".'
 _POLL_INTERVAL = 3  # seconds between GetJob polls
 _POLL_MAX_WAIT = 90  # max seconds to wait for job to exit ASSESSING
 _TRANSITIONAL_STATUSES = {'CREATED', 'STARTING', 'ASSESSING'}
+
+# StartJob reports the active-job quota as a plain ValidationException, so only the message identifies it.
+_ACTIVE_JOB_LIMIT_MARKER = 'max number of active jobs'
+_ACTIVE_JOB_LIMIT_HINT = (
+    'The active job limit for this job type is reached. It counts active jobs across all '
+    'workspaces in the account. Do not call create_job or control_job action="start" again '
+    'until an active job finishes: every attempt fails until then. Ask the user to wait, or to '
+    'pick an active job to stop (list_resources resource="workspaces", then resource="jobs" '
+    'with each workspaceId). Stop only a job the user chose, with control_job action="stop".'
+)
+
+
+def _start_failure_result(error: Exception, extra_hint: str = '') -> dict:
+    """Return a failure for a StartJob error, with a no-retry hint for the active-job limit."""
+    if _ACTIVE_JOB_LIMIT_MARKER not in str(error):
+        return failure_result(error)
+    return failure_result(error, hint=f'{_ACTIVE_JOB_LIMIT_HINT}{extra_hint}')
 
 
 class JobHandler:
@@ -109,10 +127,17 @@ class JobHandler:
 
             result = await call_transform_api('CreateJob', create_req)
             job_id = result['jobId'] if isinstance(result, dict) else result
-            await call_transform_api(
-                'StartJob',
-                StartJobRequest(workspaceId=workspaceId, jobId=job_id),
-            )
+            try:
+                await call_transform_api(
+                    'StartJob',
+                    StartJobRequest(workspaceId=workspaceId, jobId=job_id),
+                )
+            except Exception as error:
+                return _start_failure_result(
+                    error,
+                    f' Job {job_id} was created but not started. Start it later with '
+                    'control_job action="start" instead of creating another job.',
+                )
 
             # Poll until job exits transitional states (CREATED/STARTING/ASSESSING)
             status = await self._poll_until_ready(workspaceId, job_id)
@@ -138,8 +163,7 @@ class JobHandler:
                 'GetJob',
                 GetJobRequest(workspaceId=workspace_id, jobId=job_id),
             )
-            job = status.get('job', status) if isinstance(status, dict) else {}
-            current = job.get('status', '') if isinstance(job, dict) else ''
+            current = extract_job_status(status)
             if current not in _TRANSITIONAL_STATUSES:
                 logger.info('[create_job] Job {} ready: status={}', job_id, current)
                 return status
@@ -219,6 +243,8 @@ class JobHandler:
             )
             return success_result(format_job_response(status))
         except Exception as error:
+            if action == 'start':
+                return _start_failure_result(error)
             return failure_result(error)
 
     async def delete_job(

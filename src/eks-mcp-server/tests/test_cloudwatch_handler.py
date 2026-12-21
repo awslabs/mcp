@@ -1232,3 +1232,87 @@ class TestCloudWatchHandler:
 
         # Verify that get_query_results was called twice
         assert mock_logs_client.get_query_results.call_count == 2
+
+
+async def _query_for(mock_context, filter_pattern=None, start_query=None):
+    """Run get_cloudwatch_logs with a mocked client; return (result, query sent)."""
+    handler = CloudWatchHandler(MagicMock(), allow_sensitive_data_access=True)
+    logs = MagicMock()
+    logs.start_query.side_effect = start_query
+    logs.start_query.return_value = {'queryId': 'q'}
+    logs.get_query_results.return_value = {'status': 'Complete', 'results': []}
+    with (
+        patch(
+            'awslabs.eks_mcp_server.cloudwatch_handler.AwsHelper.create_boto3_client',
+            return_value=logs,
+        ),
+        patch('time.sleep'),
+    ):
+        result = await handler.get_cloudwatch_logs(
+            mock_context,
+            resource_type='cluster',
+            cluster_name='prod',
+            log_type='control-plane',
+            resource_name=None,
+            minutes=15,
+            start_time=None,
+            end_time=None,
+            limit=50,
+            fields=None,
+            filter_pattern=filter_pattern,
+        )
+    return result, logs.start_query.call_args.kwargs['queryString']
+
+
+class TestFilterPattern:
+    """filter_pattern is a full Insights command and is passed through unchanged."""
+
+    @pytest.mark.asyncio
+    async def test_command_passes_through(self, mock_context):
+        _, query = await _query_for(mock_context, filter_pattern='filter status >= 500')
+        assert '\n| filter status >= 500\n' in query
+
+    def test_help_text_does_not_teach_plain_text(self):
+        """The schema must not show bare text like "ERROR" as a valid filter_pattern."""
+        import inspect
+
+        sig = inspect.signature(CloudWatchHandler.get_cloudwatch_logs)
+        description = sig.parameters['filter_pattern'].default.description
+        assert '"ERROR", "field=value"' not in description
+        assert 'must start with a command' in description
+        assert 'filter @message like /(?i)error/' in description
+        docstring = CloudWatchHandler.get_cloudwatch_logs.__doc__ or ''
+        assert 'Use filter_pattern with a full command' in docstring
+
+    @pytest.mark.asyncio
+    async def test_error_shows_query_to_agent(self, mock_context):
+        """When CloudWatch rejects a query, the agent sees the query it caused."""
+        result, _ = await _query_for(
+            mock_context,
+            filter_pattern='ERROR',
+            start_query=Exception('MalformedQueryException: unexpected symbol found ERROR'),
+        )
+        text = result.content[0].text
+        assert result.is_error
+        assert 'Query sent to CloudWatch Logs Insights:' in text
+        assert '| ERROR' in text
+
+    @pytest.mark.asyncio
+    async def test_error_before_query_has_no_query_text(self, mock_context):
+        """An error raised before the query is built does not show an empty query."""
+        handler = CloudWatchHandler(MagicMock(), allow_sensitive_data_access=True)
+        result = await handler.get_cloudwatch_logs(
+            mock_context,
+            resource_type='cluster',
+            cluster_name='prod',
+            log_type='control-plane',
+            resource_name=None,
+            minutes=15,
+            start_time='not-a-date',
+            end_time=None,
+            limit=50,
+            fields=None,
+            filter_pattern=None,
+        )
+        assert result.is_error
+        assert 'Query sent' not in result.content[0].text
