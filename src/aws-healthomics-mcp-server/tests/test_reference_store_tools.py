@@ -482,6 +482,42 @@ class TestStartReferenceImportJob:
         assert len(call_args['sources']) == 1
 
     @pytest.mark.asyncio
+    async def test_request_matches_api_model(self, stubbed_omics_client):
+        """The request passes botocore's validation against the API model."""
+        client, stubber = stubbed_omics_client
+        mock_ctx = AsyncMock()
+        source = {
+            'sourceFile': 's3://bucket/GRCh38.fasta',
+            'name': 'GRCh38',
+            'description': 'Human reference genome build 38',
+            'tags': {'build': '38'},
+        }
+        stubber.add_response(
+            'start_reference_import_job',
+            {
+                'id': '1234567890',
+                'referenceStoreId': '1234567890',
+                'roleArn': 'arn:aws:iam::123456789012:role/OmicsRole',
+                'status': 'SUBMITTED',
+                'creationTime': NOW,
+            },
+            expected_params={
+                'referenceStoreId': '1234567890',
+                'roleArn': 'arn:aws:iam::123456789012:role/OmicsRole',
+                'sources': [source],
+            },
+        )
+        with patch(MOCK_PATH, return_value=client):
+            result = await self.wrapper.call(
+                ctx=mock_ctx,
+                reference_store_id='1234567890',
+                role_arn='arn:aws:iam::123456789012:role/OmicsRole',
+                sources=json.dumps([source]),
+            )
+        assert result['id'] == '1234567890'
+        mock_ctx.error.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_invalid_sources_json(self):
         mock_ctx = AsyncMock()
         mock_client = MagicMock()

@@ -717,7 +717,79 @@ class TestStartReadSetImportJob:
             )
         assert result['id'] == 'import-job-002'
         call_args = mock_client.start_read_set_import_job.call_args[1]
-        assert call_args['tags'] == {'project': 'wgs'}
+        assert 'tags' not in call_args
+        assert call_args['sources'][0]['tags'] == {'project': 'wgs'}
+
+    @pytest.mark.asyncio
+    async def test_request_matches_api_model(self, stubbed_omics_client):
+        """The request, with tags, passes botocore's validation against the API model."""
+        client, stubber = stubbed_omics_client
+        mock_ctx = AsyncMock()
+        stubber.add_response(
+            'start_read_set_import_job',
+            {
+                'id': '1234567890',
+                'sequenceStoreId': '1234567890',
+                'roleArn': 'arn:aws:iam::123456789012:role/OmicsRole',
+                'status': 'SUBMITTED',
+                'creationTime': NOW,
+            },
+            expected_params={
+                'sequenceStoreId': '1234567890',
+                'roleArn': 'arn:aws:iam::123456789012:role/OmicsRole',
+                'sources': [
+                    {
+                        'sourceFileType': 'FASTQ',
+                        'sourceFiles': {
+                            'source1': 's3://bucket/sample_R1.fastq.gz',
+                            'source2': 's3://bucket/sample_R2.fastq.gz',
+                        },
+                        'subjectId': 'subject-1',
+                        'sampleId': 'sample-1',
+                        'name': 'my-reads',
+                        'tags': {'project': 'wgs', 'run': 'source-value'},
+                    },
+                    {
+                        'sourceFileType': 'BAM',
+                        'sourceFiles': {'source1': 's3://bucket/sample.bam'},
+                        'subjectId': 'subject-2',
+                        'sampleId': 'sample-2',
+                        'tags': {'project': 'wgs', 'run': 'job-value'},
+                    },
+                ],
+            },
+        )
+        sources = json.dumps(
+            [
+                {
+                    'sourceFileType': 'FASTQ',
+                    'sourceFiles': {
+                        'source1': 's3://bucket/sample_R1.fastq.gz',
+                        'source2': 's3://bucket/sample_R2.fastq.gz',
+                    },
+                    'subjectId': 'subject-1',
+                    'sampleId': 'sample-1',
+                    'name': 'my-reads',
+                    'tags': {'run': 'source-value'},
+                },
+                {
+                    'sourceFileType': 'BAM',
+                    'sourceFiles': {'source1': 's3://bucket/sample.bam'},
+                    'subjectId': 'subject-2',
+                    'sampleId': 'sample-2',
+                },
+            ]
+        )
+        with patch(MOCK_PATH, return_value=client):
+            result = await self.wrapper.call(
+                ctx=mock_ctx,
+                sequence_store_id='1234567890',
+                role_arn='arn:aws:iam::123456789012:role/OmicsRole',
+                sources=sources,
+                tags='{"project": "wgs", "run": "job-value"}',
+            )
+        assert result['id'] == '1234567890'
+        mock_ctx.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_invalid_sources_json(self):
@@ -1202,6 +1274,34 @@ class TestActivateReadSets:
             )
         call_args = mock_client.start_read_set_activation_job.call_args[1]
         assert call_args['sources'] == [{'readSetId': 'rs-single-001'}]
+
+    @pytest.mark.asyncio
+    async def test_request_matches_api_model(self, stubbed_omics_client):
+        """The request passes botocore's validation against the API model."""
+        client, stubber = stubbed_omics_client
+        mock_ctx = AsyncMock()
+        stubber.add_response(
+            'start_read_set_activation_job',
+            {
+                'id': '1234567890',
+                'sequenceStoreId': '1234567890',
+                'status': 'SUBMITTED',
+                'creationTime': NOW,
+            },
+            expected_params={
+                'sequenceStoreId': '1234567890',
+                'sources': [{'readSetId': '1111111111'}, {'readSetId': '2222222222'}],
+            },
+        )
+        with patch(MOCK_PATH, return_value=client):
+            result = await self.wrapper.call(
+                ctx=mock_ctx,
+                sequence_store_id='1234567890',
+                read_set_ids=json.dumps(['1111111111', '2222222222']),
+            )
+        assert result['status'] == 'SUBMITTED'
+        assert result['readSetIds'] == ['1111111111', '2222222222']
+        mock_ctx.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_api_error_invalid_state(self):
