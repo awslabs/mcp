@@ -212,10 +212,9 @@ def test_get_database_connection_info_returns_map_keys(mocker):
 # --- server.internal_create_connection RDS describe path ---------------------
 
 
-def test_internal_create_connection_without_secret_uses_rds_describe(mocker):
-    """When no --secret_arn is configured, fall back to RDS describe_db_instances."""
+def test_internal_create_connection_without_secret_refuses_before_describe(mocker):
+    """With no --secret_arn configured, refuse before any RDS API call."""
     mocker.patch.object(db_connection_map, 'get', return_value=None)
-    mocker.patch.object(db_connection_map, 'set')
 
     rds_client = MagicMock()
     rds_client.describe_db_instances.return_value = {
@@ -230,22 +229,18 @@ def test_internal_create_connection_without_secret_uses_rds_describe(mocker):
     }
     mocker.patch('boto3.client', return_value=rds_client)
 
-    conn, response, replaced = internal_create_connection(
-        region='us-east-1',
-        connection_method=ConnectionMethod.ORACLE_PASSWORD,
-        instance_identifier='my-instance',
-        db_endpoint='my-instance.rds.amazonaws.com',
-        port=1521,
-        database='ORCL',
-        service_name='ORCL',
-    )
+    with pytest.raises(ValueError, match='No secret resolved for RDS instance'):
+        internal_create_connection(
+            region='us-east-1',
+            connection_method=ConnectionMethod.ORACLE_PASSWORD,
+            instance_identifier='my-instance',
+            db_endpoint='my-instance.rds.amazonaws.com',
+            port=1521,
+            database='ORCL',
+            service_name='ORCL',
+        )
 
-    assert isinstance(conn, OracledbPoolConnection)
-    assert (
-        conn.secret_arn
-        == 'arn:aws:secretsmanager:us-east-1:123:secret:rds'  # pragma: allowlist secret
-    )
-    rds_client.describe_db_instances.assert_called_once_with(DBInstanceIdentifier='my-instance')
+    rds_client.describe_db_instances.assert_not_called()
 
 
 def test_internal_create_connection_missing_connection_method():

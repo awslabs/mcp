@@ -139,6 +139,14 @@ directly via `mysqlwire` with the endpoint, port, and credentials.
   > relied on plaintext or a server-certificate-managed TLS setup must pass
   > `--ca_bundle <path>` (or reinstall to restore the bundled CA bundle).
 
+  > **Breaking change (credentials):** `mysqlwire` and `rdsapi` connections no
+  > longer resolve the target's RDS-managed `MasterUserSecret`. Password
+  > credentials now come exclusively from operator-supplied `--secret_arn`
+  > configuration (see [Database credentials via --secret_arn](#database-credentials-via---secret_arn));
+  > if no per-target ARN or bare default matches the target the model chooses,
+  > the connection is refused. `mysqlwire_iam` is unchanged: it authenticates
+  > with the operator's IAM identity and never resolves a target secret.
+
 #### rdsapi
 - RDS Data API must be enabled on the Aurora MySQL cluster
 - Appropriate IAM permissions for Data API access
@@ -154,6 +162,47 @@ The MCP server uses the AWS profile specified in the AWS_PROFILE environment var
 ```
 
 Make sure the AWS profile has permissions to access the RDS Data API and the secret from AWS Secrets Manager. Wire-protocol methods (`mysqlwire` / `mysqlwire_iam`) additionally require `rds:DescribeDBClusters` / `rds:DescribeDBInstances` — see the prerequisites above. The MCP server creates a boto3 session using the specified profile to authenticate with AWS services. Your AWS IAM credentials remain on your local machine and are strictly used for accessing AWS services.
+
+### Database credentials via --secret_arn
+
+For password-based connection methods (`mysqlwire` and `rdsapi`), the server
+resolves credentials exclusively from operator-supplied `--secret_arn`
+configuration. The LLM chooses only which cluster or instance to target; it
+cannot supply a secret ARN, and the server never reads the target's
+RDS-managed `MasterUserSecret`.
+
+Repeat the flag once per entry. Each entry is either:
+
+- `"<identifier>=<arn>"` — pin an ARN to one target, where `<identifier>` is
+  the `cluster_identifier` the `connect_to_database` tool receives (Aurora
+  MySQL) or the `db_endpoint` (standalone RDS MySQL / RDS MariaDB).
+- `"<arn>"` without `=` — a bare default ARN applied to any target the
+  operator did not pin explicitly (at most one allowed).
+
+Resolution order: per-target ARN > bare default ARN. If neither matches the
+target the model chooses, the connection is refused with
+`No secret resolved for <target>` and no RDS API call is made.
+
+```json
+"args": [
+  "--db_type", "aurora-mysql",
+  "--region", "us-east-1",
+  "--secret_arn", "arn:aws:secretsmanager:us-east-1:111111111111:secret:app-prod-readonly",
+  "--secret_arn", "app-prod=arn:aws:secretsmanager:us-east-1:111111111111:secret:app-prod-readonly",
+  "--secret_arn", "app-analytics=arn:aws:secretsmanager:us-east-1:111111111111:secret:app-analytics-readonly"
+]
+```
+
+The first (bare) entry is the default for unpinned targets; the two
+`<identifier>=<arn>` entries pin `app-prod` and `app-analytics`. With this
+configuration a request for any other target is refused. The AWS profile
+needs `secretsmanager:GetSecretValue` on the configured secrets only.
+
+> **Breaking change:** earlier versions resolved the target's
+> RDS-managed `MasterUserSecret` when no secret was configured, which let
+> the model connect as the master user of any cluster or instance the
+> server's AWS identity could describe. That fallback is removed; see the
+> `mysqlwire` / `rdsapi` prerequisites above.
 
 ## Security model
 

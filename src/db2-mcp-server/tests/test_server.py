@@ -473,38 +473,27 @@ class TestInternalCreateConnection:
         set_spy.assert_called_once()
         fake_conn.validate_sync.assert_called_once()  # Verify validation was called
 
-    def test_resolves_rds_master_secret(self, mocker):
-        """With no secret, the RDS managed master secret is resolved."""
+    def test_unpinned_target_without_default_is_refused(self, mocker):
+        """No secret_arn match and no bare default: refused, no master-secret fallback."""
         mocker.patch.object(server.db_connection_map, 'get', return_value=None)
         mocker.patch.object(server.db_connection_map, 'set')
-        fake_conn = mocker.Mock()
-        fake_conn.validate_sync = mocker.Mock()
-        mocker.patch.object(server, 'IbmDbConnection', return_value=fake_conn)
-        rds = MagicMock()
-        rds.describe_db_instances.return_value = {
-            'DBInstances': [{'MasterUserSecret': {'SecretArn': DUMMY_RDS_SECRET_ARN}}]
-        }
-        mocker.patch.object(server.boto3, 'client', return_value=rds)
-        conn, resp = server.internal_create_connection('us-east-1', 'id', 'host', 50443, 'DB2DB')
-        assert resp['status'] == 'Connected'
-        fake_conn.validate_sync.assert_called_once()
-
-    def test_instance_not_found(self, mocker):
-        """A DBInstanceNotFound error becomes a clear ValueError."""
-        mocker.patch.object(server.db_connection_map, 'get', return_value=None)
-        rds = MagicMock()
-        rds.describe_db_instances.side_effect = _client_error('DBInstanceNotFound', 'no')
-        mocker.patch.object(server.boto3, 'client', return_value=rds)
-        with pytest.raises(ValueError, match='not found'):
+        with pytest.raises(ValueError, match='No secret resolved'):
             server.internal_create_connection('us-east-1', 'id', 'host', 50443, 'DB2DB')
 
-    def test_no_managed_secret(self, mocker):
-        """An instance without a managed secret raises a helpful ValueError."""
+    def test_unpinned_target_refusal_message_mentions_both_options(self, mocker):
+        """The refusal names the per-target pin and the bare default escape hatches."""
         mocker.patch.object(server.db_connection_map, 'get', return_value=None)
-        rds = MagicMock()
-        rds.describe_db_instances.return_value = {'DBInstances': [{}]}
-        mocker.patch.object(server.boto3, 'client', return_value=rds)
-        with pytest.raises(ValueError, match='managed master secret'):
+        with pytest.raises(ValueError, match='No secret resolved') as excinfo:
+            server.internal_create_connection('us-east-1', 'id', 'host', 50443, 'DB2DB')
+        message = str(excinfo.value)
+        assert '--secret_arn <arn> (bare default)' in message
+        assert '--secret_arn id=<arn> (per-target)' in message
+        assert 'no longer supported' in message
+
+    def test_no_managed_secret(self, mocker):
+        """An unpinned target is refused even without a managed secret."""
+        mocker.patch.object(server.db_connection_map, 'get', return_value=None)
+        with pytest.raises(ValueError, match='No secret resolved'):
             server.internal_create_connection('us-east-1', 'id', 'host', 50443, 'DB2DB')
 
 

@@ -32,6 +32,25 @@ from awslabs.mysql_mcp_server.server import (
 from unittest.mock import MagicMock, patch
 
 
+@pytest.fixture(autouse=True)
+def _operator_secret_config(monkeypatch):
+    """Default the operator secret config for every test; tests override.
+
+    The server resolves credentials from operator-supplied --secret_arn
+    configuration only (no fallback to the target's RDS MasterUserSecret),
+    so connection tests need a configured ARN to reach the connection
+    builders. Refusal tests clear this themselves.
+    """
+    import awslabs.mysql_mcp_server.server as server_mod
+
+    monkeypatch.setattr(server_mod, 'configured_secret_arns', {})
+    monkeypatch.setattr(
+        server_mod,
+        'configured_default_secret_arn',
+        'arn:aws:secretsmanager:us-east-1:123456789012:secret:test-default',
+    )
+
+
 class TestMCPToolRegistration:
     """Tests for MCP tool registration."""
 
@@ -272,6 +291,162 @@ class TestCreateClusterWorker:
         assert 'arn:aws:rds' not in result
 
 
+class TestOperatorSecretResolution:
+    """Credentials resolve from operator --secret_arn config only.
+
+    The LLM chooses which cluster or instance to target; the server must
+    never resolve the target's RDS MasterUserSecret (the same class as
+    postgres-mcp's tightened credential resolution). Unpinned targets with
+    no bare default are refused before any RDS API call; IAM auth is
+    unchanged because it uses the operator's IAM identity instead.
+    """
+
+    @patch('awslabs.mysql_mcp_server.server.configured_default_secret_arn', '')
+    @patch('awslabs.mysql_mcp_server.server.internal_get_cluster_properties')
+    def test_unpinned_wire_target_refused_before_describe(self, mock_get_props):
+        """No pin and no default: refuse without describing anything."""
+        from awslabs.mysql_mcp_server.server import internal_connect_to_database
+
+        with pytest.raises(ValueError, match="No secret resolved for cluster 'my-cluster'"):
+            internal_connect_to_database(
+                region='us-east-1',
+                database_type=DatabaseType.AURORA_MYSQL,
+                connection_method=ConnectionMethod.MYSQL_WIRE_PROTOCOL,
+                cluster_identifier='my-cluster',
+                db_endpoint='',
+                port=3306,
+                database='app',
+            )
+        mock_get_props.assert_not_called()
+
+    @patch('awslabs.mysql_mcp_server.server.configured_default_secret_arn', '')
+    @patch('awslabs.mysql_mcp_server.server.internal_get_cluster_properties')
+    def test_unpinned_rds_api_target_refused_before_describe(self, mock_get_props):
+        """RDS_API targets refuse the same way, before the cluster describe."""
+        from awslabs.mysql_mcp_server.server import internal_connect_to_database
+
+        with pytest.raises(ValueError, match='no longer supported'):
+            internal_connect_to_database(
+                region='us-east-1',
+                database_type=DatabaseType.AURORA_MYSQL,
+                connection_method=ConnectionMethod.RDS_API,
+                cluster_identifier='my-cluster',
+                db_endpoint='',
+                port=3306,
+                database='app',
+            )
+        mock_get_props.assert_not_called()
+
+    @patch('awslabs.mysql_mcp_server.server.configured_secret_arns', {'my-cluster': 'arn:pin'})
+    @patch('awslabs.mysql_mcp_server.server.configured_default_secret_arn', '')
+    @patch('awslabs.mysql_mcp_server.server.internal_get_cluster_properties')
+    def test_unpinned_other_target_refused_even_with_other_pin(self, mock_get_props):
+        """A pin for one target does not cover another unpinned target."""
+        from awslabs.mysql_mcp_server.server import internal_connect_to_database
+
+        with pytest.raises(ValueError, match="No secret resolved for cluster 'other-cluster'"):
+            internal_connect_to_database(
+                region='us-east-1',
+                database_type=DatabaseType.AURORA_MYSQL,
+                connection_method=ConnectionMethod.RDS_API,
+                cluster_identifier='other-cluster',
+                db_endpoint='',
+                port=3306,
+                database='app',
+            )
+        mock_get_props.assert_not_called()
+
+    @patch('awslabs.mysql_mcp_server.server.configured_default_secret_arn', '')
+    @patch('awslabs.mysql_mcp_server.server.internal_get_instance_properties')
+    def test_standalone_instance_refused_without_secret(self, mock_get_instance):
+        """Standalone RDS instances refuse on their own key (db_endpoint)."""
+        from awslabs.mysql_mcp_server.server import internal_connect_to_database
+
+        with pytest.raises(ValueError, match='per-target --secret_arn'):
+            internal_connect_to_database(
+                region='us-east-1',
+                database_type=DatabaseType.RDS_MYSQL,
+                connection_method=ConnectionMethod.MYSQL_WIRE_PROTOCOL,
+                cluster_identifier='',
+                db_endpoint='instance-1.xyz.rds.amazonaws.com',
+                port=3306,
+                database='app',
+            )
+        mock_get_instance.assert_not_called()
+
+    @patch('awslabs.mysql_mcp_server.server.AsyncmyPoolConnection')
+    @patch('awslabs.mysql_mcp_server.server.internal_get_cluster_properties')
+    @patch('awslabs.mysql_mcp_server.server.db_connection_map')
+    def test_per_target_pin_beats_bare_default(self, mock_map, mock_get_props, mock_pool_cls):
+        """A per-target pin wins over the bare default ARN."""
+        import awslabs.mysql_mcp_server.server as server_mod
+        from awslabs.mysql_mcp_server.server import internal_connect_to_database
+
+        mock_map.get.return_value = None
+        mock_get_props.return_value = {
+            'MasterUsername': 'admin',
+            'DBClusterArn': 'arn:aws:rds:us-east-1:123:cluster:my-cluster',
+            'Endpoint': 'ep.rds.amazonaws.com',
+            'Port': '3306',
+            'HttpEndpointEnabled': False,
+        }
+
+        # The autouse fixture configured a bare default; add a pin on top.
+        server_mod.configured_secret_arns['my-cluster'] = 'arn:pin-target'
+
+        internal_connect_to_database(
+            region='us-east-1',
+            database_type=DatabaseType.AURORA_MYSQL,
+            connection_method=ConnectionMethod.MYSQL_WIRE_PROTOCOL,
+            cluster_identifier='my-cluster',
+            db_endpoint='',
+            port=3306,
+            database='app',
+        )
+
+        kwargs = mock_pool_cls.call_args.kwargs
+        assert kwargs['secret_arn'] == 'arn:pin-target'
+        assert kwargs['secret_arn'] != server_mod.configured_default_secret_arn
+
+    @patch('awslabs.mysql_mcp_server.server.AsyncmyPoolConnection')
+    @patch('awslabs.mysql_mcp_server.server.internal_get_cluster_properties')
+    @patch('awslabs.mysql_mcp_server.server.db_connection_map')
+    def test_iam_auth_does_not_require_secret_resolution(
+        self, mock_map, mock_get_props, mock_pool_cls, monkeypatch
+    ):
+        """IAM auth is untouched: no secret resolution, no refusal, masteruser kept."""
+        import awslabs.mysql_mcp_server.server as server_mod
+        from awslabs.mysql_mcp_server.server import internal_connect_to_database
+
+        mock_map.get.return_value = None
+        mock_get_props.return_value = {
+            'MasterUsername': 'admin',
+            'DBClusterArn': 'arn:aws:rds:us-east-1:123:cluster:my-cluster',
+            'Endpoint': 'ep.rds.amazonaws.com',
+            'Port': '3306',
+            'HttpEndpointEnabled': False,
+        }
+
+        # No operator secret configured at all (overrides the autouse fixture).
+        monkeypatch.setattr(server_mod, 'configured_secret_arns', {})
+        monkeypatch.setattr(server_mod, 'configured_default_secret_arn', '')
+
+        internal_connect_to_database(
+            region='us-east-1',
+            database_type=DatabaseType.AURORA_MYSQL,
+            connection_method=ConnectionMethod.MYSQL_WIRE_IAM_PROTOCOL,
+            cluster_identifier='my-cluster',
+            db_endpoint='ep.rds.amazonaws.com',
+            port=3306,
+            database='app',
+        )
+
+        kwargs = mock_pool_cls.call_args.kwargs
+        assert kwargs['is_iam_auth'] is True
+        assert kwargs['db_user'] == 'admin'
+        assert kwargs['secret_arn'] == ''
+
+
 class TestInternalConnectToDatabaseRouting:
     """Tests for internal_connect_to_database's connection-method routing."""
 
@@ -313,6 +488,11 @@ class TestInternalConnectToDatabaseRouting:
     @patch('awslabs.mysql_mcp_server.server.db_connection_map')
     @patch('awslabs.mysql_mcp_server.server.internal_get_cluster_properties')
     @patch('awslabs.mysql_mcp_server.server.AsyncmyPoolConnection')
+    @patch(
+        'awslabs.mysql_mcp_server.server.configured_secret_arns',
+        {'my-cluster': 'arn:aws:secretsmanager:us-east-1:123456789012:secret:test-pinned'},
+    )
+    @patch('awslabs.mysql_mcp_server.server.configured_default_secret_arn', '')
     def test_mysql_wire_protocol_builds_secret_pool(self, mock_pool_cls, mock_get_props, mock_map):
         """MYSQL_WIRE_PROTOCOL routes to AsyncmyPoolConnection with is_iam_auth=False.
 
@@ -345,7 +525,12 @@ class TestInternalConnectToDatabaseRouting:
 
         kwargs = mock_pool_cls.call_args.kwargs
         assert kwargs['is_iam_auth'] is False
-        assert kwargs['secret_arn'] == 'arn:secret'
+        # Credentials resolve from operator configuration (a per-target pin
+        # here), never from the describe()'d target's MasterUserSecret.
+        assert (
+            kwargs['secret_arn']
+            == 'arn:aws:secretsmanager:us-east-1:123456789012:secret:test-pinned'
+        )
         # The --ca_bundle override must reach the constructor via the real path.
         assert kwargs['ca_bundle_path'] == '/tmp/operator-supplied.pem'
 

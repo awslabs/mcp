@@ -1270,8 +1270,8 @@ def test_per_target_miss_falls_to_default(mocker):
         db_connection_map.remove(ConnectionMethod.MSSQL_PASSWORD, 'inst1', 'ep1', 'testdb', 1433)
 
 
-def test_internal_create_connection_falls_back_to_master_secret(mocker):
-    """When no --secret_arn is configured, fall back to the RDS master secret."""
+def test_internal_create_connection_refuses_unpinned_without_default(mocker):
+    """No --secret_arn match and no bare default: refused, no RDS master fallback."""
     import awslabs.mssql_mcp_server.server as srv
 
     mocker.patch.object(db_connection_map, 'get', return_value=None)
@@ -1288,19 +1288,21 @@ def test_internal_create_connection_falls_back_to_master_secret(mocker):
     mock_rds.describe_db_instances.return_value = {
         'DBInstances': [{'MasterUserSecret': {'SecretArn': master_arn}}]
     }
-    mocker.patch('awslabs.mssql_mcp_server.server.boto3.client', return_value=mock_rds)
+    rds_client_spy = mocker.patch(
+        'awslabs.mssql_mcp_server.server.boto3.client', return_value=mock_rds
+    )
 
     try:
-        conn, resp, replaced = internal_create_connection(
-            region='us-east-1',
-            connection_method=ConnectionMethod.MSSQL_PASSWORD,
-            instance_identifier='inst1',
-            db_endpoint='ep1',
-            port=1433,
-            database='testdb',
-        )
-        mock_rds.describe_db_instances.assert_called_once()
-        assert conn.secret_arn == master_arn
+        with pytest.raises(ValueError, match='No secret resolved'):
+            internal_create_connection(
+                region='us-east-1',
+                connection_method=ConnectionMethod.MSSQL_PASSWORD,
+                instance_identifier='inst1',
+                db_endpoint='ep1',
+                port=1433,
+                database='testdb',
+            )
+        rds_client_spy.assert_not_called()  # never reaches RDS for the master secret
     finally:
         srv.server_config.readonly_query = old_readonly
         srv.server_config.configured_secret_arns = old_arns

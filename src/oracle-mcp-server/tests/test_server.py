@@ -1470,14 +1470,14 @@ def test_internal_create_connection_cache_hit_includes_service_name_and_sid(mock
 
 
 def test_internal_create_connection_empty_secret_arn_raises(mocker):
-    """Raises ValueError when no secret_arn can be resolved."""
+    """Raises ValueError when no secret_arn can be resolved, before any RDS call."""
     mocker.patch.object(db_connection_map, 'get', return_value=None)
 
     mock_rds = MagicMock()
     mock_rds.describe_db_instances.return_value = {'DBInstances': [{'MasterUsername': 'admin'}]}
     mocker.patch('boto3.client', return_value=mock_rds)
 
-    with pytest.raises(ValueError, match='no managed master secret'):
+    with pytest.raises(ValueError, match='No secret resolved for RDS instance'):
         internal_create_connection(
             region='us-east-1',
             connection_method=ConnectionMethod.ORACLE_PASSWORD,
@@ -1490,7 +1490,10 @@ def test_internal_create_connection_empty_secret_arn_raises(mocker):
 
 
 def test_internal_create_connection_tenant_database(mocker):
-    """Retrieves secret_arn from describe_tenant_databases when tenant_database_name is given."""
+    """With a configured secret, the tenant path validates existence and connects with it."""
+    server_config.configured_default_secret_arn = (
+        'arn:aws:secretsmanager:us-east-1:123:secret:cfg'  # pragma: allowlist secret
+    )
     mocker.patch.object(db_connection_map, 'get', return_value=None)
     mocker.patch.object(db_connection_map, 'set')
 
@@ -1521,7 +1524,7 @@ def test_internal_create_connection_tenant_database(mocker):
     assert isinstance(conn, OracledbPoolConnection)
     assert (
         conn.secret_arn
-        == 'arn:aws:secretsmanager:us-east-1:123:secret:tenant-secret'  # pragma: allowlist secret
+        == 'arn:aws:secretsmanager:us-east-1:123:secret:cfg'  # pragma: allowlist secret
     )
     assert response['target_name'] == 'MY_TENANT_DB'
     mock_rds.describe_tenant_databases.assert_called_once_with(
@@ -1532,7 +1535,7 @@ def test_internal_create_connection_tenant_database(mocker):
 
 
 def test_internal_create_connection_tenant_database_no_secret_raises(mocker):
-    """Raises ValueError when tenant database has no managed master secret."""
+    """With no configured secret, refuse before describing the tenant."""
     mocker.patch.object(db_connection_map, 'get', return_value=None)
 
     mock_rds = MagicMock()
@@ -1541,7 +1544,7 @@ def test_internal_create_connection_tenant_database_no_secret_raises(mocker):
     }
     mocker.patch('boto3.client', return_value=mock_rds)
 
-    with pytest.raises(ValueError, match='Tenant database.*has no managed master secret'):
+    with pytest.raises(ValueError, match='No secret resolved for RDS instance'):
         internal_create_connection(
             region='us-east-1',
             connection_method=ConnectionMethod.ORACLE_PASSWORD,
@@ -1552,10 +1555,14 @@ def test_internal_create_connection_tenant_database_no_secret_raises(mocker):
             service_name='ORCL',
             tenant_database_name='MY_TENANT_DB',
         )
+    mock_rds.describe_tenant_databases.assert_not_called()
 
 
 def test_internal_create_connection_tenant_database_not_found_raises(mocker):
-    """Raises ValueError when no tenant database is found."""
+    """Raises ValueError when no tenant database is found (with a configured secret)."""
+    server_config.configured_default_secret_arn = (
+        'arn:aws:secretsmanager:us-east-1:123:secret:cfg'  # pragma: allowlist secret
+    )
     mocker.patch.object(db_connection_map, 'get', return_value=None)
 
     mock_rds = MagicMock()
@@ -1648,7 +1655,7 @@ def test_internal_create_connection_rds_describe_best_effort_with_secret(mocker)
 
 
 def test_internal_create_connection_rds_describe_required_without_secret(mocker):
-    """With no configured secret, a describe_db_instances failure is fatal (need the master secret)."""
+    """With no configured secret, refuse before any describe_db_instances call."""
     mocker.patch.object(db_connection_map, 'get', return_value=None)
     mock_rds = MagicMock()
     mock_rds.describe_db_instances.side_effect = ClientError(
@@ -1657,7 +1664,7 @@ def test_internal_create_connection_rds_describe_required_without_secret(mocker)
     )
     mocker.patch('boto3.client', return_value=mock_rds)
 
-    with pytest.raises(ValueError, match='Failed to describe RDS instance'):
+    with pytest.raises(ValueError, match='No secret resolved for RDS instance'):
         internal_create_connection(
             region='us-east-1',
             connection_method=ConnectionMethod.ORACLE_PASSWORD,
@@ -1667,6 +1674,35 @@ def test_internal_create_connection_rds_describe_required_without_secret(mocker)
             database='ORCL',
             service_name='ORCL',
         )
+    mock_rds.describe_db_instances.assert_not_called()
+
+
+def test_internal_create_connection_multitenant_guard_best_effort_with_secret(mocker):
+    """With a configured secret, a describe_db_instances failure is non-fatal (CDB guard best-effort)."""
+    server_config.configured_default_secret_arn = (
+        'arn:aws:secretsmanager:us-east-1:123:secret:cfg'  # pragma: allowlist secret
+    )
+    mocker.patch.object(db_connection_map, 'get', return_value=None)
+    mocker.patch.object(db_connection_map, 'set')
+    mock_rds = MagicMock()
+    mock_rds.describe_db_instances.side_effect = ClientError(
+        {'Error': {'Code': 'AccessDenied', 'Message': 'no rds:DescribeDBInstances'}},
+        'DescribeDBInstances',
+    )
+    mocker.patch('boto3.client', return_value=mock_rds)
+
+    conn, _, _ = internal_create_connection(
+        region='us-east-1',
+        connection_method=ConnectionMethod.ORACLE_PASSWORD,
+        instance_identifier='inst1',
+        db_endpoint='ep1',
+        port=1521,
+        database='ORCL',
+        service_name='ORCL',
+    )
+
+    assert isinstance(conn, OracledbPoolConnection)
+    assert conn.host == 'ep1'
 
 
 def test_internal_create_connection_tenant_describe_best_effort_with_secret(mocker):
@@ -1700,6 +1736,9 @@ def test_internal_create_connection_tenant_describe_best_effort_with_secret(mock
 
 def test_internal_create_connection_multitenant_without_tenant_db_name_raises(mocker):
     """Raises ValueError when instance is multi-tenant but no tenant_database_name provided."""
+    server_config.configured_default_secret_arn = (
+        'arn:aws:secretsmanager:us-east-1:123:secret:cfg'  # pragma: allowlist secret
+    )
     mocker.patch.object(db_connection_map, 'get', return_value=None)
 
     mock_rds = MagicMock()
@@ -1730,6 +1769,9 @@ def test_internal_create_connection_multitenant_without_tenant_db_name_raises(mo
 
 def test_internal_create_connection_non_multitenant_without_tenant_db_name_succeeds(mocker):
     """Non-multi-tenant instance connects fine without tenant_database_name."""
+    server_config.configured_default_secret_arn = (
+        'arn:aws:secretsmanager:us-east-1:123:secret:cfg'  # pragma: allowlist secret
+    )
     mocker.patch.object(db_connection_map, 'get', return_value=None)
     mocker.patch.object(db_connection_map, 'set')
 
@@ -2678,7 +2720,7 @@ def test_main_invalid_connection_method_exits(mocker):
 
 
 def test_internal_create_connection_rds_not_found_error(mocker):
-    """ClientError with DBInstanceNotFound raises ValueError."""
+    """With no configured secret, refuse before any RDS describe (no NotFound mapping)."""
     mocker.patch.object(db_connection_map, 'get', return_value=None)
 
     err = ClientError(
@@ -2689,7 +2731,7 @@ def test_internal_create_connection_rds_not_found_error(mocker):
     mock_rds.describe_db_instances.side_effect = err
     mocker.patch('boto3.client', return_value=mock_rds)
 
-    with pytest.raises(ValueError, match='not found in region'):
+    with pytest.raises(ValueError, match='No secret resolved for RDS instance'):
         internal_create_connection(
             region='us-east-1',
             connection_method=ConnectionMethod.ORACLE_PASSWORD,
@@ -2699,10 +2741,11 @@ def test_internal_create_connection_rds_not_found_error(mocker):
             database='ORCL',
             service_name='ORCL',
         )
+    mock_rds.describe_db_instances.assert_not_called()
 
 
 def test_internal_create_connection_rds_other_client_error(mocker):
-    """ClientError with non-DBInstanceNotFound code raises ValueError."""
+    """With no configured secret, refuse before any RDS describe (no error mapping)."""
     mocker.patch.object(db_connection_map, 'get', return_value=None)
 
     err = ClientError(
@@ -2713,7 +2756,7 @@ def test_internal_create_connection_rds_other_client_error(mocker):
     mock_rds.describe_db_instances.side_effect = err
     mocker.patch('boto3.client', return_value=mock_rds)
 
-    with pytest.raises(ValueError, match='Failed to describe RDS instance'):
+    with pytest.raises(ValueError, match='No secret resolved for RDS instance'):
         internal_create_connection(
             region='us-east-1',
             connection_method=ConnectionMethod.ORACLE_PASSWORD,
@@ -2726,7 +2769,10 @@ def test_internal_create_connection_rds_other_client_error(mocker):
 
 
 def test_internal_create_connection_empty_instances_raises(mocker):
-    """Empty DBInstances list raises ValueError."""
+    """Empty DBInstances list raises ValueError (with a configured secret)."""
+    server_config.configured_default_secret_arn = (
+        'arn:aws:secretsmanager:us-east-1:123:secret:cfg'  # pragma: allowlist secret
+    )
     mocker.patch.object(db_connection_map, 'get', return_value=None)
 
     mock_rds = MagicMock()
@@ -2836,7 +2882,7 @@ def test_resolve_odb_private_endpoint_client_error(mocker):
 
 
 def test_internal_create_connection_tenant_describe_client_error(mocker):
-    """describe_tenant_databases ClientError surfaces a clear ValueError."""
+    """With no configured secret, refuse before any tenant describe (no error mapping)."""
     mocker.patch.object(db_connection_map, 'get', return_value=None)
     mock_rds = MagicMock()
     mock_rds.describe_tenant_databases.side_effect = ClientError(
@@ -2845,7 +2891,7 @@ def test_internal_create_connection_tenant_describe_client_error(mocker):
     )
     mocker.patch('boto3.client', return_value=mock_rds)
 
-    with pytest.raises(ValueError, match='Failed to describe tenant database'):
+    with pytest.raises(ValueError, match='No secret resolved for RDS instance'):
         internal_create_connection(
             region='us-east-1',
             connection_method=ConnectionMethod.ORACLE_PASSWORD,
@@ -2856,6 +2902,7 @@ def test_internal_create_connection_tenant_describe_client_error(mocker):
             service_name='ORCL',
             tenant_database_name='MYPDB',
         )
+    mock_rds.describe_tenant_databases.assert_not_called()
 
 
 def test_main_ssl_encryption_sets_mode(mocker):
