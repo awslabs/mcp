@@ -531,14 +531,32 @@ def _accounts_docstring_sources():
     return docstrings
 
 
+def _docstrings_of(module_name, *function_names):
+    """Normalized docstrings of the named functions in one tools module."""
+    import ast
+    import importlib
+
+    module = importlib.import_module(
+        f'awslabs.billing_cost_management_mcp_server.tools.{module_name}'
+    )
+    found = {
+        node.name: ast.get_docstring(node) or ''
+        for node in ast.walk(ast.parse(inspect.getsource(module)))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    return [_normalized(found[name]) for name in function_names]
+
+
 class TestAccountsFilterScopeMatchesTheService:
     """The `accounts` filter is documented with the three roles it matches.
 
     The service matches an `Accounts` value against a unit's receiver, its
     linked accounts and its bill-source accounts (`Rule.BillSourceAccounts`).
-    Earlier text named only the receiver and linked accounts, so a model
-    looking up a bill-source account was told to make a second call it did
-    not need, and could explain away a correct hit. `bill_source_accounts`
+    Earlier text named only the receiver and linked accounts and gave that
+    as the reason an empty result is not conclusive. The caution stays,
+    because it holds either way: the AWS API reference still names only the
+    receiver and linked accounts, and a result covers one `as_of`. Its
+    reason no longer denies the bill-source match. `bill_source_accounts`
     stays documented as the filter for bill-source accounts alone.
     """
 
@@ -563,7 +581,8 @@ class TestAccountsFilterScopeMatchesTheService:
                 'the receiver or as a linked (member) account',
                 'receiver or linked (member) account id',
                 'not proof',
-                'does not establish that the account belongs to no',
+                'bill-source membership is filtered by',
+                "an account can also be a unit's bill-source, which",
                 'global search',
                 'the accounts billed for them',
             ):
@@ -599,6 +618,37 @@ class TestAccountsFilterScopeMatchesTheService:
                 assert denial not in text, f'denies a match the service makes: {denial!r}'
 
     @pytest.mark.asyncio
+    async def test_an_empty_result_is_not_treated_as_proof_of_no_unit(self):
+        """A model must not answer "in no invoice unit" from one empty result.
+
+        The caution is in the description, both router arg docs and the
+        operation docstring. Each says to check `bill_source_accounts` in a
+        separate call, because both filters in one call are ANDed and can drop
+        a unit that `accounts` alone returns. Where the reason is given, it
+        holds whether or not the service matches bill sources under
+        `accounts`: the API reference names only the receiver and linked
+        accounts, and one call covers one `as_of`.
+        """
+        caution = 'alone does not establish that the account belongs to no invoice unit'
+        separate = 'also check bill-source_accounts in a separate call'
+        description = _normalized(await _published_description())
+        router, tool = _docstrings_of('invoice_units_tools', '_invoice_units', 'invoice_units')
+        (operation,) = _docstrings_of('invoice_units_operations', 'list_invoice_units')
+
+        for name, text in (
+            ('description', description),
+            ('_invoice_units', router),
+            ('invoice_units', tool),
+            ('list_invoice_units', operation),
+        ):
+            assert caution in text, f'{name}: the empty-result caution is gone'
+            assert separate in text.replace('`', ''), f'{name}: no separate bill-source call'
+        for name, text in (('description', description), ('list_invoice_units', operation)):
+            plain = text.replace('`', '')
+            assert 'the aws api reference describes accounts as matching only' in plain, name
+            assert 'as of as_of' in plain, name
+
+    @pytest.mark.asyncio
     async def test_bill_source_accounts_are_described_as_billing_transfer(self):
         """The Rule field is defined as the AWS API reference defines it."""
         description = await _published_description()
@@ -624,8 +674,6 @@ class TestAccountsFilterScopeMatchesTheService:
             )
             == 2
         )
-        assert 'does not establish that the account belongs to no invoice' not in tools_source
         assert (
             'as the receiver, a linked (member) account, or a bill-source account.' in ops_source
         )
-        assert 'does not establish that the account belongs to no' not in ops_source
