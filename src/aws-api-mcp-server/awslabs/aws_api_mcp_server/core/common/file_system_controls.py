@@ -80,7 +80,10 @@ CUSTOM_FILE_PATH_ARGUMENTS = {
     'emr-containers': {'update-role-trust-policy': []},
     'gamelift': {'upload-build': ['--build-root'], 'get-game-session-log': ['--save-as']},
     'rds': {'generate-db-auth-token': []},
-    'servicecatalog': {'generate': ['--file-path']},
+    'servicecatalog': {
+        'generate product': ['--file-path'],
+        'generate provisioning-artifact': ['--file-path'],
+    },
     'deploy': {'push': ['--source'], 'register': [], 'deregister': []},
     'configservice': {'subscribe': [], 'get-status': []},
 }
@@ -207,16 +210,12 @@ def extract_file_paths_from_parameters(
     for param_name, param_value in parameters.items():
         # Check if this is a file path argument
         if param_name in file_path_args:
-            if isinstance(param_value, str) and not _is_remote_path(param_value):
+            # No remote-prefix skip: awscli opens these as local paths, and on POSIX
+            # 'arn:/..' or 'https://..' is an ordinary relative path.
+            if isinstance(param_value, str):
                 file_paths.append(param_value)
             elif isinstance(param_value, list):
-                file_paths.extend(
-                    [
-                        item
-                        for item in param_value
-                        if isinstance(item, str) and not _is_remote_path(item)
-                    ]
-                )
+                file_paths.extend([item for item in param_value if isinstance(item, str)])
 
         # Check if this is a blob argument (may have file:// or fileb:// prefix)
         elif param_name in blob_args:
@@ -235,8 +234,3 @@ def extract_file_paths_from_parameters(
                 )
 
     return file_paths
-
-
-def _is_remote_path(path: str) -> bool:
-    """Check if path is remote (S3, HTTP, etc.)."""
-    return path.startswith(('s3://', 'http://', 'https://', 'ftp://', 'arn:'))
