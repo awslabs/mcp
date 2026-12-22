@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import os
 import sys
 from .core.agent_scripts.manager import AGENT_SCRIPTS_MANAGER
@@ -354,7 +355,12 @@ async def call_aws_helper(
                 default_region_override=default_region,
             )
 
-        return interpret_command(
+        # interpret_command makes blocking boto3 calls that can take minutes
+        # (CloudTrail lookup-events, wide CloudWatch queries). Run it in a worker
+        # thread so a slow call does not stall the event loop, which would block
+        # every other request on the server, tools/list included.
+        return await asyncio.to_thread(
+            interpret_command,
             cli_command=cli_command,
             max_results=max_results,
             credentials=credentials,

@@ -1,7 +1,9 @@
+import asyncio
 import awslabs.aws_api_mcp_server.server as server_module
 import os
 import pytest
 import requests
+import threading
 from awslabs.aws_api_mcp_server.core.common.auth import ClientIdJWTVerifier
 from awslabs.aws_api_mcp_server.core.common.config import FileAccessMode, get_server_auth
 from awslabs.aws_api_mcp_server.core.common.errors import AwsApiMcpError
@@ -114,6 +116,55 @@ async def test_call_aws_success(
     assert result == [CallAWSResponse(cli_command='aws s3api list-buckets', response=mock_result)]
     mock_translate_cli_to_ir.assert_called_once_with('aws s3api list-buckets')
     mock_validate.assert_called_once_with(mock_ir)
+    mock_interpret.assert_called_once()
+
+
+@patch('awslabs.aws_api_mcp_server.server.DEFAULT_REGION', 'us-east-1')
+@patch('awslabs.aws_api_mcp_server.server.interpret_command')
+@patch('awslabs.aws_api_mcp_server.server.validate')
+@patch('awslabs.aws_api_mcp_server.server.translate_cli_to_ir')
+@patch('awslabs.aws_api_mcp_server.core.aws.service.is_operation_read_only')
+async def test_call_aws_slow_command_does_not_block_event_loop(
+    mock_is_operation_read_only,
+    mock_translate_cli_to_ir,
+    mock_validate,
+    mock_interpret,
+):
+    """A slow AWS call must not stall other coroutines on the event loop."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_interpret(**_kwargs):
+        started.set()
+        # Stands in for a blocking boto3 call that takes minutes.
+        assert release.wait(timeout=5)
+        return ProgramInterpretationResponse(
+            response=InterpretationResponse(error=None, json='{}', status_code=200),
+            metadata=None,
+            validation_failures=None,
+            missing_context_failures=None,
+            failed_constraints=None,
+        )
+
+    mock_interpret.side_effect = slow_interpret
+    mock_is_operation_read_only.return_value = True
+
+    mock_ir = MagicMock()
+    mock_ir.command.is_awscli_customization = False
+    mock_ir.command.is_help_operation = False
+    mock_translate_cli_to_ir.return_value = mock_ir
+    mock_validate.return_value = MagicMock(validation_failed=False)
+
+    call = asyncio.create_task(call_aws('aws cloudtrail lookup-events', DummyCtx()))
+
+    # Wait for the call to reach interpret_command. If it ran on the event loop,
+    # this coroutine would not resume until the call finished.
+    await asyncio.wait_for(asyncio.to_thread(started.wait, 5), timeout=5)
+    assert not call.done()
+
+    release.set()
+    result = await asyncio.wait_for(call, timeout=5)
+    assert result[0].error is None
     mock_interpret.assert_called_once()
 
 

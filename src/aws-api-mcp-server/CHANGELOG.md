@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A slow AWS call no longer blocks the whole server. `call_aws` used to run the blocking boto3 call on the event loop, so one long command (for example a CloudTrail `lookup-events` over a wide window) stalled every other request, `tools/list` included, until it returned. The call now runs in a worker thread, and each call creates its own boto3 `Session` because the default session is not thread-safe. AWS CLI customizations still run on the event loop, since they capture output through `redirect_stdout`, which is process-wide
 - Missing api calls for s3 customizations in static map (#4548)
 - Pass `AWS_API_MCP_ALLOWED_HOSTS` and `AWS_API_MCP_ALLOWED_ORIGINS` through to FastMCP's Host and Origin guard so the `streamable-http` transport no longer rejects every non-localhost `Host` header with `421 Misdirected Request`. The `fastmcp` floor is raised to `>=3.4.3`, the first release that accepts these arguments (#4507)
 
