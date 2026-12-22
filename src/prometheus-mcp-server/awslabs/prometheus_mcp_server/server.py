@@ -18,6 +18,7 @@ import argparse
 import boto3
 import json
 import os
+import re
 import requests
 import sys
 import time
@@ -137,6 +138,33 @@ class AWSCredentials:
             return False
 
 
+# PromQL string literals: double-quoted, single-quoted, and backtick raw strings. The
+# quoted forms allow backslash escapes; the raw form takes everything up to the next
+# backtick. https://prometheus.io/docs/prometheus/latest/querying/basics/#string-literals
+_PROMQL_STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`')
+
+
+def _promql_syntax_only(query: str) -> str:
+    """Return the query with the contents of its string literals blanked out.
+
+    The patterns in ``DANGEROUS_PATTERNS`` describe shell syntax, and a query carries
+    them as data as soon as it matches a label value: ``probe_success{instance="https://example.com"}``
+    (blackbox_exporter puts the target URL in ``instance``) and
+    ``node_filesystem_avail_bytes{mountpoint="/var/log"}`` are ordinary PromQL, and
+    neither reaches a shell. Scanning only the part of the query that is not a string
+    literal keeps the pattern check on the query syntax and lets those queries through.
+
+    An unterminated literal is left as it is, so a query that opens a string and never
+    closes it is still scanned in full.
+
+    This check is defence in depth on a path where the query is never executed: it
+    travels to the Prometheus API as HTTP parameters. If a future change ever hands
+    this text to a shell, blanking the literals would hide a pattern the shell would
+    run, so the literal contents have to be scanned again at that point.
+    """
+    return _PROMQL_STRING_LITERAL.sub('""', query)
+
+
 # Define dangerous patterns as a constant
 DANGEROUS_PATTERNS = [
     # Command injection attempts
@@ -196,6 +224,12 @@ class SecurityValidator:
             if not isinstance(value, str):
                 continue
 
+            # The query is PromQL, so it is scanned with its string literals blanked out
+            if key == 'query':
+                if not SecurityValidator.validate_query(value):
+                    return False
+                continue
+
             if not SecurityValidator.validate_string(value, f'parameter {key}'):
                 return False
 
@@ -211,7 +245,7 @@ class SecurityValidator:
         Returns:
             bool: True if the query is safe, False otherwise
         """
-        return SecurityValidator.validate_string(query, 'query pattern')
+        return SecurityValidator.validate_string(_promql_syntax_only(query), 'query pattern')
 
 
 class PrometheusClient:
