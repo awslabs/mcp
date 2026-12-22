@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from awslabs.aws_network_mcp_server.utils.aws_common import get_aws_client
+from awslabs.aws_network_mcp_server.utils.aws_common import (
+    get_all_network_routes,
+    get_aws_client,
+)
 from datetime import datetime
 from fastmcp.exceptions import ToolError
 from pydantic import Field
@@ -88,7 +91,8 @@ async def get_cwan_routes(
         'network_function_group': {},
     }
     if segment:
-        routes_response = nm_client.get_network_routes(
+        network_routes = get_all_network_routes(
+            nm_client,
             GlobalNetworkId=core_network['CoreNetwork']['GlobalNetworkId'],
             RouteTableIdentifier={
                 'CoreNetworkSegmentEdge': {
@@ -99,7 +103,7 @@ async def get_cwan_routes(
             },
         )
 
-        if not routes_response.get('NetworkRoutes'):
+        if not network_routes:
             result['segment'] = {
                 'name': segment,
                 'routes': 'No network routes found with the given parameters.',
@@ -115,12 +119,13 @@ async def get_cwan_routes(
                         'type': route.get('Type', '').lower(),
                         'state': route.get('State', '').lower(),
                     }
-                    for route in routes_response.get('NetworkRoutes', [])
+                    for route in network_routes
                 ],
             }
 
     if network_function_group:
-        routes_response = nm_client.get_network_routes(
+        network_routes = get_all_network_routes(
+            nm_client,
             GlobalNetworkId=core_network['CoreNetwork']['GlobalNetworkId'],
             RouteTableIdentifier={
                 'CoreNetworkNetworkFunctionGroup': {
@@ -131,7 +136,7 @@ async def get_cwan_routes(
             },
         )
 
-        if not routes_response.get('NetworkRoutes'):
+        if not network_routes:
             result['network_function_group'] = {
                 'name': network_function_group,
                 'routes': 'No network routes found with the given parameters.',
@@ -147,7 +152,7 @@ async def get_cwan_routes(
                         'type': route.get('Type', '').lower(),
                         'state': route.get('State', '').lower(),
                     }
-                    for route in routes_response.get('NetworkRoutes', [])
+                    for route in network_routes
                 ],
             }
 

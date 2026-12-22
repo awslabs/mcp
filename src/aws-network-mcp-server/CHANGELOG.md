@@ -10,3 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Initial project setup
+
+### Fixed
+
+- The Cloud WAN route tools (`get_all_cwan_routes`, `get_cwan_routes`) now
+  return every route in a route table. Both made a single `GetNetworkRoutes`
+  call, which returns one page and puts the rest behind `NextToken`, so a
+  route table larger than one page was reported as if it were the whole one.
