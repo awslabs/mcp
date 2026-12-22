@@ -394,18 +394,22 @@ async def _settle_statement(
 # --- Reading a result set ---
 
 
-async def _read_result(statement_id: str) -> dict:
+async def _read_result(statement_id: str, result_rows: int | None = None) -> dict:
     """Read a finished statement's result set, following the service's paging.
 
     GetStatementResult answers one page and a NextToken while records remain. Read once, a
     result longer than a page reached the caller as though it were the whole answer: rows were
     missing and `row_count` reported the page as the total, with nothing to say so.
 
-    A result over MAX_RESULT_ROWS is refused rather than returned whole or cut short; the first
-    page reports the whole result's size, so the refusal costs one page. The statement has run by
-    then, and the callers handle that as any failure after the statement: `_report_write_outcome`
-    outside a transaction, `_report_staged_statement` and `_forget_closed_transaction` inside
-    one, while `_begin_transaction` rolls back the transaction it was opening.
+    A result over MAX_RESULT_ROWS is refused rather than returned whole or cut short.
+    DescribeStatement already reports `ResultRows` when the size is known, so a known count
+    over the cap is refused before GetStatementResult. The Data API uses -1 when the size is
+    unknown, and a missing count is the same: those, and a count within the cap, still fetch,
+    and the first page's `TotalNumRows` and the rows counted remain the check. The statement
+    has run by then, and the callers handle that as any failure after the statement:
+    `_report_write_outcome` outside a transaction, `_report_staged_statement` and
+    `_forget_closed_transaction` inside one, while `_begin_transaction` rolls back the
+    transaction it was opening.
 
     The paging is bounded too, because a loop that never ends is worse than any answer: it
     holds the transaction's lock while it spins, so the name can never be reached again, and
@@ -421,6 +425,9 @@ async def _read_result(statement_id: str) -> dict:
 
     Args:
         statement_id: The statement whose result to read.
+        result_rows: `ResultRows` from DescribeStatement, or None when the caller has none.
+            A known count over the cap refuses before the first page is fetched. -1 means
+            the service does not know the size.
 
     Returns:
         The first page, with every page's records concatenated into `Records` and its
@@ -432,6 +439,10 @@ async def _read_result(statement_id: str) -> dict:
             a different number of rows than the service reported.
     """
     cap = max_result_rows()
+    # bool is an int subclass, and True would otherwise look like a one-row result.
+    if isinstance(result_rows, int) and not isinstance(result_rows, bool) and result_rows > cap:
+        raise _over_row_cap(cap, result_rows)
+
     data_client = client_manager.redshift_data_client()
     first = await asyncio.to_thread(data_client.get_statement_result, Id=statement_id)
 
@@ -486,9 +497,9 @@ def _over_row_cap(cap: int, total: int | None) -> ToolError:
 
     Args:
         cap: The configured MAX_RESULT_ROWS.
-        total: The result's size as the service reported it, or None when it did not. Quoted
-            only when over the cap; a refusal made on the rows counted would otherwise state a
-            size under the limit.
+        total: The result's size as the service reported it (`ResultRows` or `TotalNumRows`),
+            or None when it did not. Quoted only when over the cap; a refusal made on the rows
+            counted would otherwise state a size under the limit.
 
     Returns:
         The error to raise.
@@ -609,7 +620,7 @@ async def _execute_batch_for_statement(
     # Only fetch results when the statement produced a result set. SET and DDL do not, and
     # GetStatementResult answers ResourceNotFoundException for them.
     if caller_statement.get('HasResultSet'):
-        results_response = await _read_result(query_id)
+        results_response = await _read_result(query_id, caller_statement.get('ResultRows'))
     else:
         results_response = {'Records': [], 'ColumnMetadata': []}
 
@@ -1553,7 +1564,7 @@ async def _execute_statement_fallback_no_batch(
     if not settled.get('HasResultSet'):
         return {'Records': [], 'ColumnMetadata': []}, statement_id
 
-    return await _read_result(statement_id), statement_id
+    return await _read_result(statement_id, settled.get('ResultRows')), statement_id
 
 
 # --- Reading the caller's transaction parameters ---

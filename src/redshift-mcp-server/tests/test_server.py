@@ -14,11 +14,13 @@
 
 """Tests for the Redshift MCP Server tools."""
 
+import gc
 import math
 import pytest
 import re
 import sys
 import time
+import weakref
 from awslabs.redshift_mcp_server import clusters as clusters_module
 from awslabs.redshift_mcp_server import redshift as redshift_module
 from awslabs.redshift_mcp_server.clusters import resolve_cluster
@@ -1840,6 +1842,109 @@ class TestAnticipatedFailuresReachTheModel:
         defect = KeyError('Records')
         with pytest.raises(KeyError):
             _tool_failed('execute_query_tool', defect)
+
+
+class TestToolFailedDoesNotRetainTheFailingFrame:
+    """Regression cover for GH #5374: a failure must not keep the frames that raised it."""
+
+    def _alive_after(self, fail, expected):
+        """Whether an object from the failing frame is still alive after `_tool_failed`.
+
+        The exception is dropped before the check, so a live weakref means a cycle kept the
+        traceback, not that the test still holds the error. GC is off so only refcounting
+        can free it.
+        """
+
+        class Marker:
+            pass
+
+        def failing_frame():
+            held = Marker()
+            alive = weakref.ref(held)
+            try:
+                try:
+                    fail()
+                except Exception as error:
+                    _tool_failed('execute_query_tool', error)
+            except expected:
+                pass
+            return alive
+
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            return failing_frame()() is not None
+        finally:
+            if was_enabled:
+                gc.enable()
+
+    @pytest.mark.asyncio
+    async def test_a_result_refused_by_read_result_is_freed_without_a_collection(self, mocker):
+        """`raise error` left `_tool_failed`'s `error` pointing at the exception it raised.
+
+        The traceback then held that frame, the frame held the exception, and every earlier
+        frame stayed alive with it, including `_read_result` and the page it had parsed.
+        Reference counting never broke that cycle.
+        """
+        mocker.patch.object(redshift_module, 'max_result_rows', return_value=1)
+        client = mocker.Mock()
+        client.get_statement_result.return_value = {
+            'ColumnMetadata': [{'name': 'n'}],
+            'Records': [[{'longValue': 1}], [{'longValue': 2}]],
+            'TotalNumRows': 2,
+        }
+        mocker.patch(
+            'awslabs.redshift_mcp_server.redshift.client_manager.redshift_data_client',
+            return_value=client,
+        )
+
+        class Marker:
+            pass
+
+        async def failing_frame():
+            held = Marker()
+            alive = weakref.ref(held)
+            try:
+                try:
+                    await redshift_module._read_result('stmt-id')
+                except ToolError as error:
+                    _tool_failed('execute_query_tool', error)
+            except ToolError:
+                pass
+            return alive
+
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            alive = await failing_frame()
+            assert alive() is None
+        finally:
+            if was_enabled:
+                gc.enable()
+
+    def test_a_client_error_is_freed_without_a_collection(self):
+        """Wrapping a `ClientError` still has to drop `_tool_failed`'s hold on it."""
+
+        def fail():
+            raise ClientError(
+                {
+                    'Error': {
+                        'Code': 'ValidationException',
+                        'Message': 'endpoint is not available',
+                    }
+                },
+                'BatchExecuteStatement',
+            )
+
+        assert not self._alive_after(fail, ToolError)
+
+    def test_a_botocore_error_is_freed_without_a_collection(self):
+        """The same wrap covers a `BotoCoreError`, whose text the operator has to read."""
+
+        def fail():
+            raise NoRegionError()
+
+        assert not self._alive_after(fail, ToolError)
 
 
 class TestLogLevelNeverStopsTheServerStarting:
