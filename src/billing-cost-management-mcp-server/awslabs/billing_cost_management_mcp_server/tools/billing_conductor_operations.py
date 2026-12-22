@@ -34,7 +34,7 @@ from ..utilities.time_utils import timestamp_to_utc_iso_string
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from fastmcp import Context
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 # AWS Billing Conductor is a global service that operates in us-east-1
@@ -74,14 +74,14 @@ def _bc_page_spec(result_key: str) -> PageSpec:
 def _request_params(
     base: Optional[Dict[str, Any]] = None,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Build request parameters shared by the Billing Conductor list operations.
 
     Args:
         base: Required parameters of the operation (e.g. ``Arn``).
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional JSON string with filter criteria.
+        filters: Optional object or JSON string with filter criteria.
 
     Returns:
         Request parameters without the token or page size.
@@ -165,7 +165,7 @@ BC_LIST_BILLING_GROUPS = _bc_page_spec('BillingGroups')
 async def list_billing_groups(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -174,7 +174,7 @@ async def list_billing_groups(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional JSON string with filter criteria.
+        filters: Optional object or JSON string with filter criteria.
         max_items: Most billing groups to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -273,7 +273,7 @@ BC_LIST_ACCOUNT_ASSOCIATIONS = PageSpec(
 async def list_account_associations(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -282,7 +282,7 @@ async def list_account_associations(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional JSON string with filter criteria.
+        filters: Optional object or JSON string with filter criteria.
         max_items: Most linked accounts to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -349,7 +349,7 @@ BC_LIST_BILLING_GROUP_COST_REPORTS = _bc_page_spec('BillingGroupCostReports')
 async def list_billing_group_cost_reports(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -358,7 +358,7 @@ async def list_billing_group_cost_reports(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional JSON string with filter criteria.
+        filters: Optional object or JSON string with filter criteria.
         max_items: Most cost reports to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -417,8 +417,8 @@ BC_GET_BILLING_GROUP_COST_REPORT = PageSpec(
 async def get_billing_group_cost_report(
     ctx: Context,
     arn: str,
-    billing_period_range: Optional[str] = None,
-    group_by: Optional[str] = None,
+    billing_period_range: Optional[Union[str, Dict[str, Any]]] = None,
+    group_by: Optional[Union[str, List[str]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -427,8 +427,8 @@ async def get_billing_group_cost_report(
     Args:
         ctx: The MCP context object.
         arn: The billing group ARN.
-        billing_period_range: Optional JSON string with billing period range.
-        group_by: Optional JSON string with group by attributes.
+        billing_period_range: Optional object or JSON string with billing period range.
+        group_by: Optional list or JSON string of group by attributes.
         max_items: Most cost report results to return. None fetches every page. Pages hold 200
             to 300 results, so a max_items below 200 can return up to 200.
         next_token: Optional pagination token to continue from.
@@ -570,7 +570,7 @@ BC_LIST_CUSTOM_LINE_ITEMS = _bc_page_spec('CustomLineItems')
 async def list_custom_line_items(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -579,7 +579,7 @@ async def list_custom_line_items(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional JSON string with filter criteria.
+        filters: Optional object or JSON string with filter criteria.
         max_items: Most custom line items to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -618,7 +618,7 @@ BC_LIST_CUSTOM_LINE_ITEM_VERSIONS = _bc_page_spec('CustomLineItemVersions')
 async def list_custom_line_item_versions(
     ctx: Context,
     arn: str,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -627,7 +627,7 @@ async def list_custom_line_item_versions(
     Args:
         ctx: The MCP context object.
         arn: The custom line item ARN.
-        filters: Optional JSON string with filter criteria.
+        filters: Optional object or JSON string with filter criteria.
         max_items: Most versions to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -668,7 +668,7 @@ async def list_resources_associated_to_custom_line_item(
     ctx: Context,
     arn: str,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -678,7 +678,7 @@ async def list_resources_associated_to_custom_line_item(
         ctx: The MCP context object.
         arn: The custom line item ARN.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional JSON string with filter criteria.
+        filters: Optional object or JSON string with filter criteria.
         max_items: Most associated resources to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -856,7 +856,7 @@ BC_LIST_PRICING_RULES = _bc_page_spec('PricingRules')
 async def list_pricing_rules(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -865,7 +865,7 @@ async def list_pricing_rules(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional JSON string with filter criteria.
+        filters: Optional object or JSON string with filter criteria.
         max_items: Most pricing rules to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
@@ -904,7 +904,7 @@ BC_LIST_PRICING_PLANS = _bc_page_spec('PricingPlans')
 async def list_pricing_plans(
     ctx: Context,
     billing_period: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -913,7 +913,7 @@ async def list_pricing_plans(
     Args:
         ctx: The MCP context object.
         billing_period: Optional billing period in YYYY-MM format.
-        filters: Optional JSON string with filter criteria.
+        filters: Optional object or JSON string with filter criteria.
         max_items: Most pricing plans to return. None fetches every page.
         next_token: Optional pagination token to continue from.
 
