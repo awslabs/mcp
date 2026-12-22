@@ -18,6 +18,7 @@ import os
 import stat
 import sys
 from loguru import logger
+from pathlib import Path
 from typing import Optional
 
 
@@ -197,6 +198,88 @@ def validate_write_path(save_path: str, file_name: Optional[str] = None) -> str:
     return target
 
 
+def _open_download_directory(parent: int, name: str, flags: int) -> int:
+    """Open or create one physical directory relative to its open parent."""
+    try:
+        expected = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        try:
+            os.mkdir(name, dir_fd=parent)
+        except FileExistsError:
+            pass  # Another download may have created the same directory.
+        expected = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISDIR(expected.st_mode):
+        raise ValueError('Download parent must be a directory.')
+    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        if not expected.st_ino or not os.path.samestat(expected, os.fstat(fd)):
+            raise ValueError('Download directory changed while opening it.')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _check_download_file(info: os.stat_result) -> None:
+    """Only overwrite a regular file with a single directory entry."""
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('Download destination must resolve to a regular file.')
+    if info.st_nlink != 1:
+        raise ValueError('Download destination must have exactly one hard link.')
+
+
+def _open_download_file(parent: int, name: str, flags: int) -> int:
+    """Obtain the validated file descriptor without truncating an existing file."""
+    flags = (flags & ~os.O_TRUNC) | getattr(os, 'O_NOFOLLOW', 0) | os.O_NONBLOCK | os.O_NOCTTY
+    if flags & os.O_CREAT:
+        try:
+            # Exclusive creation never follows the final component.
+            return os.open(name, flags | os.O_EXCL, 0o666, dir_fd=parent)
+        except FileExistsError:
+            if flags & os.O_EXCL:
+                raise
+
+    expected = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    _check_download_file(expected)
+    fd = os.open(name, flags & ~os.O_CREAT, dir_fd=parent)
+    try:
+        actual = os.fstat(fd)
+        _check_download_file(actual)
+        if not expected.st_ino or not os.path.samestat(expected, actual):
+            raise ValueError('Download destination changed while opening it.')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def nofollow_opener(path: str, flags: int) -> int:
-    """Open a download for writing with O_NOFOLLOW when available."""
-    return os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0), 0o666)
+    """Open a canonical target returned by validate_write_path for a binary download."""
+    target = Path(path)
+    if not target.is_absolute() or '..' in target.parts or not target.name:
+        raise ValueError('Download destination must be a resolved absolute file path.')
+    if os.name == 'nt':
+        from awslabs.aws_transform_mcp_server._windows_download import open_download_file
+
+        fd = open_download_file(target)
+    else:
+        # Search permission suffices for a directory on systems with O_SEARCH or O_PATH.
+        access = getattr(os, 'O_SEARCH', getattr(os, 'O_PATH', os.O_RDONLY))
+        directory_flags = access | os.O_DIRECTORY | getattr(os, 'O_NOFOLLOW', 0)
+        parent = os.open(target.anchor, directory_flags)
+        try:
+            for name in target.parts[1:-1]:
+                child = _open_download_directory(parent, name, directory_flags)
+                os.close(parent)
+                parent = child
+            fd = _open_download_file(parent, target.name, flags)
+        finally:
+            os.close(parent)
+    try:
+        _check_download_file(os.fstat(fd))
+        if flags & os.O_TRUNC:
+            os.ftruncate(fd, 0)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
