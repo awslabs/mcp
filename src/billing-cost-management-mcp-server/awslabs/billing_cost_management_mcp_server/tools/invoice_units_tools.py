@@ -135,7 +135,7 @@ async def _invoice_units(
      - names: match invoice unit names
      - invoice_receivers: match the invoice unit's receiver account
      - bill_source_accounts: match a bill-source account
-     - accounts: matches invoice units where the account is the receiver, a linked (member) account, or a bill-source account (`Rule.BillSourceAccounts`). To match bill-source accounts only, use `bill_source_accounts`. An empty `accounts` result alone does not establish that the account belongs to no invoice unit: the AWS API reference describes `Accounts` as matching only the receiver and linked accounts, and a result shows only the definitions as of `as_of`. Before answering that an account is in no invoice unit, also check `bill_source_accounts` in a separate call: filters on different keys are ANDed, so passing both in one call can drop a unit that `accounts` alone returns.
+     - accounts: matches invoice units where the account is the receiver, a linked (member) account, or a bill-source account (`Rule.BillSourceAccounts`). To match bill-source accounts only, use `bill_source_accounts`. An empty `accounts` result alone does not establish that the account belongs to no invoice unit, and a result shows only the definitions as of `as_of`. Before answering that an account is in no invoice unit, also check `bill_source_accounts` in a separate call; filters on different keys are ANDed, so passing both in one call can drop a unit.
      - as_of: point-in-time UTC "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM:SS" (definitions as of that instant; defaults to current)
    Pagination:
      - max_items: total invoice units returned. If it is omitted, the tool fetches every page for """

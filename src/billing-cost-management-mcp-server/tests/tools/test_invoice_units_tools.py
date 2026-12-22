@@ -554,9 +554,9 @@ class TestAccountsFilterScopeMatchesTheService:
     linked accounts and its bill-source accounts (`Rule.BillSourceAccounts`).
     Earlier text named only the receiver and linked accounts and gave that
     as the reason an empty result is not conclusive. The caution stays,
-    because it holds either way: the AWS API reference still names only the
-    receiver and linked accounts, and a result covers one `as_of`. Its
-    reason no longer denies the bill-source match. `bill_source_accounts`
+    because it holds either way: a result covers one `as_of`, and a
+    separate `bill_source_accounts` call is a safe second check. Its reason
+    no longer denies the bill-source match. `bill_source_accounts`
     stays documented as the filter for bill-source accounts alone.
     """
 
@@ -623,11 +623,12 @@ class TestAccountsFilterScopeMatchesTheService:
 
         The caution is in the description, both router arg docs and the
         operation docstring. Each says to check `bill_source_accounts` in a
-        separate call, because both filters in one call are ANDed and can drop
-        a unit that `accounts` alone returns. Where the reason is given, it
+        separate call. The description and the operation docstring also say
+        why: both filters in one call are ANDed and can drop a unit. Where the reason is given, it
         holds whether or not the service matches bill sources under
-        `accounts`: the API reference names only the receiver and linked
-        accounts, and one call covers one `as_of`.
+        `accounts`: one call covers one `as_of`. The text does not cite the
+        API reference's narrower wording, which reads as a contradiction of
+        the bill-source match stated in the same bullet.
         """
         caution = 'alone does not establish that the account belongs to no invoice unit'
         separate = 'also check bill-source_accounts in a separate call'
@@ -642,11 +643,16 @@ class TestAccountsFilterScopeMatchesTheService:
             ('list_invoice_units', operation),
         ):
             assert caution in text, f'{name}: the empty-result caution is gone'
+            for clause in (
+                'describes accounts as matching only',
+                'matching only the receiver and',
+            ):
+                assert clause not in text.replace('`', ''), f'{name}: the narrower clause is back'
             assert separate in text.replace('`', ''), f'{name}: no separate bill-source call'
         for name, text in (('description', description), ('list_invoice_units', operation)):
             plain = text.replace('`', '')
-            assert 'the aws api reference describes accounts as matching only' in plain, name
             assert 'as of as_of' in plain, name
+            assert 'filters on different keys are anded' in plain, name
 
     @pytest.mark.asyncio
     async def test_bill_source_accounts_are_described_as_billing_transfer(self):
