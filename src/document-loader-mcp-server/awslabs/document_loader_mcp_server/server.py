@@ -15,6 +15,7 @@
 
 import asyncio
 import contextlib
+import errno
 import functools
 import ntpath
 import os
@@ -346,12 +347,43 @@ class LegacyOfficeConversionUnavailableError(RuntimeError):
     """Raised when a legacy .doc or .ppt file needs soffice, but conversion is off or soffice is missing."""
 
 
+_FILE_CHANGED_MESSAGE = 'Access denied: file changed while it was being opened'
+
+
+def _open_file_without_links(base_dir: Path, resolved_path: Path) -> int:
+    """Open a file under the base directory for reading without following links.
+
+    Walks from the base directory one component at a time, like
+    ``_open_output_dir_fd``, so a directory or file replaced by a symlink after
+    the path was resolved is refused rather than followed.
+    """
+    cloexec = getattr(os, 'O_CLOEXEC', 0)
+    # O_PATH (Linux) needs only search permission on each directory, as a plain open() does.
+    dir_flags = getattr(os, 'O_PATH', os.O_RDONLY) | os.O_DIRECTORY | cloexec
+    *parents, name = resolved_path.relative_to(base_dir).parts or ('.',)
+    dir_fd = os.open(base_dir, dir_flags)
+    try:
+        for part in parents:
+            next_fd = os.open(part, dir_flags | os.O_NOFOLLOW, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = next_fd
+        # O_NONBLOCK keeps a FIFO put in the file's place from blocking the open.
+        return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | cloexec, dir_fd=dir_fd)
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise PermissionError(_FILE_CHANGED_MESSAGE) from e
+        raise
+    finally:
+        os.close(dir_fd)
+
+
 def _open_inside_base_directory(file_path: str) -> BinaryIO:
     """Open ``file_path`` for reading after checking it again against the base directory.
 
     ``validate_file_path`` ran earlier, so the path could have been replaced by
     a link since. The path is resolved and checked again, and the opened file
-    must be the file at the resolved path, not a link put there in between.
+    must be the regular file at the resolved path. Where the OS supports it, no
+    link is followed anywhere below the base directory.
     """
     resolved_path = Path(file_path).resolve(strict=True)
     if not _is_within_base_directory(resolved_path):
@@ -360,14 +392,20 @@ def _open_inside_base_directory(file_path: str) -> BinaryIO:
             f'outside base directory {_get_base_directory()}'
         )
         raise PermissionError('Access denied: path outside allowed directory')
-    source = open(resolved_path, 'rb')
+    if _supports_fd_relative_writes():
+        fd = _open_file_without_links(_get_base_directory(), resolved_path)
+    else:
+        fd = os.open(resolved_path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
     try:
-        if not os.path.samestat(os.fstat(source.fileno()), os.lstat(resolved_path)):
-            raise PermissionError('Access denied: file changed while it was being opened')
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PermissionError('Access denied: not a regular file')
+        if not os.path.samestat(st, os.lstat(resolved_path)):
+            raise PermissionError(_FILE_CHANGED_MESSAGE)
+        return os.fdopen(fd, 'rb')
     except BaseException:
-        source.close()
+        os.close(fd)
         raise
-    return source
 
 
 def _copy_with_size_limit(source: BinaryIO, dest_path: str, max_bytes: int) -> None:
@@ -838,7 +876,8 @@ def _short_soffice_errors() -> Iterator[None]:
 # Settings written into each throwaway soffice profile before soffice starts, as
 # (configuration path, property, value). Macros never run, links to locations
 # that are not trusted are blocked, and Writer never updates links on load.
-# Impress has no link update setting.
+# Impress has no link update setting. DisableActiveContent is left out because it
+# also drops embedded charts, both from slide images and from converted .ppt files.
 _SOFFICE_PROFILE_SETTINGS = (
     ('/org.openoffice.Office.Common/Security/Scripting', 'DisableMacrosExecution', 'true'),
     ('/org.openoffice.Office.Common/Security/Scripting', 'MacroSecurityLevel', '3'),
@@ -1181,6 +1220,7 @@ def _extract_slides_sync(
     """Synchronous slide extraction for thread pool execution.
 
     Converts PPTX to PDF via soffice, then PDF pages to images via pdf2image.
+    soffice gets a private copy of the presentation, never the caller's path.
     For PDF input, converts pages to images directly.
 
     Slides are written only inside the resolved output directory, which must
@@ -1197,9 +1237,12 @@ def _extract_slides_sync(
         _check_cancelled(cancel)
         if suffix in {'.pptx', '.ppt'}:
             temp_dir = tempfile.mkdtemp(prefix='docloader_soffice_')
+            input_path = os.path.join(temp_dir, f'input{suffix}')
+            with _open_inside_base_directory(file_path) as source:
+                _copy_with_size_limit(source, input_path, _get_max_file_size())
             with _short_soffice_errors():
                 pdf_path = _convert_to_pdf_with_soffice(
-                    file_path, temp_dir, timeout_seconds, cancel
+                    input_path, temp_dir, timeout_seconds, cancel
                 )
         elif suffix == '.pdf':
             pdf_path = file_path
