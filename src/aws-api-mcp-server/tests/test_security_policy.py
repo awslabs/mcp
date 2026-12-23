@@ -991,10 +991,10 @@ def test_check_security_policy_denies_registry_login_commands_in_read_only_mode(
 ):
     """Registry login commands wrap a token-returning API call and are denied in read-only mode."""
     read_only_operations = ReadOnlyOperations({})
-    read_only_operations._known_readonly_operations = {service: ['GetAuthorizationToken']}
     ir = translate_cli_to_ir(cli_command)
 
     with patch.object(Path, 'exists', return_value=False):
         decision = check_security_policy(ir, read_only_operations, DummyCtx())
 
     assert decision == PolicyDecision.DENY
+    assert not read_only_operations.has(service, ir.command_metadata.operation_sdk_name)

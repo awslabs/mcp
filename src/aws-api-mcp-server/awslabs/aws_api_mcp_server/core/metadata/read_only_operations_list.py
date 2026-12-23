@@ -238,8 +238,6 @@ class ReadOnlyOperations(dict):
             'codeartifact': ['login'],
             'codecommit': ['credential-helper'],
             'datapipeline': ['list-runs'],
-            'ecr': ['get-login', 'get-login-password'],
-            'ecr-public': ['get-login-password'],
             'eks': ['get-token'],
             'emr': ['describe-cluster'],
             'gamelift': ['get-game-session-log'],
