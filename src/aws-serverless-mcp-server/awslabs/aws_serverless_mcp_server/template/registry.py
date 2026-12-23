@@ -89,11 +89,13 @@ def get_templates_path() -> str:
             'lib',
             python_version,
             'site-packages',
+            'awslabs',
             'aws_serverless_mcp_server',
+            'template',
             'templates',
         ),
         # 3. When installed globally
-        f'/usr/local/lib/{python_version}/site-packages/aws_serverless_mcp_server/templates',
+        f'/usr/local/lib/{python_version}/site-packages/awslabs/aws_serverless_mcp_server/template/templates',
         # 4. Check if there's a templates directory in the current working directory (least preferred)
         os.path.join(os.getcwd(), 'templates'),
     ]

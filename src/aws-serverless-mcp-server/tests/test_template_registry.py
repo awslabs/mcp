@@ -110,14 +110,54 @@ class TestTemplateRegistry:
         with patch.object(Path, 'exists', autospec=True, side_effect=fake_exists):
             get_templates_path()
 
+        expected_suffix = (
+            f'lib/{python_version}/site-packages/'
+            'awslabs/aws_serverless_mcp_server/template/templates'
+        )
         assert any(
-            python_version in p and 'aws_serverless_mcp_server' in p for p in checked_paths
+            p.endswith(f'/venv/{expected_suffix}') for p in checked_paths
         )
         assert not any('aws_lambda_mcp_server' in p for p in checked_paths)
         assert any(
-            p.endswith(f'/usr/local/lib/{python_version}/site-packages/aws_serverless_mcp_server/templates')
-            for p in checked_paths
+            p.endswith(f'/usr/local/{expected_suffix}') for p in checked_paths
         )
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_get_templates_path_finds_venv_site_packages_templates(self, tmp_path, monkeypatch):
+        """Test fallback resolves awslabs/aws_serverless_mcp_server/template/templates in venv."""
+        python_version = f'python{sys.version_info.major}.{sys.version_info.minor}'
+        venv_templates = (
+            tmp_path
+            / 'venv'
+            / 'lib'
+            / python_version
+            / 'site-packages'
+            / 'awslabs'
+            / 'aws_serverless_mcp_server'
+            / 'template'
+            / 'templates'
+        )
+        venv_templates.mkdir(parents=True)
+        (venv_templates / 'backend-default.j2').write_text('# template', encoding='utf-8')
+
+        monkeypatch.chdir(tmp_path)
+        real_exists = Path.exists
+        primary_path = Path(
+            os.path.join(
+                os.path.dirname(sys.modules['awslabs.aws_serverless_mcp_server.template.registry'].__file__),
+                'templates',
+            )
+        )
+
+        def fake_exists(self):
+            if self == primary_path:
+                return False
+            return real_exists(self)
+
+        with patch.object(Path, 'exists', autospec=True, side_effect=fake_exists):
+            found = get_templates_path()
+
+        assert Path(found) == venv_templates
 
     @pytest.mark.asyncio
     async def test_get_template_for_deployment_with_framework(self):
