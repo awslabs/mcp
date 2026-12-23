@@ -293,6 +293,7 @@ class CloudWatchAlarmsTools:
                 StartDate=start_time_dt,
                 EndDate=end_time_dt,
                 HistoryItemType=history_item_type,
+                AlarmTypes=['CompositeAlarm', 'MetricAlarm'],
                 PaginationConfig={'MaxItems': max_items + 1},
             )
 
@@ -354,6 +355,8 @@ class CloudWatchAlarmsTools:
 
     def _transform_metric_alarm(self, alarm: Dict[str, Any]) -> MetricAlarmSummary:
         """Transform AWS SDK metric alarm to summary model."""
+        alarm = self._with_metric_fields(alarm)
+
         # Extract key dimensions only
         dimensions = []
         for dim in alarm.get('Dimensions', []):
@@ -367,10 +370,37 @@ class CloudWatchAlarmsTools:
             metric_name=alarm.get('MetricName', ''),
             namespace=alarm.get('Namespace', ''),
             dimensions=dimensions,
-            threshold=float(alarm.get('Threshold', 0)),
+            threshold=alarm.get('Threshold'),
             comparison_operator=alarm.get('ComparisonOperator', ''),
             state_updated_timestamp=alarm.get('StateUpdatedTimestamp', datetime.now()),
         )
+
+    def _with_metric_fields(self, alarm: Dict[str, Any]) -> Dict[str, Any]:
+        """Fill the single-metric fields of an alarm defined through a Metrics array."""
+        queries = alarm.get('Metrics')
+        if not queries:
+            return alarm
+
+        watched = [
+            q
+            for q in queries
+            if q.get('ReturnData', True) and q.get('Id') != alarm.get('ThresholdMetricId')
+        ]
+        stat = watched[0].get('MetricStat') if len(watched) == 1 else None
+        if stat:
+            metric = stat.get('Metric', {})
+            return {
+                **alarm,
+                'MetricName': metric.get('MetricName', ''),
+                'Namespace': metric.get('Namespace', ''),
+                'Dimensions': metric.get('Dimensions', []),
+                'Period': stat.get('Period'),
+                'Statistic': stat.get('Stat'),
+            }
+
+        # A math expression has no single metric; its window follows the longest input period
+        periods = [q.get('MetricStat', {}).get('Period') or q.get('Period') for q in queries]
+        return {**alarm, 'Period': max(filter(None, periods), default=None)}
 
     def _transform_composite_alarm(self, alarm: Dict[str, Any]) -> CompositeAlarmSummary:
         """Transform AWS SDK composite alarm to summary model."""
@@ -408,7 +438,7 @@ class CloudWatchAlarmsTools:
 
             # Process metric alarm
             if metric_alarms:
-                alarm = metric_alarms[0]
+                alarm = self._with_metric_fields(metric_alarms[0])
 
                 # Extract dimensions
                 dimensions = []
@@ -426,8 +456,8 @@ class CloudWatchAlarmsTools:
                     threshold=alarm.get('Threshold'),
                     comparison_operator=alarm.get('ComparisonOperator', ''),
                     evaluation_periods=alarm.get('EvaluationPeriods', 1),
-                    period=alarm.get('Period', 300),
-                    statistic=alarm.get('Statistic', ''),
+                    period=alarm.get('Period'),
+                    statistic=alarm.get('Statistic') or alarm.get('ExtendedStatistic', ''),
                 )
 
             # Process composite alarm
@@ -667,29 +697,20 @@ class CloudWatchAlarmsTools:
             if not alarm_rule:
                 return []
 
-            # Simple regex-based parsing to extract alarm names
-            # Composite alarm rules typically contain alarm names in quotes or as identifiers
             import re
 
-            # Pattern to match alarm names in various formats:
-            # - Quoted names: "alarm-name"
-            # - ALARM() function: ALARM("alarm-name")
-            # - Direct references: alarm-name (without spaces)
-            patterns = [
-                r'ALARM\("([^"]+)"\)',  # ALARM("alarm-name")
-                r'"([^"]+)"',  # "alarm-name"
-                r'ALARM\(([^)]+)\)',  # ALARM(alarm-name) without quotes
-            ]
+            # One pass, so parentheses and function names inside a quoted name stay part of it
+            pattern = r'"([^"]+)"|\b(?:ALARM|OK|INSUFFICIENT_DATA)\s*\(\s*([^"()]+?)\s*\)'
 
             component_alarms = set()  # Use set to avoid duplicates
 
-            for pattern in patterns:
-                matches = re.findall(pattern, alarm_rule)
-                for match in matches:
-                    # Clean up the alarm name
-                    alarm_name = match.strip().strip('"').strip("'")
-                    if alarm_name:
-                        component_alarms.add(alarm_name)
+            for quoted, unquoted in re.findall(pattern, alarm_rule):
+                # DescribeAlarms takes names, while a rule may reference an alarm by ARN
+                alarm_name = (quoted or unquoted).strip().strip("'")
+                if alarm_name.startswith('arn:'):
+                    alarm_name = alarm_name.split(':alarm:', 1)[-1]
+                if alarm_name:
+                    component_alarms.add(alarm_name)
 
             result = list(component_alarms)
             logger.info(f'Parsed {len(result)} component alarms from rule: {result}')
