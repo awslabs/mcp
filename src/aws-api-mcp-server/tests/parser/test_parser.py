@@ -293,9 +293,9 @@ def test_does_not_crash_on_parameter_without_value(command):
     'command, error, params',
     [
         (
-            'aws dynamodb scan --table-name a --scan-filter <',
+            'aws dynamodb scan --table-name a --scan-filter !',
             ShortHandParserError,
-            ('--scan-filter', "Expected: '=', received: '<' for input:\n"),
+            ('--scan-filter', "Expected: '=', received: '!' for input:\n"),
         ),
     ],
 )
