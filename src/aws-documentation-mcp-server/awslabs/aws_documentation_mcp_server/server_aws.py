@@ -44,7 +44,8 @@ from awslabs.aws_documentation_mcp_server.util import (
     to_html_page_url,
 )
 from loguru import logger
-from mcp.server.mcpserver import Context, MCPServer
+from awslabs.aws_documentation_mcp_server.strict_args import StrictMCPServer
+from mcp.server.mcpserver import Context
 from pydantic import BaseModel, Field, ValidationError
 from typing import Any, Dict, List, Optional, Type, TypeVar
 
@@ -83,7 +84,7 @@ SEARCH_TERM_DOMAIN_MODIFIERS = [
 ]
 
 
-mcp = MCPServer(
+mcp = StrictMCPServer(
     'awslabs.aws-documentation-mcp-server',
     instructions="""
     # AWS Documentation MCP Server
