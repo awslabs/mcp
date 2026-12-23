@@ -201,7 +201,7 @@ async def cache_add(key: str, value: Any, expire: Optional[int] = None) -> str:
 
     try:
         client = MemcachedConnectionManager.get_connection()
-        if client.add(key, value, expire=expire):
+        if client.add(key, value, expire=expire, noreply=False):
             expiry_msg = f' with {expire}s expiry' if expire else ''
             return f"Successfully added key '{key}'{expiry_msg}"
         return f"Key '{key}' already exists"

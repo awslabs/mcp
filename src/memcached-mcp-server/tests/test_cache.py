@@ -220,7 +220,16 @@ async def test_cache_add_success(mock_client):
     mock_client.add.return_value = True
     result = await cache.cache_add('test_key', 'test_value')
     assert result == "Successfully added key 'test_key'"
-    mock_client.add.assert_called_once_with('test_key', 'test_value', expire=None)
+    mock_client.add.assert_called_once_with('test_key', 'test_value', expire=None, noreply=False)
+
+
+@pytest.mark.asyncio
+async def test_cache_add_with_expiry(mock_client):
+    """Test add operation with expiry."""
+    mock_client.add.return_value = True
+    result = await cache.cache_add('test_key', 'test_value', expire=60)
+    assert result == "Successfully added key 'test_key' with 60s expiry"
+    mock_client.add.assert_called_once_with('test_key', 'test_value', expire=60, noreply=False)
 
 
 @pytest.mark.asyncio
@@ -229,6 +238,7 @@ async def test_cache_add_exists(mock_client):
     mock_client.add.return_value = False
     result = await cache.cache_add('test_key', 'test_value')
     assert result == "Key 'test_key' already exists"
+    mock_client.add.assert_called_once_with('test_key', 'test_value', expire=None, noreply=False)
 
 
 @pytest.mark.asyncio
