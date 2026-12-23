@@ -310,8 +310,12 @@ def _is_pdf_password_error(error: Exception) -> bool:
 
 
 def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> str:
-    """Synchronous PDF text extraction for thread pool execution."""
+    """Synchronous PDF text extraction for thread pool execution.
+
+    Raises ValueError if no page has any text, as in a scanned PDF.
+    """
     text_content = ''
+    has_text = False
     try:
         opened = pdfplumber.open(file_path)
     except Exception as e:
@@ -327,6 +331,12 @@ def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None
             page_text = page.extract_text()
             if page_text:
                 text_content += page_text
+                has_text = has_text or not page_text.isspace()
+    if not has_text:
+        raise ValueError(
+            'no text found in the PDF, so it may be a scan. Use extract_slides_as_images to '
+            'save its pages as images, then read_image to view them.'
+        )
     return text_content.strip()
 
 
