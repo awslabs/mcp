@@ -31,7 +31,9 @@ class MetricAlarmSummary(BaseModel):
     dimensions: List[Dict[str, str]] = Field(
         default_factory=list, description='Key dimensions for the metric'
     )
-    threshold: float = Field(..., description='Threshold value for the alarm')
+    threshold: float | None = Field(
+        default=None, description='Threshold value for the alarm, if it has a static one'
+    )
     comparison_operator: str = Field(..., description='Comparison operator used')
     state_updated_timestamp: datetime = Field(
         ..., description='When the alarm state was last updated'

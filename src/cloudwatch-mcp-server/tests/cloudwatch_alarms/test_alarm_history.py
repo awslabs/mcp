@@ -473,3 +473,181 @@ class TestAlarmHistoryEdgeCases:
                 result.alarm_description is not None
                 and 'not found' in result.alarm_description.lower()
             )
+
+
+@pytest.fixture
+def alarms_client():
+    """CloudWatch client mock shared by the alarm configuration tests."""
+    with patch('awslabs.cloudwatch_mcp_server.aws_common.Session') as mock_session:
+        client = Mock()
+        mock_session.return_value.client.return_value = client
+        yield client
+
+
+def _serve_alarms(client, metric=(), composite=(), history=()):
+    """Answer DescribeAlarms by name and DescribeAlarmHistory by the requested alarm types."""
+
+    def describe_alarms(AlarmNames, AlarmTypes):
+        return {
+            'MetricAlarms': [a for a in metric if a['AlarmName'] in AlarmNames],
+            'CompositeAlarms': [a for a in composite if a['AlarmName'] in AlarmNames],
+        }
+
+    def paginate(**kwargs):
+        if 'StateValue' in kwargs:
+            return [{'MetricAlarms': list(metric), 'CompositeAlarms': list(composite)}]
+        types = kwargs.get('AlarmTypes', ['MetricAlarm'])
+        return [{'AlarmHistoryItems': [i for i in history if i['AlarmType'] in types]}]
+
+    client.describe_alarms.side_effect = describe_alarms
+    client.get_paginator.return_value.paginate.side_effect = paginate
+
+
+def _to_alarm_item(alarm_name, alarm_type):
+    return {
+        'AlarmName': alarm_name,
+        'AlarmType': alarm_type,
+        'Timestamp': datetime(2025, 6, 20, 10, 0, 0),
+        'HistoryItemType': 'StateUpdate',
+        'HistorySummary': 'Alarm updated from OK to ALARM',
+        'HistoryData': json.dumps({'newState': {'stateValue': 'ALARM'}}),
+    }
+
+
+def _metric_query(query_id, period, return_data):
+    return {
+        'Id': query_id,
+        'MetricStat': {
+            'Metric': {
+                'Namespace': 'AWS/EC2',
+                'MetricName': 'CPUUtilization',
+                'Dimensions': [{'Name': 'InstanceId', 'Value': 'i-1'}],
+            },
+            'Period': period,
+            'Stat': 'p99',
+        },
+        'ReturnData': return_data,
+    }
+
+
+class TestAlarmConfiguration:
+    """Alarm shapes that do not carry top-level single-metric fields."""
+
+    async def test_composite_alarm_history_is_returned(
+        self, mock_context, alarms_client, sample_composite_alarm
+    ):
+        """DescribeAlarmHistory returns only metric alarms unless AlarmTypes asks for more."""
+        _serve_alarms(
+            alarms_client,
+            composite=[sample_composite_alarm],
+            history=[_to_alarm_item('composite-alarm', 'CompositeAlarm')],
+        )
+
+        result = await CloudWatchAlarmsTools().get_alarm_history(
+            ctx=mock_context, alarm_name='composite-alarm'
+        )
+
+        assert isinstance(result, AlarmHistoryResponse)
+        assert [item.new_state for item in result.history_items] == ['ALARM']
+        assert len(result.time_range_suggestions) == 1
+
+    @pytest.mark.parametrize(
+        'rule,expected',
+        [
+            ('ALARM(cpu) AND OK(net) OR INSUFFICIENT_DATA(disk)', ['cpu', 'disk', 'net']),
+            ('ALARM("CPU (prod)") AND NOT OK(disk)', ['CPU (prod)', 'disk']),
+            ('OK( "a b" ) OR FALSE OR ALARM( c )', ['a b', 'c']),
+            ('ALARM(my alarm) OR OK( other one )', ['my alarm', 'other one']),
+            ('ALARM("OK(not-a-child)")', ['OK(not-a-child)']),
+            (
+                'ALARM("arn:aws:cloudwatch:us-east-1:123456789012:alarm:cpu") OR '
+                'OK(arn:aws:cloudwatch:us-east-1:123456789012:alarm:net)',
+                ['cpu', 'net'],
+            ),
+        ],
+    )
+    async def test_composite_rule_components(self, mock_context, alarms_client, rule, expected):
+        """Every state function, quoted or not, names a component alarm."""
+        _serve_alarms(
+            alarms_client,
+            composite=[{'AlarmName': 'parent', 'StateValue': 'ALARM', 'AlarmRule': rule}],
+        )
+
+        result = await CloudWatchAlarmsTools().get_alarm_history(
+            ctx=mock_context, alarm_name='parent', include_component_alarms=True
+        )
+
+        assert isinstance(result, CompositeAlarmComponentResponse)
+        assert sorted(result.component_alarms) == expected
+
+    async def test_anomaly_detection_alarm(self, mock_context, alarms_client):
+        """An anomaly alarm has no Threshold and describes its metric under Metrics."""
+        alarm = {
+            'AlarmName': 'anomaly',
+            'StateValue': 'ALARM',
+            'ComparisonOperator': 'GreaterThanUpperThreshold',
+            'EvaluationPeriods': 3,
+            'ThresholdMetricId': 'band',
+            'Metrics': [
+                _metric_query('m1', 3600, True),
+                {'Id': 'band', 'Expression': 'ANOMALY_DETECTION_BAND(m1, 2)', 'ReturnData': True},
+            ],
+        }
+        _serve_alarms(
+            alarms_client, metric=[alarm], history=[_to_alarm_item('anomaly', 'MetricAlarm')]
+        )
+        tools = CloudWatchAlarmsTools()
+
+        summary = (await tools.get_active_alarms(ctx=mock_context)).metric_alarms[0]
+        history = await tools.get_alarm_history(ctx=mock_context, alarm_name='anomaly')
+
+        assert isinstance(history, AlarmHistoryResponse)
+        assert summary.threshold is None
+        assert (summary.namespace, summary.metric_name) == ('AWS/EC2', 'CPUUtilization')
+        assert summary.dimensions == [{'Name': 'InstanceId', 'Value': 'i-1'}]
+        details = history.alarm_details
+        assert (details.metric_name, details.period, details.statistic) == (
+            'CPUUtilization',
+            3600,
+            'p99',
+        )
+        assert details.dimensions == [{'InstanceId': 'i-1'}]
+        suggestion = history.time_range_suggestions[0]
+        assert suggestion.start_time == datetime(2025, 6, 19, 19, 0, 0)
+
+    async def test_metric_math_alarm_period(self, mock_context, alarms_client):
+        """A math alarm names no single metric, and its period comes from its input metrics."""
+        alarm = {
+            'AlarmName': 'math',
+            'StateValue': 'ALARM',
+            'Threshold': 5.0,
+            'EvaluationPeriods': 1,
+            'Metrics': [
+                {'Id': 'e1', 'Expression': 'm1 * 2', 'ReturnData': True},
+                _metric_query('m1', 900, False),
+            ],
+        }
+        _serve_alarms(alarms_client, metric=[alarm])
+        tools = CloudWatchAlarmsTools()
+
+        summary = (await tools.get_active_alarms(ctx=mock_context)).metric_alarms[0]
+        history = await tools.get_alarm_history(ctx=mock_context, alarm_name='math')
+
+        assert isinstance(history, AlarmHistoryResponse)
+        assert summary.threshold == 5.0
+        assert not summary.metric_name
+        assert history.alarm_details.period == 900
+        assert not history.alarm_details.metric_name
+
+    async def test_percentile_statistic(self, mock_context, alarms_client, sample_metric_alarm):
+        """Percentile alarms carry ExtendedStatistic instead of Statistic."""
+        alarm = {**sample_metric_alarm, 'ExtendedStatistic': 'p99'}
+        del alarm['Statistic']
+        _serve_alarms(alarms_client, metric=[alarm])
+
+        result = await CloudWatchAlarmsTools().get_alarm_history(
+            ctx=mock_context, alarm_name='test-alarm'
+        )
+
+        assert isinstance(result, AlarmHistoryResponse)
+        assert result.alarm_details.statistic == 'p99'
