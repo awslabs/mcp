@@ -180,9 +180,13 @@ class TestConnectToDatabase:
 class TestCreateCluster:
     """Tests for create_cluster."""
 
+    @patch('awslabs.mysql_mcp_server.server.readonly_query', False)
+    @patch('awslabs.mysql_mcp_server.server.async_job_status', {})
     @patch('awslabs.mysql_mcp_server.server.threading.Thread')
     def test_returns_pending_status(self, mock_thread_cls):
-        """Should return pending status with job_id."""
+        """With --allow_write_query, should return pending status with job_id."""
+        from awslabs.mysql_mcp_server.server import async_job_status
+
         mock_thread = MagicMock()
         mock_thread_cls.return_value = mock_thread
 
@@ -197,7 +201,31 @@ class TestCreateCluster:
         assert parsed['status'] == 'Pending'
         assert 'job_id' in parsed
         assert parsed['cluster_identifier'] == 'new-cluster'
+        assert async_job_status[parsed['job_id']]['state'] == 'pending'
         mock_thread.start.assert_called_once()
+
+    @patch('awslabs.mysql_mcp_server.server.readonly_query', True)
+    @patch('awslabs.mysql_mcp_server.server.async_job_status', {'job-1': {'state': 'pending'}})
+    @patch('boto3.client')
+    @patch('awslabs.mysql_mcp_server.server.threading.Thread')
+    def test_rejected_in_readonly_mode(self, mock_thread_cls, mock_boto3_client):
+        """Without --allow_write_query, should return an error and start nothing."""
+        from awslabs.mysql_mcp_server.server import (
+            async_job_status,
+            write_query_prohibited_key,
+        )
+
+        result = create_cluster(
+            region='us-east-1',
+            cluster_identifier='new-cluster',
+            database='testdb',
+            engine_version='8.0',
+        )
+
+        assert json.loads(result) == {'error': write_query_prohibited_key}
+        mock_thread_cls.assert_not_called()
+        mock_boto3_client.assert_not_called()
+        assert async_job_status == {'job-1': {'state': 'pending'}}
 
 
 class TestCreateClusterWorker:

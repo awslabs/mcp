@@ -166,3 +166,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as MySQL `/*! ... */` (the marker check is case-insensitive), rejects
   statements made only of block comments, and applies the read-only setting
   at session scope.
+- `create_cluster` now requires `--allow_write_query`, like other write
+  operations. The README now lists the IAM permissions `create_cluster` needs.
