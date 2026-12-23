@@ -891,6 +891,39 @@ class TestK8sApisOperations:
                 assert events[1]['reporting_component'] == 'kubelet'
                 assert events[1]['type'] == 'Normal'
 
+    def test_get_events_reads_events_api_fields(self):
+        """Test get_events falls back to eventTime, series and reportingComponent."""
+        with (
+            patch('kubernetes.client'),
+            patch('kubernetes.dynamic') as mock_dynamic,
+            patch('tempfile.NamedTemporaryFile'),
+            patch('os.path.exists', return_value=True),
+            patch('os.unlink'),
+        ):
+            mock_event_item = MagicMock()
+            mock_event_item.to_dict.return_value = {
+                'eventTime': '2026-12-10T09:14:03.512345Z',
+                'firstTimestamp': None,
+                'lastTimestamp': None,
+                'series': {'count': 42, 'lastObservedTime': '2026-12-10T09:55:41.000000Z'},
+                'message': '0/3 nodes are available: 3 Insufficient cpu.',
+                'reason': 'FailedScheduling',
+                'source': {},
+                'reportingComponent': 'default-scheduler',
+                'type': 'Warning',
+            }
+            mock_resource = mock_dynamic.DynamicClient.return_value.resources.get.return_value
+            mock_resource.get.return_value.items = [mock_event_item]
+
+            ca_data = base64.b64encode(b'test-ca-data').decode('utf-8')
+            apis = K8sApis('https://test-endpoint', 'test-token', ca_data)
+            events = apis.get_events(kind='Pod', name='web-0', namespace='default')
+
+            assert events[0]['first_timestamp'] == '2026-12-10T09:14:03.512345Z'
+            assert events[0]['last_timestamp'] == '2026-12-10T09:55:41.000000Z'
+            assert events[0]['count'] == 42
+            assert events[0]['reporting_component'] == 'default-scheduler'
+
     def test_get_events_implementation_all_namespaces(self):
         """Test the actual implementation of get_events method without namespace."""
         # Mock the kubernetes dynamic client
