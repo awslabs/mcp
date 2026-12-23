@@ -86,7 +86,8 @@ class RabbitMQAdmin:
     def get_queue_info(self, queue: str, vhost: str = '/') -> dict:
         """Get detailed information about a specific queue."""
         vhost_encoded = quote(vhost, safe='')
-        response = self._make_request('GET', f'queues/{vhost_encoded}/{queue}')
+        queue_encoded = _encode_path_segment(queue, 'Queue name')
+        response = self._make_request('GET', f'queues/{vhost_encoded}/{queue_encoded}')
         return response.json()
 
     def delete_queue(self, queue: str, vhost: str = '/') -> None:
@@ -104,7 +105,8 @@ class RabbitMQAdmin:
     def get_exchange_info(self, exchange: str, vhost: str = '/') -> dict:
         """Get detailed information about a specific exchange."""
         vhost_encoded = quote(vhost, safe='')
-        response = self._make_request('GET', f'exchanges/{vhost_encoded}/{exchange}')
+        exchange_encoded = _encode_path_segment(exchange, 'Exchange name')
+        response = self._make_request('GET', f'exchanges/{vhost_encoded}/{exchange_encoded}')
         return response.json()
 
     def delete_exchange(self, exchange: str, vhost: str = '/') -> None:
