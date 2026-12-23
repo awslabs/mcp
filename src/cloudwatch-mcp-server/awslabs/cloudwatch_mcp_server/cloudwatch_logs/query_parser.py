@@ -50,15 +50,26 @@ class FieldUsage:
 # Regex patterns
 # ---------------------------------------------------------------------------
 # CWLI/PPL patterns
-_FILTER_EQUALITY_RE = re.compile(r'(?:filter|filterIndex)\s+(\w[\w.]*)\s*=\s*', re.IGNORECASE)
-_FILTER_AND_EQUALITY_RE = re.compile(r'(?:and|or)\s+(\w[\w.]*)\s*=\s*', re.IGNORECASE)
-_FILTER_IN_RE = re.compile(r'(?:filter|filterIndex)\s+(\w[\w.]*)\s+(?:in|IN)\s*\[', re.IGNORECASE)
-_FILTER_NON_EQUALITY_RE = re.compile(
-    r'filter\s+(\w[\w.]*)\s+(?:like|not\s+like|!=|<|>|<=|>=)', re.IGNORECASE
+_AND_OR = r'\band\b|\bor\b'
+# Opening parentheses, optionally negated, between a keyword and its field
+_OPEN = r'\s*(?:(?:\bnot\b\s*)?\(\s*)*'
+_EQUALS = r'(\w[\w.]*)\s*=(?!~)\s*'
+_IN = r'(\w[\w.]*)\s+in\s*\['
+_NON_EQUALS = r'(\w[\w.]*)(?:\s*(?:!=|<=|>=|<|>|=~)|\s+(?:like|not\s+like)\b)'
+
+_FILTER_EQUALITY_RE = re.compile(
+    rf'(?:filterIndex|filter)\b{_OPEN}(?<![\w.]){_EQUALS}', re.IGNORECASE
 )
-_FIELDS_RE = re.compile(r'fields\s+(.*?)(?:\||$)', re.IGNORECASE)
+_FILTER_AND_EQUALITY_RE = re.compile(rf'(?:{_AND_OR}){_OPEN}(?<![\w.]){_EQUALS}', re.IGNORECASE)
+_FILTER_IN_RE = re.compile(
+    rf'(?:filterIndex\b|filter\b|{_AND_OR}){_OPEN}(?<![\w.]){_IN}', re.IGNORECASE
+)
+_FILTER_NON_EQUALITY_RE = re.compile(
+    rf'(?:filter\b|{_AND_OR}){_OPEN}(?<![\w.]){_NON_EQUALS}', re.IGNORECASE
+)
+_FIELDS_RE = re.compile(r'fields\s+([^|]*)', re.IGNORECASE)
 _STATS_BY_RE = re.compile(
-    r'(?:stats|count|sum|avg|min|max|count_distinct|pct)\s*\(.*?\)\s*(?:as\s+\w+[\s,]*)?\s*by\s+(.*?)(?:\||$)',
+    r'(?:stats|count|sum|avg|min|max|count_distinct|pct)\s*\([^|]*?\)\s*(?:as\s+\w+[\s,]*)?\s*by\s+([^|]*)',
     re.IGNORECASE,
 )
 _SORT_RE = re.compile(r'sort\s+(\w[\w.]*)', re.IGNORECASE)
@@ -73,15 +84,34 @@ _SQL_WHERE_NON_EQ_RE = re.compile(
 )
 _SQL_SELECT_RE = re.compile(r'SELECT\s+(.*?)\s+FROM\b', re.IGNORECASE | re.DOTALL)
 _SQL_GROUP_BY_RE = re.compile(
-    r'GROUP\s+BY\s+(.*?)(?:\s+HAVING|\s+ORDER|\s+LIMIT|$)', re.IGNORECASE
+    r'GROUP\s+BY\s+(.*?)(?:\s+HAVING|\s+ORDER|\s+LIMIT|$)', re.IGNORECASE | re.DOTALL
 )
-_SQL_ORDER_BY_RE = re.compile(r'ORDER\s+BY\s+(.*?)(?:\s+LIMIT|$)', re.IGNORECASE)
+_SQL_ORDER_BY_RE = re.compile(r'ORDER\s+BY\s+(.*?)(?:\s+LIMIT|$)', re.IGNORECASE | re.DOTALL)
 _SQL_FILTERINDEX_RE = re.compile(r"filterIndex\s*\(\s*'(\w[\w.]*)'\s*=\s*", re.IGNORECASE)
 
 # PPL patterns
-_PPL_WHERE_EQUALITY_RE = re.compile(r'\bwhere\s+(\w[\w.]*)\s*=\s*', re.IGNORECASE)
-_PPL_WHERE_IN_RE = re.compile(r'\bwhere\s+(\w[\w.]*)\s+IN\s*\[', re.IGNORECASE)
-_PPL_WHERE_NON_EQ_RE = re.compile(r'\bwhere\s+(\w[\w.]*)\s+(?:like|!=|<|>|<=|>=)', re.IGNORECASE)
+_PPL_WHERE_EQUALITY_RE = re.compile(rf'\bwhere\b{_OPEN}(?<![\w.]){_EQUALS}', re.IGNORECASE)
+_PPL_WHERE_IN_RE = re.compile(rf'(?:\bwhere\b|{_AND_OR}){_OPEN}(?<![\w.]){_IN}', re.IGNORECASE)
+_PPL_WHERE_NON_EQ_RE = re.compile(
+    rf'(?:\bwhere\b|{_AND_OR}){_OPEN}(?<![\w.]){_NON_EQUALS}', re.IGNORECASE
+)
+
+# Alias definitions; only parse takes a comma separated list after 'as'
+_ALIAS_RE = re.compile(r'\bas\s+`?(\w[\w.]*)', re.IGNORECASE)
+_PARSE_ALIASES_RE = re.compile(
+    r'\bparse\b[^|]*?\bas\s+(\w[\w.]*(?:\s*,\s*\w[\w.]*)*)', re.IGNORECASE
+)
+
+# Matched in one pass, so comment and regex markers inside a quoted string stay part of it
+_LITERAL_RE = re.compile(
+    r'(?P<name>`[^`]*`)'
+    r'|(?P<comment>/\*(?s:.*?)\*/|--[^\n]*|#[^\n]*)'
+    r'|"(?:[^"\\]|\\(?s:.))*"'
+    r"|'(?:[^'\\]|\\(?s:.))*'"
+    # A slash after an operand is a division, so a regex needs one of these in front
+    r'|(?P<lead>(?:\blike\b|\bparse\s+[^\s/]+|[=~(,|])\s*)/(?:[^/\\\n]|\\.)*/'
+)
+
 
 # Reserved keywords per language
 _RESERVED_KEYWORDS = {
@@ -165,21 +195,32 @@ _RESERVED_KEYWORDS = {
 # ---------------------------------------------------------------------------
 # Preprocessing
 # ---------------------------------------------------------------------------
-def _strip_comments(query_string: str) -> str:
-    """Strip inline comments (CWLI #, SQL -- and /* */)."""
-    cleaned = re.sub(r'/\*.*?\*/', '', query_string, flags=re.DOTALL)
-    cleaned = re.sub(r'--[^\n]*', '', cleaned)
-    cleaned = re.sub(r'#[^\n]*', '', cleaned)
-    return cleaned
-
-
 def _strip_values(query_string: str) -> str:
     """Strip quoted strings, regex patterns, and comments to avoid false field matches."""
-    cleaned = _strip_comments(query_string)
-    cleaned = re.sub(r'/[^/]*/', '""', cleaned)
-    cleaned = re.sub(r'"(?:[^"\\]|\\.)*"', '""', cleaned)
-    cleaned = re.sub(r"'(?:[^'\\]|\\.)*'", '""', cleaned)
-    return cleaned
+
+    def _replace(match: re.Match) -> str:
+        if match.group('name'):
+            return match.group('name')
+        if match.group('comment'):
+            return ' '
+        return f'{match.group("lead") or ""}""'
+
+    return _LITERAL_RE.sub(_replace, query_string)
+
+
+def _mask_aliases(cleaned: str) -> str:
+    """Replace references to aliases defined in earlier pipe stages with '@alias'."""
+    aliases: Set[str] = set()
+    stages = cleaned.split('|')
+    for i, stage in enumerate(stages):
+        if aliases:
+            names = '|'.join(re.escape(a) for a in aliases)
+            # System ('@') names are never indexed, and 'name(' is a function call
+            stages[i] = re.sub(rf'(?<![\w.@])(?:{names})(?![\w.]|\s*\()', '@alias', stage)
+        aliases.update(_ALIAS_RE.findall(stage))
+        for names_list in _PARSE_ALIASES_RE.findall(stage):
+            aliases.update(name.strip() for name in names_list.split(','))
+    return '|'.join(stages)
 
 
 def _extract_field_names(text: str, language: str = 'cwli') -> List[str]:
@@ -244,13 +285,14 @@ def _parse_sql_fields(query_string: str) -> Dict[str, str]:
             for name in _extract_field_names(m.group(1), 'sql'):
                 if name not in fields:
                     fields[name] = 'display'
+    aliases = set(_ALIAS_RE.findall(cleaned))
     for m in _SQL_GROUP_BY_RE.finditer(cleaned):
         for name in _extract_field_names(m.group(1), 'sql'):
-            if name not in fields:
+            if name not in fields and name not in aliases:
                 fields[name] = 'display'
     for m in _SQL_ORDER_BY_RE.finditer(cleaned):
         for name in _extract_field_names(m.group(1), 'sql'):
-            if name not in fields:
+            if name not in fields and name not in aliases:
                 fields[name] = 'display'
     return fields
 
@@ -258,7 +300,7 @@ def _parse_sql_fields(query_string: str) -> Dict[str, str]:
 def _parse_ppl_fields(query_string: str) -> Dict[str, str]:
     """Parse a PPL query string and return {field_name: usage_type}."""
     fields: Dict[str, str] = {}
-    cleaned = _strip_values(query_string)
+    cleaned = _mask_aliases(_strip_values(query_string))
     for m in _FILTER_EQUALITY_RE.finditer(cleaned):
         fields[m.group(1)] = 'filter_equality'
     for m in _PPL_WHERE_EQUALITY_RE.finditer(cleaned):
@@ -288,8 +330,8 @@ def _parse_ppl_fields(query_string: str) -> Dict[str, str]:
 def _parse_cwli_fields(query_string: str) -> Dict[str, str]:
     """Parse a CWLI query string and return {field_name: usage_type}."""
     fields: Dict[str, str] = {}
-    cleaned = re.sub(r'\bparse\b.*?\bas\b[^|]*', '', query_string, flags=re.IGNORECASE)
-    cleaned = _strip_values(cleaned)
+    cleaned = _mask_aliases(_strip_values(query_string))
+    cleaned = re.sub(r'\bparse\b.*?\bas\b[^|]*', '', cleaned, flags=re.IGNORECASE)
     for m in _FILTER_EQUALITY_RE.finditer(cleaned):
         fields[m.group(1)] = 'filter_equality'
     for m in _FILTER_AND_EQUALITY_RE.finditer(cleaned):
