@@ -134,12 +134,22 @@ CREATE INDEX ASYNC idx_name ON table(column);
 
 ### Error: "Transaction exceeds 3000 rows"
 
-**Cause:** Modifying too many rows in single transaction
+**Cause:** Modifying too many rows in single transaction. Rows undone by `ROLLBACK TO SAVEPOINT`
+do not count toward the 3,000-row limit; rows kept by `RELEASE SAVEPOINT` do.
 **Solution:**
 
 1. Batch operations into chunks of 500-1000 rows
 2. Process each batch separately
 3. Add WHERE clause to limit scope
+
+### Error: "current transaction is aborted, commands ignored until end of transaction block"
+
+**Cause:** SQLSTATE `25P02` masks the real error. Anything that keeps issuing statements after a
+failure inside a transaction block gets it in place of the original cause. Read the _first_ error
+in the transaction, not the last.
+**Solution:** Fix the first error. If a savepoint precedes the failure, `ROLLBACK TO SAVEPOINT`
+clears the aborted state — except after `40001`, which needs a full `ROLLBACK` and retry. See
+[Savepoints](development-guide.md#savepoints).
 
 ### Error: "OC001 - Concurrent DDL operation"
 
