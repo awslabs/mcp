@@ -17,7 +17,7 @@
 import asyncio
 import datetime
 from awslabs.cloudwatch_mcp_server.aws_common import get_aws_client
-from awslabs.cloudwatch_mcp_server.common import remove_null_values
+from awslabs.cloudwatch_mcp_server.common import parse_iso8601, remove_null_values
 from botocore.exceptions import ClientError
 from loguru import logger
 from mcp.server.mcpserver import Context
@@ -136,7 +136,7 @@ def _convert_time(time_str: str) -> int:
         ValueError: If time_str is not a valid ISO 8601 timestamp.
     """
     try:
-        return int(datetime.datetime.fromisoformat(time_str).timestamp())
+        return int(parse_iso8601(time_str).timestamp())
     except (ValueError, AttributeError, TypeError) as e:
         raise ValueError(
             f"Invalid ISO 8601 timestamp '{time_str}'. "
@@ -166,9 +166,15 @@ async def _start_and_poll(
     async with region_ctx.semaphore:
         await region_ctx.pace_start_query()
 
+        # logGroupNames does not allow ':', so ARNs have to go in logGroupIdentifiers
+        if any(group.startswith('arn:') for group in log_groups):
+            target = {'logGroupIdentifiers': [g.removesuffix(':*') for g in log_groups]}
+        else:
+            target = {'logGroupNames': log_groups}
+
         kwargs = remove_null_values(
             {
-                'logGroupNames': log_groups,
+                **target,
                 'startTime': start_ts,
                 'endTime': end_ts,
                 'queryString': query_string,
@@ -198,12 +204,13 @@ async def _start_and_poll(
                         ],
                         'statistics': resp.get('statistics', {}),
                     }
-        except asyncio.CancelledError:
+        except BaseException:
+            # Also covers a failed poll, which would otherwise be retried beside a running query
             try:
                 await loop.run_in_executor(None, lambda: logs_client.stop_query(queryId=query_id))
-                logger.info(f'Cancelled and stopped query {query_id}')
+                logger.info(f'Stopped query {query_id}')
             except Exception as e:
-                logger.warning(f'Failed to stop query {query_id} on cancellation: {e}')
+                logger.warning(f'Failed to stop query {query_id}: {e}')
             raise
 
         # Polling timed out on our side – cancel to avoid cost

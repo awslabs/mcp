@@ -15,7 +15,6 @@
 """CloudWatch Logs tools for MCP server."""
 
 import asyncio
-import datetime
 from awslabs.cloudwatch_mcp_server.aws_common import get_aws_client
 from awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch import (
     execute_cwl_insights_batch,
@@ -37,6 +36,7 @@ from awslabs.cloudwatch_mcp_server.cloudwatch_logs.models import (
 from awslabs.cloudwatch_mcp_server.common import (
     clean_up_pattern,
     filter_by_prefixes,
+    parse_iso8601,
     remove_null_values,
 )
 from loguru import logger
@@ -79,7 +79,7 @@ class CloudWatchLogsTools:
         Returns:
             Unix timestamp as integer
         """
-        return int(datetime.datetime.fromisoformat(time_str).timestamp())
+        return int(parse_iso8601(time_str).timestamp())
 
     def _build_logs_query_params(
         self,
@@ -411,10 +411,10 @@ class CloudWatchLogsTools:
         def is_applicable_anomaly(anomaly: LogAnomaly) -> bool:
             # Must have overlap - convert to datetime objects for proper comparison
             try:
-                anomaly_first_seen = datetime.datetime.fromisoformat(anomaly.firstSeen)
-                anomaly_last_seen = datetime.datetime.fromisoformat(anomaly.lastSeen)
-                end_time_dt = datetime.datetime.fromisoformat(end_time)
-                start_time_dt = datetime.datetime.fromisoformat(start_time)
+                anomaly_first_seen = parse_iso8601(anomaly.firstSeen)
+                anomaly_last_seen = parse_iso8601(anomaly.lastSeen)
+                end_time_dt = parse_iso8601(end_time)
+                start_time_dt = parse_iso8601(start_time)
 
                 if anomaly_first_seen > end_time_dt or anomaly_last_seen < start_time_dt:
                     return False
@@ -608,7 +608,18 @@ class CloudWatchLogsTools:
             logger.info(f'Started query with ID: {query_id}')
 
             # Poll for completion
-            return await self._poll_for_query_completion(logs_client, query_id, max_timeout, ctx)
+            try:
+                return await self._poll_for_query_completion(
+                    logs_client, query_id, max_timeout, ctx
+                )
+            except asyncio.CancelledError:
+                # The caller never gets the query ID, so nothing else can stop the query
+                try:
+                    logs_client.stop_query(queryId=query_id)
+                    logger.info(f'Stopped cancelled query {query_id}')
+                except Exception as e:
+                    logger.warning(f'Failed to stop query {query_id} on cancellation: {e}')
+                raise
 
         except Exception as e:
             logger.error(f'Error in execute_log_insights_query_tool: {str(e)}')
