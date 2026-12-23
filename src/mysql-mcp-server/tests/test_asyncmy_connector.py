@@ -492,6 +492,23 @@ class TestAsyncmyPoolConnectionNamedToPositional:
         assert converted_sql == 'SELECT * FROM t WHERE id = %s'
         assert positional == [None]
 
+    def test_colon_params_from_data_api_style(self):
+        """Should convert :name placeholders, as get_table_schema sends them."""
+        conn = self._make_conn()
+        sql = 'SELECT 1 FROM t WHERE TABLE_SCHEMA = :table_schema AND TABLE_NAME=:table_name'
+        params = {'table_schema': 'mydb', 'table_name': 'orders'}
+        converted_sql, positional = conn._convert_named_to_positional(sql, params)
+        assert converted_sql == 'SELECT 1 FROM t WHERE TABLE_SCHEMA = %s AND TABLE_NAME=%s'
+        assert positional == ['mydb', 'orders']
+
+    def test_colon_without_name_is_unchanged(self):
+        """Should leave := and time literals alone."""
+        conn = self._make_conn()
+        sql = "SELECT @n := 1, '10:30:00' FROM t WHERE id = :id"
+        converted_sql, positional = conn._convert_named_to_positional(sql, {'id': 7})
+        assert converted_sql == "SELECT @n := 1, '10:30:00' FROM t WHERE id = %s"
+        assert positional == [7]
+
 
 class TestAsyncmyPoolConnectionClose:
     """Tests for pool close."""

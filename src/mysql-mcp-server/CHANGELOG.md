@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- `mysqlwire` and `mysqlwire_iam` connections now bind `:name` query
+  parameters, the same placeholders the RDS Data API path takes. They were
+  sent to MySQL unchanged, so `get_table_schema` and any `run_query` call
+  with `query_parameters` failed with a syntax error.
+
 ## 1.0.22
 
 ### Security
