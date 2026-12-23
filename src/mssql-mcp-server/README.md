@@ -154,8 +154,11 @@ protection before a query reaches the database:
 2. **SQL injection pattern detection** — blocks common injection vectors such as
    stacked queries, UNION SELECT, tautologies, WAITFOR DELAY, and calls to system /
    extended / RDS stored procedures (`sp_*`, `xp_*`, `rds_*`).
-3. **Transaction isolation** — sets `READ COMMITTED` isolation level.
-4. **Autocommit disabled + forced rollback** — in read-only mode, autocommit is off
+3. **T-SQL parse check** — parses the query with [sqlglot](https://github.com/tobymao/sqlglot)
+   and allows only read statements (`SELECT`, `DECLARE`, `SET`, `PRINT`, `IF`, `WHILE`).
+   Queries it cannot parse are rejected.
+4. **Transaction isolation** — sets `READ COMMITTED` isolation level.
+5. **Autocommit disabled + forced rollback** — in read-only mode, autocommit is off
    and every query is followed by a rollback, so any mutation that slips past the
    keyword filter is never committed.
 
@@ -167,7 +170,8 @@ boundary. They cannot guarantee that no mutation ever reaches the database becau
 - A stored procedure that performs writes internally could be invoked via a SELECT
   that doesn't contain any blocked keywords (e.g.
   `SELECT dbo.my_func_that_writes()`).
-- Future T-SQL syntax or edge-case encodings might bypass the regex-based detector.
+- Future T-SQL syntax or edge-case encodings might bypass these checks.
+- Some valid read-only T-SQL that sqlglot cannot parse is rejected.
 
 **For true read-only enforcement, use a database user that only has read
 permissions.** See [Recommended: database-level read-only user](#recommended-database-level-read-only-user) below.

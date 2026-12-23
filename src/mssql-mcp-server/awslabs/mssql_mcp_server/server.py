@@ -25,10 +25,13 @@ from awslabs.mssql_mcp_server.connection.db_connection_map import (
     DBConnectionMap,
 )
 from awslabs.mssql_mcp_server.connection.pymssql_pool_connection import PymssqlPoolConnection
-from awslabs.mssql_mcp_server.mutable_sql_detector import (
-    check_sql_injection_risk,
-    detect_mutating_keywords,
+from awslabs.mssql_mcp_server.sql_protector import (
+    RegexSqlProtector,
+    SqlProtectionError,
+    SqlProtector,
+    SqlProtectorChain,
 )
+from awslabs.mssql_mcp_server.sqlglot_sql_protector import SqlglotSqlProtector
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from loguru import logger
@@ -45,8 +48,6 @@ DEFAULT_MSSQL_PORT = 1433
 
 db_connection_map = DBConnectionMap()
 client_error_code_key = 'run_query ClientError code'
-write_query_prohibited_key = 'Your MCP tool only allows readonly query. If you want to write, change the MCP configuration per README.md'
-query_injection_risk_key = 'Your query contains risky injection patterns'
 
 
 class ServerConfig:
@@ -61,6 +62,14 @@ class ServerConfig:
 
 
 server_config = ServerConfig()
+
+
+def default_sql_protector() -> SqlProtector:
+    """Build the protector chain the server applies to every query."""
+    return SqlProtectorChain([RegexSqlProtector(), SqlglotSqlProtector()])
+
+
+sql_protector = default_sql_protector()
 
 
 class DummyCtx(Context):
@@ -167,16 +176,10 @@ async def run_query(
         logger.error(err)
         raise MCPError(code=INVALID_PARAMS, message=err)
 
-    if db_connection.readonly_query:
-        matches = detect_mutating_keywords(sql)
-        if matches:
-            logger.info(f'query rejected: readonly mode, detected keywords: {matches}')
-            raise MCPError(code=INVALID_PARAMS, message=write_query_prohibited_key)
-
-    issues = check_sql_injection_risk(sql)
-    if issues:
-        logger.info(f'query rejected: injection risk, reasons:{issues}')
-        raise MCPError(code=INVALID_PARAMS, message=query_injection_risk_key)
+    try:
+        sql = sql_protector.protect(sql, readonly=db_connection.readonly_query)
+    except SqlProtectionError as e:
+        raise MCPError(code=INVALID_PARAMS, message=e.message) from e
 
     try:
         response = await db_connection.execute_query(sql, query_parameters)

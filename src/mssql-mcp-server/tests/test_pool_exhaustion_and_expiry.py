@@ -61,6 +61,7 @@ async def test_pool_get_timeout_is_15_seconds(mocker):
 
     async def mock_wait_for(coro, *, timeout=None):
         captured_timeout['value'] = timeout
+        coro.close()
         raise asyncio.TimeoutError()
 
     mocker.patch('asyncio.wait_for', side_effect=mock_wait_for)
