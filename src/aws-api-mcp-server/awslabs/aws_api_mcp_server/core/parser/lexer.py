@@ -50,12 +50,12 @@ excluded_when_unquoted = frozenset(
 )
 
 
-def _unquoted_operators(cli_command: str) -> list[str]:
+def _unquoted_operators(cli_command: str, tokens: list[str]) -> list[str]:
     """Return the operators from `excluded_when_unquoted` that appear unquoted in the command."""
     try:
         raw_tokens = shlex.split(cli_command, posix=False)
     except ValueError:
-        return []
+        raw_tokens = tokens
     return [token for token in raw_tokens if token in excluded_when_unquoted]
 
 
@@ -66,7 +66,7 @@ def split_cli_command(cli_command: str) -> list[str]:
     except ValueError as e:
         raise CliParsingError(e) from e
     prohibited_tokens = [token for token in tokens if token in excluded]
-    prohibited_tokens.extend(_unquoted_operators(cli_command))
+    prohibited_tokens.extend(_unquoted_operators(cli_command, tokens))
     if prohibited_tokens:
         raise ProhibitedOperatorsError(prohibited_tokens)
     if not tokens:

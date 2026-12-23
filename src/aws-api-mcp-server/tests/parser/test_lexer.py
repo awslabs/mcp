@@ -18,6 +18,7 @@ from awslabs.aws_api_mcp_server.core.parser.lexer import split_cli_command
         ),
         ('aws s3 ls --query "a | b"', ['aws', 's3', 'ls', '--query', 'a | b']),
         ('aws s3 ls "a;b"', ['aws', 's3', 'ls', 'a;b']),
+        ('aws s3 ls my" "key', ['aws', 's3', 'ls', 'my key']),
         (
             'aws s3api list-objects-v2 --delimiter "|"',
             ['aws', 's3api', 'list-objects-v2', '--delimiter', '|'],
@@ -69,6 +70,8 @@ def test_split_cli_command_successfully(command, expected_tokens):
         ('aws s3 ls > out.txt', ProhibitedOperatorsError, ['>']),
         ('aws s3 ls >> out.txt', ProhibitedOperatorsError, ['>>']),
         ('aws s3 ls < in.txt', ProhibitedOperatorsError, ['<']),
+        ('aws s3 ls my" "key ; ls', ProhibitedOperatorsError, [';']),
+        ('aws s3 ls my" "key < in.txt', ProhibitedOperatorsError, ['<']),
         ('aws s3 ls 2> err.txt', ProhibitedOperatorsError, ['2>']),
         ('aws s3 ls 2>> err.txt', ProhibitedOperatorsError, ['2>>']),
         ('aws s3 ls $() x', ProhibitedOperatorsError, ['$()']),
