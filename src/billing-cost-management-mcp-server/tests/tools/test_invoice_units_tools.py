@@ -16,6 +16,7 @@
 
 import inspect
 import pytest
+import re
 from awslabs.billing_cost_management_mcp_server.tools.invoice_units_operations import (
     batch_get_invoice_profile,
     get_invoice_unit,
@@ -509,75 +510,176 @@ async def _published_description():
         return published['invoice-units'].description or ''
 
 
-class TestAccountsFilterDoesNotOverclaim:
-    """The `accounts` filter's scope is stated without claiming what is unproven.
+def _normalized(text):
+    """Lower-case, collapse whitespace, and spell bill source one way."""
+    return re.sub(r'bill[-_ ]source', 'bill-source', ' '.join(text.split()).lower())
 
-    The filter was described as a global search across the receiver, linked
-    and bill-source positions. AWS's Filters reference says an `Accounts`
-    value is "matched with either the receiver or the linked accounts in the
-    rules", which does not cover bill sources -- so a model reading the old
-    text treats an empty result as proof and answers "that account is in no
-    invoice unit" for an account that is a bill source of one.
 
-    The fix states what an empty result does NOT establish, and stops there.
-    It deliberately does not assert that `accounts` fails to match a bill
-    source, because that has not been shown: telling the two apart needs an
-    invoice unit where an account is a bill source while being neither the
-    receiver nor a linked account, and no such unit was available to test.
-    The two errors are not symmetric. Over-promising sends a model looking
-    in one more place than it needs. Denying a match that can happen makes a
-    model explain away a correct hit, which is worse, so the denial stays out
-    until it is demonstrated.
+def _accounts_docstring_sources():
+    """Every function docstring in the router and operation modules."""
+    import ast
+    from awslabs.billing_cost_management_mcp_server.tools import (
+        invoice_units_operations,
+        invoice_units_tools,
+    )
+
+    docstrings = []
+    for module in (invoice_units_tools, invoice_units_operations):
+        for node in ast.walk(ast.parse(inspect.getsource(module))):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                docstrings.append(ast.get_docstring(node) or '')
+    return docstrings
+
+
+def _docstrings_of(module_name, *function_names):
+    """Normalized docstrings of the named functions in one tools module."""
+    import ast
+    import importlib
+
+    module = importlib.import_module(
+        f'awslabs.billing_cost_management_mcp_server.tools.{module_name}'
+    )
+    found = {
+        node.name: ast.get_docstring(node) or ''
+        for node in ast.walk(ast.parse(inspect.getsource(module)))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    return [_normalized(found[name]) for name in function_names]
+
+
+class TestAccountsFilterScopeMatchesTheService:
+    """The `accounts` filter is documented with the three roles it matches.
+
+    The service matches an `Accounts` value against a unit's receiver, its
+    linked accounts and its bill-source accounts (`Rule.BillSourceAccounts`).
+    Earlier text named only the receiver and linked accounts and gave that
+    as the reason an empty result is not conclusive. The caution stays,
+    because it holds either way: a result covers one `as_of`, and a
+    separate `bill_source_accounts` call is a safe second check. Its reason
+    no longer denies the bill-source match. `bill_source_accounts`
+    stays documented as the filter for bill-source accounts alone.
     """
 
     @pytest.mark.asyncio
-    async def test_the_global_search_claim_is_gone(self):
-        """The old wording is what invited reading an empty result as proof."""
+    async def test_the_description_names_all_three_roles(self):
+        """A model needs every role the filter matches to read a hit or a miss."""
         description = await _published_description()
 
-        assert 'global search' not in description
-        assert 'OR a bill-source account' not in description
+        assert (
+            'the account is the receiver, a linked (member) account, or a bill-source account'
+            in description
+        )
 
     @pytest.mark.asyncio
-    async def test_an_empty_result_is_not_claimed_to_be_proof(self):
-        """This is the inference the old wording invited, now refused."""
+    async def test_the_narrower_scope_is_gone(self):
+        """The old wording and its workaround must not come back anywhere."""
+        texts = [await _published_description(), *_accounts_docstring_sources()]
+
+        for text in map(_normalized, texts):
+            for old in (
+                'the receiver or a linked (member) account',
+                'the receiver or as a linked (member) account',
+                'receiver or linked (member) account id',
+                'not proof',
+                'bill-source membership is filtered by',
+                "an account can also be a unit's bill-source, which",
+                'global search',
+                'the accounts billed for them',
+            ):
+                assert old not in text, f'old wording is back: {old!r}'
+
+    @pytest.mark.asyncio
+    async def test_bill_source_accounts_is_the_bill_source_only_filter(self):
+        """The narrower filter keeps a stated use, so the two do not read as duplicates."""
         description = await _published_description()
 
-        assert 'NOT proof that the account belongs to no invoice unit' in description
-        assert 'BILL SOURCE' in description
+        assert 'To match bill-source accounts only, use `bill_source_accounts`' in description
+        assert '- bill_source_accounts: match a bill-source account' in description
 
     @pytest.mark.asyncio
-    async def test_it_names_where_to_look_instead(self):
-        """A warning with no alternative leaves a model no legal next step."""
-        description = await _published_description()
+    async def test_no_denial_of_the_bill_source_match_is_added(self):
+        """The service matches bill sources under `accounts`; no text may deny it.
 
-        assert '`bill_source_accounts` filters on' in description
-        assert '`Rule.BillSourceAccounts` names' in description
-
-    @pytest.mark.asyncio
-    async def test_no_unproven_denial_is_reinstated(self):
-        """The guard that matters: nobody may re-add the undemonstrated claim.
-
-        If a later change shows live that `accounts` cannot match a bill
-        source, this test is the one to delete, in the same commit as the
-        evidence.
+        The positive tests pin the three roles. This one rejects a fixed list
+        of denial phrases, in any case and with any spelling of bill source,
+        in the description and in every function docstring of both modules.
+        A new denial worded differently is not caught here.
         """
-        description = await _published_description()
+        texts = [await _published_description(), *_accounts_docstring_sources()]
 
-        for denial in (
-            'does NOT match bill-source',
-            'does not match bill-source',
-            'not against bill-source accounts',
-            "receiver and the rule's linked accounts only",
-        ):
-            assert denial not in description, f'reinstated an unproven claim: {denial!r}'
+        for text in map(_normalized, texts):
+            for denial in (
+                'does not match bill-source',
+                "doesn't match bill-source",
+                'bill-source accounts are not matched',
+                'not against bill-source accounts',
+                "receiver and the rule's linked accounts only",
+            ):
+                assert denial not in text, f'denies a match the service makes: {denial!r}'
 
     @pytest.mark.asyncio
-    async def test_the_parameter_docstrings_agree_with_the_description(self):
-        """A router docstring that still over-promises is read by humans."""
-        from awslabs.billing_cost_management_mcp_server.tools import invoice_units_tools
+    async def test_an_empty_result_is_not_treated_as_proof_of_no_unit(self):
+        """A model must not answer "in no invoice unit" from one empty result.
 
-        source = inspect.getsource(invoice_units_tools)
+        The caution is in the description, both router arg docs and the
+        operation docstring. Each says to check `bill_source_accounts` in a
+        separate call. The description and the operation docstring also say
+        why: both filters in one call are ANDed and can drop a unit. Where the reason is given, it
+        holds whether or not the service matches bill sources under
+        `accounts`: one call covers one `as_of`. The text does not cite the
+        API reference's narrower wording, which reads as a contradiction of
+        the bill-source match stated in the same bullet.
+        """
+        caution = 'alone does not establish that the account belongs to no invoice unit'
+        separate = 'also check bill-source_accounts in a separate call'
+        description = _normalized(await _published_description())
+        router, tool = _docstrings_of('invoice_units_tools', '_invoice_units', 'invoice_units')
+        (operation,) = _docstrings_of('invoice_units_operations', 'list_invoice_units')
 
-        assert 'Global-search filter across receiver, linked, and bill-source' not in source
-        assert source.count('does not establish that the account belongs to no invoice') >= 2
+        for name, text in (
+            ('description', description),
+            ('_invoice_units', router),
+            ('invoice_units', tool),
+            ('list_invoice_units', operation),
+        ):
+            assert caution in text, f'{name}: the empty-result caution is gone'
+            for clause in (
+                'describes accounts as matching only',
+                'matching only the receiver and',
+            ):
+                assert clause not in text.replace('`', ''), f'{name}: the narrower clause is back'
+            assert separate in text.replace('`', ''), f'{name}: no separate bill-source call'
+        for name, text in (('description', description), ('list_invoice_units', operation)):
+            plain = text.replace('`', '')
+            assert 'as of as_of' in plain, name
+            assert 'filters on different keys are anded' in plain, name
+
+    @pytest.mark.asyncio
+    async def test_bill_source_accounts_are_described_as_billing_transfer(self):
+        """The Rule field is defined as the AWS API reference defines it."""
+        description = await _published_description()
+
+        assert (
+            'Rule.BillSourceAccounts are accounts that delegated their billing to the receiver'
+            ' through billing transfer' in description
+        )
+
+    def test_the_parameter_docstrings_agree_with_the_description(self):
+        """The router and operation docstrings are read by humans and must match."""
+        from awslabs.billing_cost_management_mcp_server.tools import (
+            invoice_units_operations,
+            invoice_units_tools,
+        )
+
+        tools_source = ' '.join(inspect.getsource(invoice_units_tools).split())
+        ops_source = ' '.join(inspect.getsource(invoice_units_operations).split())
+
+        assert (
+            tools_source.count(
+                'accounts: Filter by receiver, linked (member), or bill-source account ID'
+            )
+            == 2
+        )
+        assert (
+            'as the receiver, a linked (member) account, or a bill-source account.' in ops_source
+        )
