@@ -334,8 +334,8 @@ def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None
                 has_text = has_text or not page_text.isspace()
     if not has_text:
         raise ValueError(
-            'no text found in the PDF, so it may be a scan. Use extract_slides_as_images to '
-            'save its pages as images, then read_image to view them.'
+            'no text found in the PDF, so it may be a scan. Use extract_slides_as_images '
+            '(needs poppler-utils) to save its pages as images, then read_image to view them.'
         )
     return text_content.strip()
 

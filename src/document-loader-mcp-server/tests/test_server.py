@@ -1413,8 +1413,8 @@ async def test_read_document_pdf_without_text_is_an_error(tmp_path):
     assert result.content == ''
     assert result.error_message == (
         f'Error reading PDF file {scanned}: '
-        'no text found in the PDF, so it may be a scan. Use extract_slides_as_images to '
-        'save its pages as images, then read_image to view them.'
+        'no text found in the PDF, so it may be a scan. Use extract_slides_as_images '
+        '(needs poppler-utils) to save its pages as images, then read_image to view them.'
     )
 
 
