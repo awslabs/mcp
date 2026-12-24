@@ -1206,6 +1206,31 @@ class TestGlueDataCatalogHandler:
         assert result == expected_response
 
     @pytest.mark.asyncio
+    async def test_manage_aws_glue_data_catalog_tables_search_tables_forwards_next_token(
+        self, handler, mock_ctx, mock_table_manager
+    ):
+        """Test that search-tables passes next_token on, so later pages can be fetched."""
+        expected_response = MagicMock()
+        expected_response.is_error = False
+        mock_table_manager.search_tables.return_value = expected_response
+
+        result = await handler.manage_aws_glue_data_catalog_tables(
+            mock_ctx,
+            operation='search-tables',
+            database_name='test-db',
+            search_text='orders',
+            max_results=10,
+            next_token='page-2-token',
+        )
+
+        mock_table_manager.search_tables.assert_called_once()
+        call_kwargs = mock_table_manager.search_tables.call_args[1]
+        assert call_kwargs['search_text'] == 'orders'
+        assert call_kwargs['max_results'] == 10
+        assert call_kwargs.get('next_token') == 'page-2-token'
+        assert result == expected_response
+
+    @pytest.mark.asyncio
     async def test_manage_aws_glue_data_catalog_tables_search_with_short_operation_name(
         self, handler, mock_ctx, mock_table_manager
     ):
@@ -1898,6 +1923,7 @@ class TestGlueDataCatalogHandler:
             search_text='test',
             max_results=10,
             catalog_id='123456789012',
+            next_token=None,
         )
 
         # Verify that the result is the expected response
