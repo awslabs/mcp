@@ -165,7 +165,7 @@ only if the check allows it:
 
 To use a non-master role on an express cluster, create it as the master with
 `CREATE ROLE <name> LOGIN; GRANT rds_iam TO <name>;`, store a secret holding
-`{"username": "<name>", "password": "<any value>"}`, pin it with `--secret_arn`, and
+`{"username": "<name>"}`, pin it with `--secret_arn`, and
 restart the server. Without a pin, an express cluster that this server process
 created is the one target it will still connect to (over `pgwire_iam`, as the
 master user, subject to `--privilege_check`). The exception ends when the server
@@ -425,10 +425,10 @@ Rules:
   target or ARN, or the same target given twice stops the server at startup.
 - The server checks at startup that every pinned secret can be read, in the
   secret's own region.
-- **Secret format:** JSON with `username` and `password`, the format RDS-managed
-  secrets use. For `pgwire_iam` the server uses only `username` (the password is a
-  generated IAM token), but the secret must still contain a `password` field with
-  any value. The user needs `GRANT rds_iam`, and the server's AWS identity needs
+- **Secret format:** For password-based connections, use JSON with `username`
+  and `password`, the format RDS-managed secrets use. For `pgwire_iam`, the pinned
+  secret needs only `username` because IAM supplies the authentication token.
+  The user needs `GRANT rds_iam`, and the server's AWS identity needs
   `rds-db:connect` for that user.
 ### Security Consideration
 

@@ -46,6 +46,7 @@ from awslabs.postgres_mcp_server.connection.psycopg_pool_connection import (
     DEFAULT_SSLMODE,
     PsycopgPoolConnection,
     get_credentials_from_secret,
+    get_username_from_secret,
 )
 from awslabs.postgres_mcp_server.connection.rds_api_connection import RDSDataAPIConnection
 from awslabs.postgres_mcp_server.sql_guard import SqlPolicyError, assert_executable
@@ -1968,9 +1969,7 @@ def internal_create_connection(
         if use_express_master:
             iam_username = master_username
         else:
-            iam_username, _ = get_credentials_from_secret(
-                secret_arn=effective_secret_arn, region=region
-            )
+            iam_username = get_username_from_secret(secret_arn=effective_secret_arn, region=region)
 
         db_connection = PsycopgPoolConnection(
             host=connect_host,
@@ -2245,7 +2244,9 @@ def validate_table_name(table_name: str | None) -> bool:
     return True
 
 
-def validate_secret_arn_at_startup(secret_arn: str, region: str) -> None:
+def validate_secret_arn_at_startup(
+    secret_arn: str, region: str, require_password: bool = True
+) -> None:
     """Verify the configured Secrets Manager ARN is readable at startup.
 
     Calls Secrets Manager once with GetSecretValue against the given ARN.
@@ -2260,12 +2261,18 @@ def validate_secret_arn_at_startup(secret_arn: str, region: str) -> None:
     Args:
         secret_arn: The ARN from --secret_arn.
         region: AWS region for Secrets Manager.
+        require_password: Whether the secret must contain a password. Set to
+            False for PG_WIRE_IAM_PROTOCOL or lazy startup with no connection
+            method selected, where only a username is needed for the probe.
 
     Raises:
         SystemExit: If the secret cannot be read. Exit code 1.
     """
     try:
-        get_credentials_from_secret(secret_arn, region)
+        if require_password:
+            get_credentials_from_secret(secret_arn, region)
+        else:
+            get_username_from_secret(secret_arn, region)
     except Exception as e:
         logger.error(
             f'MCP server cannot start: unable to read Secrets Manager ARN '
@@ -2319,7 +2326,7 @@ def main():
 
     parser.add_argument(
         '--connection_method',
-        help='Connection method to the database. It can be RDS_API, PG_WIRE_PROTOCOL OR PG_WIRE_IAM_PROTOCOL)',
+        help='Connection method to the database: RDS_API, PG_WIRE_PROTOCOL, or PG_WIRE_IAM_PROTOCOL',
     )
     parser.add_argument('--db_cluster_arn', help='ARN of the RDS or Aurora Postgres cluster')
     parser.add_argument('--db_type', help='APG for Aurora Postgres or RPG for RDS Postgres')
@@ -2416,7 +2423,7 @@ def main():
             'with create_cluster, which connects over PG_WIRE_IAM_PROTOCOL as its master '
             "user when unpinned. The secret must be in the target's region. For "
             'PG_WIRE_IAM_PROTOCOL the '
-            'secret supplies the username (it must still contain a password field). '
+            'secret needs only the username; IAM supplies the authentication token. '
             'Pins are read at startup only: adding or changing one requires a restart. '
             'The LLM cannot choose a secret.'
         ),
@@ -2437,6 +2444,7 @@ def main():
         if not args.connection_method:
             logger.error('--connection_method is required with --db_type.')
             sys.exit(2)
+    if args.connection_method:
         startup_connection_method = _parse_enum_flag(
             ConnectionMethod, args.connection_method, '--connection_method'
         )
@@ -2480,9 +2488,19 @@ def main():
     # Probe every pinned ARN at startup so misconfiguration surfaces before
     # any query is attempted. Each secret is read in its own region: a pin is
     # only used for a target in the secret's region, which need not be --region.
+    # IAM authenticates with a generated token. Lazy startup has not chosen
+    # the connection method yet; its password-based connection validates the password.
+    secret_requires_password = startup_connection_method in {
+        ConnectionMethod.PG_WIRE_PROTOCOL,
+        ConnectionMethod.RDS_API,
+    }
     for target, arn in configured_secret_arns.items():
         try:
-            validate_secret_arn_at_startup(arn, _secret_arn_region(arn) or args.region)
+            validate_secret_arn_at_startup(
+                arn,
+                _secret_arn_region(arn) or args.region,
+                require_password=secret_requires_password,
+            )
         except SystemExit:
             logger.error(f'Configured --secret_arn entry for target {target!r} is unreadable.')
             raise
