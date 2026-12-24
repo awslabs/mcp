@@ -15,6 +15,8 @@
 """Review executor orchestrating signal evaluation."""
 
 from awslabs.redshift_mcp_server.review.definitions import (
+    CLUSTER_TYPE_SIGNAL_SCOPES,
+    DEFAULT_SIGNAL_SCOPES,
     RECOMMENDATIONS,
     SIGNAL_EVALUATION_SQL,
     SIGNAL_UNITS,
@@ -41,7 +43,7 @@ async def review_cluster(
 
     Args:
         cluster_identifier: The cluster identifier to review.
-        cluster_type: `provisioned` or `serverless`.
+        cluster_type: `provisioned`, `serverless` or `express`.
         execute_query_func: Async callable matching the signature of execute_query().
         resolve_cluster_func: Async callable matching the signature of resolve_cluster().
         database_name: The database to run the review against. Defaults to 'dev'.
@@ -56,17 +58,14 @@ async def review_cluster(
     # signals for the node type the cluster had before it.
     cluster_info = await resolve_cluster_func(cluster_identifier, cluster_type, fresh=True)
 
-    is_serverless = cluster_info.type == 'serverless'
-
     # Stage 1: select queries in this cluster's type scope and render each with the
     # node type from the Redshift API so node-type signals evaluate it directly.
+    scopes = CLUSTER_TYPE_SIGNAL_SCOPES.get(cluster_info.type, DEFAULT_SIGNAL_SCOPES)
     node_type = cluster_info.node_type or 'unknown'
     queries = [
         (name, sql.format(node_type=node_type))
         for name, scope, sql in SIGNAL_EVALUATION_SQL
-        if scope == 'all'
-        or (is_serverless and scope == 'serverless')
-        or (not is_serverless and scope == 'provisioned')
+        if scope in scopes
     ]
 
     total_queries = len(queries)

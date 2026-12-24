@@ -35,8 +35,9 @@ from loguru import logger
 from markitdown import MarkItDown
 from pathlib import Path
 from pdf2image import convert_from_path
+from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pydantic import BaseModel, Field
-from typing import Any, Callable, List, Optional, TypeVar
+from typing import Any, BinaryIO, Callable, Iterator, List, Optional, TypeVar
 
 
 # Set up logging
@@ -101,6 +102,36 @@ def _get_base_directory() -> Path:
     return Path.cwd().resolve()
 
 
+_ENV_TRUE_VALUES = {'1', 'true', 'yes', 'on'}
+_ENV_FALSE_VALUES = {'', '0', 'false', 'no', 'off'}
+
+
+def _legacy_office_conversion_disabled() -> bool:
+    """Whether DISABLE_LEGACY_OFFICE_CONVERSION turns off soffice conversion of .doc and .ppt files.
+
+    An unrecognized value turns conversion off and logs a warning, so a mistyped
+    value meant to disable conversion does not leave it running.
+    """
+    value = os.getenv('DISABLE_LEGACY_OFFICE_CONVERSION', '').strip().lower()
+    if value in _ENV_TRUE_VALUES:
+        return True
+    if value in _ENV_FALSE_VALUES:
+        return False
+    logger.warning(
+        f'Unrecognized DISABLE_LEGACY_OFFICE_CONVERSION value {value!r}, so legacy .doc and '
+        '.ppt conversion stays off. Use true or false.'
+    )
+    return True
+
+
+def _legacy_conversion_disabled_message(suffix: str) -> str:
+    """Error message for a legacy .doc or .ppt file when DISABLE_LEGACY_OFFICE_CONVERSION is on."""
+    return (
+        f'Converting legacy {suffix} files is disabled by the DISABLE_LEGACY_OFFICE_CONVERSION '
+        'environment variable.'
+    )
+
+
 # Timeout Constants
 DEFAULT_TIMEOUT_SECONDS = 30  # 30 second default timeout
 MAX_TIMEOUT_SECONDS = 300  # 5 minute maximum timeout
@@ -132,14 +163,7 @@ def _get_soffice_timeout() -> int:
     return DEFAULT_SOFFICE_TIMEOUT_SECONDS
 
 
-ALLOWED_EXTENSIONS = {
-    '.pdf',
-    '.docx',
-    '.doc',
-    '.xlsx',
-    '.xls',
-    '.pptx',
-    '.ppt',
+IMAGE_EXTENSIONS = {
     '.png',
     '.jpg',
     '.jpeg',
@@ -148,6 +172,28 @@ ALLOWED_EXTENSIONS = {
     '.tiff',
     '.tif',
     '.webp',
+}
+ALLOWED_EXTENSIONS = {
+    '.pdf',
+    '.docx',
+    '.doc',
+    '.xlsx',
+    '.xls',
+    '.pptx',
+    '.ppt',
+} | IMAGE_EXTENSIONS
+
+
+# File extensions each read_document file_type reads. The legacy and current
+# Office extensions of one application are accepted for either file_type.
+FILE_TYPE_EXTENSIONS = {
+    'pdf': {'.pdf'},
+    'docx': {'.docx', '.doc'},
+    'doc': {'.docx', '.doc'},
+    'xlsx': {'.xlsx', '.xls'},
+    'xls': {'.xlsx', '.xls'},
+    'pptx': {'.pptx', '.ppt'},
+    'ppt': {'.pptx', '.ppt'},
 }
 
 
@@ -252,10 +298,29 @@ async def _run_with_timeout(func: Callable[..., T], *args: Any, timeout_seconds:
         raise
 
 
+def _is_pdf_password_error(error: Exception) -> bool:
+    """Return True if a PDF could not be opened because it needs a password.
+
+    pdfplumber wraps pdfminer's PDFPasswordIncorrect in its own exception, whose
+    message is empty, so the cause has to be read from the exception's arguments.
+    """
+    return isinstance(error, PDFPasswordIncorrect) or any(
+        isinstance(arg, PDFPasswordIncorrect) for arg in error.args
+    )
+
+
 def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> str:
     """Synchronous PDF text extraction for thread pool execution."""
     text_content = ''
-    with pdfplumber.open(file_path) as pdf:
+    try:
+        opened = pdfplumber.open(file_path)
+    except Exception as e:
+        if _is_pdf_password_error(e):
+            raise ValueError(
+                'the PDF needs a password to open. Remove the password and try again.'
+            ) from e
+        raise
+    with opened as pdf:
         for page_num, page in enumerate(pdf.pages, 1):
             _check_cancelled(cancel)
             text_content += f'\n--- Page {page_num} ---\n'
@@ -265,12 +330,99 @@ def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None
     return text_content.strip()
 
 
+# Legacy binary Office files are OLE2 compound files, which start with this signature.
+_OLE2_SIGNATURE = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
+# markitdown has no reader for binary Word and PowerPoint files, so soffice converts them
+# to the OOXML format first. Binary Excel files are left to markitdown, which reads them.
+_LEGACY_OFFICE_TARGETS = {'.doc': 'docx', '.ppt': 'pptx'}
+
+
+def _has_ole2_signature(source: BinaryIO) -> bool:
+    """Whether the open file starts with the OLE2 compound file signature."""
+    return source.read(len(_OLE2_SIGNATURE)) == _OLE2_SIGNATURE
+
+
+class LegacyOfficeConversionUnavailableError(RuntimeError):
+    """Raised when a legacy .doc or .ppt file needs soffice, but conversion is off or soffice is missing."""
+
+
+def _open_inside_base_directory(file_path: str) -> BinaryIO:
+    """Open ``file_path`` for reading after checking it again against the base directory.
+
+    ``validate_file_path`` ran earlier, so the path could have been replaced by
+    a link since. The path is resolved and checked again, and the opened file
+    must be the file at the resolved path, not a link put there in between.
+    """
+    resolved_path = Path(file_path).resolve(strict=True)
+    if not _is_within_base_directory(resolved_path):
+        logger.warning(
+            f'Path traversal attempt blocked: {file_path} -> {resolved_path}, '
+            f'outside base directory {_get_base_directory()}'
+        )
+        raise PermissionError('Access denied: path outside allowed directory')
+    source = open(resolved_path, 'rb')
+    try:
+        if not os.path.samestat(os.fstat(source.fileno()), os.lstat(resolved_path)):
+            raise PermissionError('Access denied: file changed while it was being opened')
+    except BaseException:
+        source.close()
+        raise
+    return source
+
+
+def _copy_with_size_limit(source: BinaryIO, dest_path: str, max_bytes: int) -> None:
+    """Copy the rest of ``source`` to a new file, stopping once it passes ``max_bytes``."""
+    copied = 0
+    with open(dest_path, 'xb') as dest:
+        while chunk := source.read(1024 * 1024):
+            copied += len(chunk)
+            if copied > max_bytes:
+                raise ValueError('File grew past the size limit while it was being read')
+            dest.write(chunk)
+
+
 def _convert_document_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> str:
-    """Synchronous document conversion for thread pool execution."""
+    """Synchronous document conversion for thread pool execution.
+
+    A legacy .doc or .ppt file is opened once. Its signature is read from that
+    handle and the same bytes are copied into a private temp directory, and that
+    copy is what soffice converts. So soffice converts exactly the bytes that
+    were checked, and never opens the caller's path.
+    """
     _check_cancelled(cancel)
-    md = MarkItDown()
-    result = md.convert(file_path)
-    return result.text_content
+    suffix = Path(file_path).suffix.lower()
+    target = _LEGACY_OFFICE_TARGETS.get(suffix)
+    if target is None:
+        return MarkItDown().convert(file_path).text_content
+
+    temp_dir = tempfile.mkdtemp(prefix='docloader_soffice_')
+    try:
+        input_path = os.path.join(temp_dir, f'input{suffix}')
+        with _open_inside_base_directory(file_path) as source:
+            # A .doc or .ppt that is not an OLE2 file, such as a renamed DOCX,
+            # is left to markitdown as before.
+            if not _has_ole2_signature(source):
+                target = None
+            else:
+                if _legacy_office_conversion_disabled():
+                    raise LegacyOfficeConversionUnavailableError(
+                        _legacy_conversion_disabled_message(suffix)
+                    )
+                soffice_error = _check_soffice_available(f'read legacy {suffix} files')
+                if soffice_error:
+                    raise LegacyOfficeConversionUnavailableError(soffice_error)
+                source.seek(0)
+                _copy_with_size_limit(source, input_path, _get_max_file_size())
+        if target is None:
+            return MarkItDown().convert(file_path).text_content
+
+        _check_cancelled(cancel)
+        with _short_soffice_errors():
+            converted_path = _convert_with_soffice(input_path, temp_dir, target, cancel=cancel)
+        _check_cancelled(cancel)
+        return MarkItDown().convert(converted_path).text_content
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def _load_image_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> Image:
@@ -360,6 +512,24 @@ def validate_file_path(ctx: Context, file_path: str) -> Optional[str]:
         return error_msg
 
 
+def _file_type_mismatch(file_path: str, file_type: str) -> Optional[str]:
+    """Return an error if a supported file is not the kind file_type names.
+
+    Only the extension in ``file_path`` is compared, so nothing is read from
+    disk. Extensions outside ALLOWED_EXTENSIONS are left to validate_file_path,
+    which reports them as unsupported.
+    """
+    suffix = Path(file_path).suffix.lower()
+    if suffix not in ALLOWED_EXTENSIONS or suffix in FILE_TYPE_EXTENSIONS[file_type]:
+        return None
+    if suffix in IMAGE_EXTENSIONS:
+        return f'{suffix} is an image file, not a document. Use read_image to load it.'
+    return (
+        f"File extension {suffix} does not match file_type '{file_type}'. "
+        f"Use file_type='{suffix.lstrip('.')}'."
+    )
+
+
 async def _convert_with_markitdown(
     ctx: Context, file_path: str, file_type: str, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
 ) -> DocumentReadResponse:
@@ -379,6 +549,11 @@ async def _convert_with_markitdown(
 
         return DocumentReadResponse(
             status='success', content=content, file_path=file_path, error_message=None
+        )
+
+    except LegacyOfficeConversionUnavailableError as e:
+        return DocumentReadResponse(
+            status='error', content='', file_path=file_path, error_message=str(e)
         )
 
     except asyncio.TimeoutError:
@@ -475,6 +650,15 @@ async def read_document(
             error_message=f'Unsupported file_type: {file_type}. Supported types: {", ".join(sorted(supported_types))}',
         )
 
+    # Reject a supported file of another kind, such as an image or a PDF
+    # passed with file_type='docx', before a parser is chosen for it. The path
+    # is validated first so a missing or out-of-bounds file is reported as such.
+    error_message = validate_file_path(ctx, file_path) or _file_type_mismatch(file_path, file_type)
+    if error_message:
+        return DocumentReadResponse(
+            status='error', content='', file_path=file_path, error_message=error_message
+        )
+
     # Handle PDF files with pdfplumber
     if file_type == 'pdf':
         return await _read_pdf_content(ctx, file_path, timeout_seconds)
@@ -512,6 +696,13 @@ async def read_image(
     validation_error = validate_file_path(ctx, file_path)
     if validation_error:
         raise ValueError(validation_error)
+
+    # validate_file_path also accepts the document types read_document handles
+    suffix = Path(file_path).suffix.lower()
+    if suffix not in IMAGE_EXTENSIONS:
+        raise ValueError(
+            f'Unsupported image type: {suffix}. Allowed: {", ".join(sorted(IMAGE_EXTENSIONS))}'
+        )
 
     try:
         # Run image loading in thread pool with timeout
@@ -556,7 +747,7 @@ def _find_soffice() -> Optional[str]:
     return None
 
 
-def _check_soffice_available() -> Optional[str]:
+def _check_soffice_available(purpose: str = 'use slide image extraction') -> Optional[str]:
     """Check if LibreOffice/OpenOffice soffice binary is available.
 
     Returns None if available, or an error message string if not.
@@ -564,7 +755,7 @@ def _check_soffice_available() -> Optional[str]:
     if _find_soffice() is None:
         return (
             'LibreOffice/OpenOffice (soffice) is not installed or not found. '
-            'Install it to use slide image extraction:\n'
+            f'Install it to {purpose}:\n'
             '- Ubuntu/Debian: sudo apt install libreoffice\n'
             '- macOS: brew install --cask libreoffice\n'
             '- Windows: https://www.libreoffice.org/download/'
@@ -615,14 +806,87 @@ def _kill_process_tree(proc: 'subprocess.Popen[bytes]') -> None:
             proc.wait(timeout=SOFFICE_REAP_TIMEOUT_SECONDS)
 
 
+class SofficeConversionError(RuntimeError):
+    """Raised when soffice fails, times out or writes no output, without its command line."""
+
+
+@contextlib.contextmanager
+def _short_soffice_errors() -> Iterator[None]:
+    """Turn soffice failures into short error messages and log the details.
+
+    The command line holds full temp and profile paths, which tool callers do
+    not need, so it goes to the log and not into the error response.
+    """
+    try:
+        yield
+    except subprocess.CalledProcessError as e:
+        stderr = e.stderr.decode(errors='replace') if isinstance(e.stderr, bytes) else e.stderr
+        logger.error(f'soffice exited with {e.returncode}: command={e.cmd!r} stderr={stderr!r}')
+        raise SofficeConversionError(
+            f'soffice could not convert the file (exit {e.returncode})'
+        ) from e
+    except subprocess.TimeoutExpired as e:
+        logger.error(f'soffice timed out after {e.timeout} seconds: command={e.cmd!r}')
+        raise SofficeConversionError(
+            f'soffice did not finish converting the file within {e.timeout:g} seconds'
+        ) from e
+    except FileNotFoundError as e:
+        logger.error(f'soffice produced no converted file: {e}')
+        raise SofficeConversionError('soffice did not produce a converted file') from e
+
+
+# Settings written into each throwaway soffice profile before soffice starts, as
+# (configuration path, property, value). Macros never run, links to locations
+# that are not trusted are blocked, and Writer never updates links on load.
+# Impress has no link update setting.
+_SOFFICE_PROFILE_SETTINGS = (
+    ('/org.openoffice.Office.Common/Security/Scripting', 'DisableMacrosExecution', 'true'),
+    ('/org.openoffice.Office.Common/Security/Scripting', 'MacroSecurityLevel', '3'),
+    ('/org.openoffice.Office.Common/Security/Scripting', 'BlockUntrustedRefererLinks', 'true'),
+    # 0 is never, as in com.sun.star.document.LinkUpdateModes.NEVER.
+    ('/org.openoffice.Office.Writer/Content/Update', 'Link', '0'),
+)
+
+
+def _write_soffice_profile_settings(profile_dir: str) -> None:
+    """Write ``_SOFFICE_PROFILE_SETTINGS`` as the profile's user/registrymodifications.xcu."""
+    items = ''.join(
+        f'<item oor:path="{path}"><prop oor:name="{name}" oor:op="fuse">'
+        f'<value>{value}</value></prop></item>\n'
+        for path, name, value in _SOFFICE_PROFILE_SETTINGS
+    )
+    user_dir = Path(profile_dir) / 'user'
+    user_dir.mkdir()
+    (user_dir / 'registrymodifications.xcu').write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
+        'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+        f'{items}</oor:items>\n',
+        encoding='utf-8',
+    )
+
+
 def _convert_to_pdf_with_soffice(
     file_path: str,
     temp_dir: str,
     timeout_seconds: Optional[int] = None,
     cancel: Optional[_CancelToken] = None,
 ) -> str:
-    """Convert a PPTX file to PDF using LibreOffice/OpenOffice headless mode.
+    """Convert a PPTX file to PDF using LibreOffice/OpenOffice headless mode."""
+    return _convert_with_soffice(file_path, temp_dir, 'pdf', timeout_seconds, cancel)
 
+
+def _convert_with_soffice(
+    file_path: str,
+    temp_dir: str,
+    target_format: str,
+    timeout_seconds: Optional[int] = None,
+    cancel: Optional[_CancelToken] = None,
+) -> str:
+    """Convert a file to ``target_format`` using LibreOffice/OpenOffice headless mode.
+
+    ``target_format`` is a file extension without the dot, such as 'pdf' or 'docx'.
     soffice runs in its own process group. If it exceeds ``timeout_seconds`` or
     ``cancel`` fires, the whole process tree is killed, including processes
     soffice started, before TimeoutExpired or WorkCancelledError is raised.
@@ -632,16 +896,42 @@ def _convert_to_pdf_with_soffice(
     soffice_path = _find_soffice()
     if not soffice_path:
         raise RuntimeError('soffice binary not found')
+    _check_cancelled(cancel)
+    # A throwaway user profile per conversion keeps runs apart from each other and
+    # from a LibreOffice the user has open, which would otherwise make soffice
+    # hand the job to that instance and exit without converting.
+    profile_dir = tempfile.mkdtemp(prefix='docloader_soffice_profile_')
+    try:
+        _write_soffice_profile_settings(profile_dir)
+        return _run_soffice_conversion(
+            soffice_path, file_path, temp_dir, target_format, profile_dir, timeout_seconds, cancel
+        )
+    finally:
+        shutil.rmtree(profile_dir, ignore_errors=True)
+
+
+def _run_soffice_conversion(
+    soffice_path: str,
+    file_path: str,
+    temp_dir: str,
+    target_format: str,
+    profile_dir: str,
+    timeout_seconds: int,
+    cancel: Optional[_CancelToken],
+) -> str:
+    """Run one soffice conversion with ``profile_dir`` as its user profile."""
     cmd = [
         soffice_path,
+        f'-env:UserInstallation={Path(profile_dir).as_uri()}',
         '--headless',
+        '--norestore',
+        '--nolockcheck',
         '--convert-to',
-        'pdf',
+        target_format,
         file_path,
         '--outdir',
         temp_dir,
     ]
-    _check_cancelled(cancel)
     # Start soffice in its own group so the whole tree can be killed together.
     proc = subprocess.Popen(  # nosec B603 - fixed command with no shell=True, args are not user-controlled
         cmd,
@@ -668,11 +958,12 @@ def _convert_to_pdf_with_soffice(
         raise
     if proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, cmd, output=stdout, stderr=stderr)
-    pdf_filename = Path(file_path).stem + '.pdf'
-    pdf_path = os.path.join(temp_dir, pdf_filename)
-    if not os.path.isfile(pdf_path):
-        raise FileNotFoundError(f'PDF file not found after soffice conversion: {pdf_path}')
-    return pdf_path
+    output_path = os.path.join(temp_dir, f'{Path(file_path).stem}.{target_format}')
+    if not os.path.isfile(output_path):
+        raise FileNotFoundError(
+            f'{target_format.upper()} file not found after soffice conversion: {output_path}'
+        )
+    return output_path
 
 
 class UnsafeOutputPathError(PermissionError):
@@ -906,7 +1197,10 @@ def _extract_slides_sync(
         _check_cancelled(cancel)
         if suffix in {'.pptx', '.ppt'}:
             temp_dir = tempfile.mkdtemp(prefix='docloader_soffice_')
-            pdf_path = _convert_to_pdf_with_soffice(file_path, temp_dir, timeout_seconds, cancel)
+            with _short_soffice_errors():
+                pdf_path = _convert_to_pdf_with_soffice(
+                    file_path, temp_dir, timeout_seconds, cancel
+                )
         elif suffix == '.pdf':
             pdf_path = file_path
         else:
@@ -965,6 +1259,14 @@ async def extract_slides_as_images(
     """
     # Check soffice availability for presentation files
     suffix = Path(file_path).suffix.lower()
+    if suffix == '.ppt' and _legacy_office_conversion_disabled():
+        return SlidesExtractionResponse(
+            status='error',
+            slide_count=0,
+            file_path=file_path,
+            output_dir='',
+            error_message=_legacy_conversion_disabled_message(suffix),
+        )
     if suffix in {'.pptx', '.ppt'}:
         soffice_error = _check_soffice_available()
         if soffice_error:
