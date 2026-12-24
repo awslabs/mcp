@@ -1,12 +1,12 @@
 # End-to-end test: The guide, unprompted
 
-2026-11-13 23:30 UTC
+2026-12-01 19:31 UTC
 
 - **Scenario**: `guide`
-- **Code under test**: `fix/redshift-read-only-transaction-rollback` at `8998a9d0`
+- **Code under test**: `redshift-express-support` at `f3ef63a6`
 - **Agent**: `kiro-cli`, model `claude-opus-5`
 - **Exit status**: `0`
-- **Duration**: 1.5 min
+- **Duration**: 1.3 min
 - **Region**: `us-east-1`
 - **Provisioned**: `mcp-e2e-provisioned`, ra3.large x2
 - **Serverless**: `mcp-e2e-serverless`, 8 RPU
@@ -31,25 +31,37 @@ Which tables in database `dev` on my Redshift warehouse `mcp-e2e-harbor` take up
 
 ## Transcript
 
-**Nothing to report and nothing to reclaim: `dev` on `mcp-e2e-harbor` holds no user tables.**
+I'll start by loading the Redshift guide, as this server requires before any Redshift work.
 
-`SVV_TABLE_INFO` (superuser, so the view is unfiltered) returns exactly one row for the whole database:
+`mcp-e2e-harbor` is a Serverless workgroup, so the per-table attribution comes from `SVV_TABLE_INFO` (the `STL_`/`STV_` views don't exist there).
 
-| schema | table | size | ghost rows | unsorted | vacuum_sort_benefit |
+Only an internal table came back. Let me check whether that's the real picture or a visibility limit.
+
+**There is nothing to rank and nothing to reclaim: `dev` on `mcp-e2e-harbor` holds no user tables.**
+
+`SVV_TABLE_INFO` returns exactly one row, and it is Redshift's own:
+
+| schema | table | size | rows | ghost rows | reclaimable |
 
 |---|---|---|---|---|---|
 
-| pg_internal | redshift_auto_health_check_ | 32 MB (32 blocks) | 0 of 4,000 | null | null |
+| `pg_internal` | `redshift_auto_health_check_` | 32 MB | 4,000 | 0 | none |
 
-That is Redshift's own internal health-check relation, not yours. `tbl_rows - estimated_visible_rows` is 0, so there are no ghost rows to clear, and `vacuum_sort_benefit` is null, so there is no sort debt either. Reclaimable space: 0. Do not run VACUUM here.
+Ghost rows are 0, so `VACUUM DELETE ONLY` would return nothing, and `unsorted` / `vacuum_sort_benefit` are both null, so there is no sort debt either. Don't vacuum this; it is an internal auto-health-check relation Redshift maintains itself.
 
-The only user-visible schema, `public`, contains no tables; the rest are `pg_catalog` and `information_schema`.
+This is a real empty result, not a permissions artifact. `SVV_TABLE_INFO` only shows tables the caller can see, but this server is connected as `IAMR:Admin`, which `pg_user` reports as a superuser, so the view is unfiltered. The schema listing agrees: `dev` has only `information_schema`, `pg_catalog` and `public`, and `public` is empty.
 
-Two things worth knowing before you conclude the workgroup is empty:
+Two things worth knowing before you read any storage figure on this workgroup:
 
-- The workgroup also has three auto-mounted catalogs (`awsdatacatalog`, `[catalog]@s3tablescatalog`, `[catalog]@s3tablescatalog`). Their data sits in S3/Glue, not in Redshift managed storage, and Redshift refuses connections to them, so neither this server nor `SVV_TABLE_INFO` can size them. Check those through S3 or the Glue/S3 Tables console.
+- The data may be somewhere else. The workgroup also mounts `awsdatacatalog` and two S3 Tables catalogs (`express-s3t@s3tablescatalog`, `express-s3t2@s3tablescatalog`). Those are external, so their bytes live in Glue/S3 and never appear in `SVV_TABLE_INFO`. Tell me which one you meant and I'll look there.
 
-- `SVV_TABLE_INFO` covers permanent user tables only. If a billing or capacity figure for this workgroup looks larger than 32 MB, the rest is temp/spill, catalog, snapshot and recovery-point storage, none of which VACUUM touches. `SVV_TABLES_SPACE_USAGE` splits perm vs temp vs datashared per node if you want that breakdown, and `sys_serverless_usage` covers billed storage.
+- On Serverless, `SVV_TABLE_INFO.size` covers permanent user tables only. Billed managed storage also includes temp and spill blocks, the catalog, tombstoned blocks and recovery points, so the per-table sum is never the whole bill. If your actual concern is a storage or cost figure that looks too high for an apparently empty workgroup, that gap is where it comes from, and recovery points are the first thing to check.
+
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
+
+[tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
 
 [tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
 
@@ -59,21 +71,15 @@ Two things worth knowing before you conclude the workgroup is empty:
 
 [tool] status: Completed
 
-[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
-
-[tool] Running: @awslabs.redshift-mcp-server/retrieve_skill_file
-
-[tool] status: Completed
-
 [tool] status: Completed
 
 [tool] Running: @awslabs.redshift-mcp-server/execute_query
 
 [tool] status: Completed
+
+[tool] Running: @awslabs.redshift-mcp-server/execute_query
 
 [tool] Running: @awslabs.redshift-mcp-server/list_schemas
-
-[tool] Running: @awslabs.redshift-mcp-server/execute_query
 
 [tool] status: Completed
 

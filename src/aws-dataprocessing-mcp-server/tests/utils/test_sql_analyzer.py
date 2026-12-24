@@ -546,3 +546,65 @@ class TestSqlAnalyzer:
             assert SqlAnalyzer.contains_write_operations(query), (
                 f'Case variation not detected: {repr(query)}'
             )
+
+    def test_write_hidden_between_line_comments_is_detected(self):
+        """Test that a write between '-- /*' and '-- */' lines is not hidden."""
+        queries = [
+            '-- /*\nINSERT INTO t\n-- */\nSELECT * FROM s',
+            '-- /*\nCREATE TABLE x AS\n-- */\nSELECT * FROM s',
+            "-- /*\nUNLOAD (\n-- */\nSELECT * FROM s) TO 's3://b/p/' WITH (format = 'PARQUET')",
+        ]
+        for query in queries:
+            assert SqlAnalyzer.contains_write_operations(query), repr(query)
+            assert not SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_comment_markers_inside_quotes_are_not_comments(self):
+        """Test that comment markers inside strings or identifiers are kept as text."""
+        assert SqlAnalyzer._remove_sql_comments("SELECT '--' AS a, b FROM t") == (
+            "SELECT '--' AS a, b FROM t"
+        )
+        assert SqlAnalyzer._remove_sql_comments('SELECT "/*x" FROM t') == 'SELECT "/*x" FROM t'
+        assert SqlAnalyzer.contains_write_operations(
+            "CREATE TABLE x AS SELECT '/*' AS a UNION ALL SELECT '*/'"
+        )
+        assert SqlAnalyzer._remove_sql_comments("SELECT 'it''s -- x' FROM t") == (
+            "SELECT 'it''s -- x' FROM t"
+        )
+
+    def test_block_comment_hides_line_comment_marker(self):
+        """Test that '--' inside a block comment does not swallow the next line."""
+        query = '/* -- */ INSERT INTO t SELECT 1'
+        assert SqlAnalyzer.contains_write_operations(query)
+        assert not SqlAnalyzer.is_read_only_query(query)
+
+    def test_unterminated_block_comment_is_still_checked(self):
+        """Test that text after an unterminated block comment is still scanned."""
+        assert SqlAnalyzer.contains_write_operations('SELECT 1 /* INSERT INTO t VALUES (1)')
+
+    def test_read_only_queries_with_comments_still_allowed(self):
+        """Test that normal commented read-only queries still pass."""
+        queries = [
+            '-- daily report\nSELECT * FROM t',
+            '/* header */ SELECT a FROM t -- trailing',
+            "SELECT '--not a comment' FROM t",
+        ]
+        for query in queries:
+            assert SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_carriage_return_ends_line_comment(self):
+        """Test that CR ends a '--' comment, as in the SQL engine."""
+        queries = [
+            '--\rCREATE TABLE x AS\nSELECT 1',
+            '-- /*\rINSERT INTO t\n-- */\nSELECT 1',
+        ]
+        for query in queries:
+            assert SqlAnalyzer.contains_write_operations(query), repr(query)
+            assert not SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_comment_end_inside_quotes_still_closes_block_comment(self):
+        """Test that '*/' closes a block comment even inside quotes, as in the SQL engine."""
+        assert SqlAnalyzer._remove_sql_comments("SELECT 1 /* '*/' , 2") == "SELECT 1  ' , 2"
+
+    def test_unterminated_block_comment_is_not_a_comment(self):
+        """Test that an unclosed '/*' is kept and a later '--' comment is still removed."""
+        assert SqlAnalyzer._remove_sql_comments('SELECT */*--x\n1') == 'SELECT */* \n1'

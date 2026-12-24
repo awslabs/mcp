@@ -59,6 +59,8 @@ If **`planning_time`** is the dominant bucket, the public surface exposes only t
 reflects plan/query complexity (large join search space, catalog work, possible datasharing
 elements); if it dominates and more detail is needed, **escalate to AWS**.
 
+**On Express**, apply *On Express, key statements by `query_uuid`* in `redshift-sql-metadata.md` to this query and every lookup after it. There the views excluded by the *Express* bullet under that file's view-family table, such as `SVV_TABLE_INFO`, answer `permission denied` until a `sys:superuser` role association is in place.
+
 ```sql
 -- Phase triage: where did the time go? Branch on whichever pct_* bucket dominates.
 -- note: planning_time and lock_wait_time are independent metrics — lock wait is its own bucket.

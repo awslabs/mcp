@@ -17,7 +17,11 @@
 import asyncio
 import time
 from awslabs.redshift_mcp_server.clients import ACCESS_DENIED, client_manager
-from awslabs.redshift_mcp_server.consts import CLUSTER_RESOLVE_TTL
+from awslabs.redshift_mcp_server.consts import (
+    CLUSTER_RESOLVE_TTL,
+    CLUSTER_TYPE_EXPRESS,
+    EXPRESS_IDENTIFIER,
+)
 from awslabs.redshift_mcp_server.models import RedshiftCluster
 from botocore.exceptions import ClientError
 from loguru import logger
@@ -168,6 +172,27 @@ def _serverless_cluster(workgroup: dict, tags: list[dict]) -> RedshiftCluster:
     )
 
 
+def _express_cluster() -> RedshiftCluster:
+    """Build the record Express resolves to.
+
+    Express is addressed, not discovered: no listing finds it, so it needs no listing permission
+    and list_clusters never carries it. Built per call, so no caller can change what the next one
+    gets. The Express path reads only the identifier and the type; the other required fields are
+    placeholders.
+
+    Returns:
+        Express, in the shape every layer that takes a cluster takes.
+    """
+    return RedshiftCluster.model_validate(
+        {
+            'identifier': EXPRESS_IDENTIFIER,
+            'type': CLUSTER_TYPE_EXPRESS,
+            'status': 'available',
+            'database_name': 'dev',
+        }
+    )
+
+
 async def discover_clusters(denied_sink: set[str] | None = None) -> list[RedshiftCluster]:
     """Discover all Redshift clusters and serverless workgroups.
 
@@ -271,17 +296,29 @@ async def resolve_cluster(
     has to keep working, but not stored: it clears the stored one, so every resolve discovers
     while the denial lasts.
 
+    Express resolves without discovery, and only from EXPRESS_IDENTIFIER exactly.
+
     Args:
         cluster_identifier: The cluster identifier to resolve.
-        cluster_type: `provisioned` or `serverless`.
+        cluster_type: `provisioned`, `serverless` or `express`.
         fresh: Discover even when the stored discovery would answer.
 
     Returns:
         The matching RedshiftCluster model.
 
     Raises:
-        ToolError: If no discovered cluster of that type carries that identifier.
+        ToolError: If no discovered cluster of that type carries that identifier, or the type is
+            `express` and the identifier is not EXPRESS_IDENTIFIER.
     """
+    if cluster_type == CLUSTER_TYPE_EXPRESS:
+        # Ahead of the stored discovery and of `fresh`: neither applies to Express.
+        if cluster_identifier != EXPRESS_IDENTIFIER:
+            raise ToolError(
+                f"Express is addressed by the identifier '{EXPRESS_IDENTIFIER}' exactly, "
+                f'capitalization included, not {cluster_identifier!r}.'
+            )
+        return _express_cluster()
+
     stored = _discovered
     if not fresh and stored is not None and time.monotonic() - stored[0] < CLUSTER_RESOLVE_TTL:
         clusters = stored[1]
@@ -322,5 +359,6 @@ async def resolve_cluster(
 
     raise ToolError(
         f'Cluster {cluster_identifier} not found. Please use list_clusters to get valid cluster '
-        f'identifiers.{note}'
+        f"identifiers, or for Express pass the identifier '{EXPRESS_IDENTIFIER}' exactly, "
+        f"capitalization included, with cluster_type '{CLUSTER_TYPE_EXPRESS}'.{note}"
     )
