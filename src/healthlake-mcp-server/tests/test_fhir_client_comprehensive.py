@@ -667,6 +667,31 @@ class TestAsyncJobOperations:
             DatastoreId='12345678901234567890123456789012', JobStatus='COMPLETED'
         )
 
+    @pytest.mark.asyncio
+    async def test_list_jobs_both_types_with_status_filter(self, mock_client):
+        """Test that the status filter applies when listing both import and export jobs."""
+        mock_client.healthlake_client.list_fhir_import_jobs.return_value = {
+            'ImportJobPropertiesList': [{'JobId': 'import-1', 'JobStatus': 'FAILED'}]
+        }
+        mock_client.healthlake_client.list_fhir_export_jobs.return_value = {
+            'ExportJobPropertiesList': [{'JobId': 'export-1', 'JobStatus': 'FAILED'}]
+        }
+
+        result = await mock_client.list_jobs(
+            '12345678901234567890123456789012', job_status='FAILED'
+        )
+
+        assert result == {
+            'ImportJobs': [{'JobId': 'import-1', 'JobStatus': 'FAILED'}],
+            'ExportJobs': [{'JobId': 'export-1', 'JobStatus': 'FAILED'}],
+        }
+        mock_client.healthlake_client.list_fhir_import_jobs.assert_called_once_with(
+            DatastoreId='12345678901234567890123456789012', JobStatus='FAILED'
+        )
+        mock_client.healthlake_client.list_fhir_export_jobs.assert_called_once_with(
+            DatastoreId='12345678901234567890123456789012', JobStatus='FAILED'
+        )
+
 
 class TestAWSAuthFlow:
     """Test AWS SigV4 authentication flow."""
