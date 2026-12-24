@@ -28,6 +28,7 @@ from awslabs.aws_documentation_mcp_server.util import (
     parse_recommendation_results,
     select_sections,
     to_html_page_url,
+    truncate_large_tables,
     url_matches_allowlist,
 )
 from unittest.mock import MagicMock, patch
@@ -1468,6 +1469,34 @@ class TestCodeFencesInConvertedHtml:
         markdown = '## A\n\n```\ncode\n```<a name="b"></a>  \n## B\n\nB body.\n'
         assert select_sections(markdown, ['B']).markdown == '## B\n\nB body.'
 
+    @pytest.mark.parametrize(
+        'opener, closer',
+        [
+            ('>```bash', '> ```'),
+            ('>> ```bash', '> > ```'),
+            ('>>```', '>>```'),
+            ('>~~~python', '>~~~'),
+        ],
+    )
+    def test_blockquoted_fence_without_space_after_gt_opens_and_closes(self, opener, closer):
+        """CommonMark makes whitespace after '>' optional, matching _CODE_FENCE_CLOSE."""
+        markdown = f'## A\n\n{opener}\n>## inside\n## also inside\n{closer}\n\n## B\n\nB body.\n'
+        assert select_sections(markdown, ['B']).markdown == '## B\n\nB body.'
+        with pytest.raises(ValueError, match='Available sections: "A", "B".'):
+            select_sections(markdown, ['also inside'])
+
+    def test_blockquoted_inline_backticks_without_space_do_not_open_a_fence(self):
+        """'>``` inline ```' has a backtick in the info string and remains inline code."""
+        markdown = '## One\n\n>``` inline ```\n\n## Two\n\nTwo body.\n'
+        assert select_sections(markdown, ['Two']).markdown == '## Two\n\nTwo body.'
+
+    def test_truncate_large_tables_after_blockquoted_fence_without_space(self):
+        """A table after a '>```bash' block is still recognized and truncated."""
+        rows = '\n'.join(f'| item {i} | val {i} |' for i in range(25))
+        markdown = f'## A\n\n>```bash\n>echo hi\n> ```\n\n## B\n\n| Key | Value |\n| --- | --- |\n{rows}\n'
+        result = truncate_large_tables(markdown, url='https://docs.aws.amazon.com/example.html')
+        assert 'Table truncated (showing 5 of 25 rows).' in result
+
 
 class TestCodeSampleTabs:
     """Published Markdown starts each tab with a '------' rule and a '#### [ JSON ]' line."""
@@ -1561,3 +1590,34 @@ class TestCodeSampleTabs:
         markdown = '#### A\n\nText.\n\n------\n#### B\n\nB body.\n'
         assert select_sections(markdown, ['A']).markdown == '#### A\n\nText.\n\n------'
         assert select_sections(markdown, ['B']).markdown == '#### B\n\nB body.'
+
+    def test_crlf_tab_labels_are_recognized_as_tabs(self):
+        r"""CRLF line endings leave trailing '\r' on split lines; tab labels must still match."""
+        crlf_markdown = self.MARKDOWN.replace('\n', '\r\n')
+        selection = select_sections(
+            crlf_markdown, ['Example 4: Allow access to specific attributes']
+        )
+        assert '{"Effect": "Allow"}' in selection.markdown
+        assert 'After the sample.' in selection.markdown
+        assert 'Example 5 body' not in selection.markdown
+
+        with pytest.raises(ValueError) as error:
+            select_sections(crlf_markdown, ['Missing'])
+        assert '[ JSON ]' not in str(error.value)
+
+        tab_only = select_sections(crlf_markdown, ['[ JSON ]'])
+        assert tab_only.markdown.startswith('#### [ JSON ]')
+        assert '{"Effect": "Allow"}' in tab_only.markdown
+
+    def test_crlf_anchored_tab_label_with_trailing_spaces_is_recognized(self):
+        """CRLF plus trailing spaces after an anchor still matches as a tab label."""
+        markdown = (
+            '#### Attach a role\r\n\r\n'
+            '------\r\n#### [ Console ]<a name="console"></a>  \r\n\r\nClick.\r\n\r\n'
+            '------\r\n#### [ AWS CLI ]\r\n\r\nRun.\r\n\r\n------\r\n'
+        )
+        selection = select_sections(markdown, ['Attach a role'])
+        assert 'Click.' in selection.markdown
+        assert 'Run.' in selection.markdown
+        with pytest.raises(ValueError, match='Available sections: "Attach a role". '):
+            select_sections(markdown, ['Missing'])
