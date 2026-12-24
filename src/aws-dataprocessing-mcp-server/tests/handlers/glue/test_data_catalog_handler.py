@@ -1923,6 +1923,7 @@ class TestGlueDataCatalogHandler:
             search_text='test',
             max_results=10,
             catalog_id='123456789012',
+            next_token=None,
         )
 
         # Verify that the result is the expected response
