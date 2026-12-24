@@ -707,10 +707,9 @@ Other tools don't scrub their output. `sam_logs` and `sam_local_invoke` return l
 ## Links
 
 - [Homepage](https://awslabs.github.io/mcp/)
-- [Documentation](https://awslabs.github.io/mcp/servers/aws-serverless-mcp-server/)
+- [Documentation](https://awslabs.github.io/mcp/servers/aws-serverless-mcp-server)
 - [Source Code](https://github.com/awslabs/mcp.git)
 - [Bug Tracker](https://github.com/awslabs/mcp/issues)
-- [Changelog](https://github.com/awslabs/mcp/blob/main/src/aws-serverless-mcp-server/CHANGELOG.md)
 
 ## License
 
