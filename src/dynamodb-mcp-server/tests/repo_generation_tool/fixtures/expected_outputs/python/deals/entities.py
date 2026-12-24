@@ -248,6 +248,11 @@ class UserWatch(ConfigurableEntity):
 # UserActivity Entity Configuration
 USERACTIVITY_CONFIG = EntityConfig(
     entity_type='ACTIVITY',
+    sk_fields=(
+        'timestamp',
+        'activity_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'{user_id}',
     sk_builder=lambda entity: f'{entity.timestamp}#{entity.activity_id}',

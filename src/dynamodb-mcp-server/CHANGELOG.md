@@ -48,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- **BREAKING CHANGE:** Generated Python data access layers now raise `ValueError` when a key field value contains a delimiter from its key template, so a delimiter inside a value can no longer make two different sets of field values build the same key and overwrite each other's item. The delimiter is taken from the template (`#` in `{a}#{b}`, `|` in `{a}|{b}`). Checked: main-table keys that join two or more fields; in a table shared by several entities, main-table key fields whose entity's pk and sk templates could both match another entity's; and GSI key strings that join two or more fields. Not checked: keys that hold one field (alone or behind a static prefix) and can't match another entity's keys, multi-attribute GSI keys, bare `{field}` GSI templates, fields that are adjacent (`{a}{b}`) or separated only by letters or digits, format specs that drop information (`{a:.1}`, `{a:.1f}`), and a field value equal to another entity's fixed key text (`ITEM#{id}` with `id='FIXED'` vs `ITEM#FIXED`).
+- **Migration:** Regenerate existing data access layers. Query results parsed by the base repository still include items whose key fields already contain a delimiter. When a checked main-table key field holds one, `create`, `update` and `delete_entity` raise, and so do `get` and `delete` when called with keys from the generated lookup builders; raw keys passed straight to `get` and `delete` are not checked. GSI key fields are checked only by the generated `build_gsi_*` methods, not on write. Rewrite affected field values without the delimiter before using the regenerated code on them.
+
 ### Security
 
 - **CVE-2025-65896** — `asyncmy` (pulled in through `awslabs.mysql-mcp-server`)

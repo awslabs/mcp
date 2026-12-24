@@ -7,6 +7,11 @@ from base_repository import ConfigurableEntity, EntityConfig
 # Comment Entity Configuration
 COMMENT_CONFIG = EntityConfig(
     entity_type='COMMENT',
+    sk_fields=(
+        'post_id',
+        'comment_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'{user_id}',
     sk_builder=lambda entity: f'COMMENT#{entity.post_id}#{entity.comment_id}',
@@ -53,6 +58,11 @@ class Follow(ConfigurableEntity):
 # Like Entity Configuration
 LIKE_CONFIG = EntityConfig(
     entity_type='LIKE',
+    sk_fields=(
+        'post_id',
+        'liker_user_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'{user_id}',
     sk_builder=lambda entity: f'LIKE#{entity.post_id}#{entity.liker_user_id}',

@@ -200,6 +200,11 @@ class OrderItem(ConfigurableEntity):
 # UserOrderHistory Entity Configuration
 USERORDERHISTORY_CONFIG = EntityConfig(
     entity_type='USER_ORDER',
+    sk_fields=(
+        'order_date',
+        'order_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: f'ORDER#{entity.order_date}#{entity.order_id}',
