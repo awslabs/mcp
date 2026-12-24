@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   link updates turned off, and reports failures without its command line.
   `DISABLE_LEGACY_OFFICE_CONVERSION` turns legacy conversion off, also for
   `.ppt` files in `extract_slides_as_images`.
+- `read_document` now returns an error for a PDF with no text on any page, such
+  as a scan, and points to `extract_slides_as_images` and `read_image`. It used
+  to return success with only the page headers. PDFs with text on some pages
+  are read as before (related to #5249).
 - `read_document` now says when a PDF needs a password to open. It used to
   return `Error reading PDF file <path>: ` with nothing after the colon.
   PDFs that only restrict copying or printing are read as before.
@@ -52,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not match `file_type`. A PDF read with `file_type='docx'` or
   `file_type='xlsx'` used to be converted anyway; call it with
   `file_type='pdf'` instead (#5249).
+- `read_document` now returns `status: error` instead of `success` for a PDF
+  with no text on any page, including a blank one. Callers that treated the
+  empty result as a successful read need to handle the error.
 - `extract_slides_as_images` now returns an error if a slide file path in the
   output directory already exists as a symlink. Output file names, image
   content, and the response format are unchanged.

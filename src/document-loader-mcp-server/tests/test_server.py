@@ -1385,6 +1385,50 @@ async def test_read_document_pdf_with_owner_password_only_still_reads(tmp_path):
     assert 'Hello' in result.content
 
 
+def _write_scanned_pdf(path: Path, first_page_text: str = '') -> str:
+    """Write a two-page PDF whose pages are images, optionally with text on the first page."""
+    from PIL import Image as PILImage
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    scan = ImageReader(PILImage.new('RGB', (60, 80), 'white'))
+    pdf = canvas.Canvas(str(path))
+    for text in (first_page_text, ''):
+        pdf.drawImage(scan, 0, 0, 595, 842)
+        if text:
+            pdf.drawString(72, 720, text)
+        pdf.showPage()
+    pdf.save()
+    return str(path)
+
+
+@pytest.mark.asyncio
+async def test_read_document_pdf_without_text_is_an_error(tmp_path):
+    """A scanned PDF gets an error that names the tools that can read it."""
+    scanned = _write_scanned_pdf(tmp_path / 'scanned.pdf')
+
+    result = await call_mcp_tool('read_document', scanned, 'pdf')
+
+    assert result.status == 'error'
+    assert result.content == ''
+    assert result.error_message == (
+        f'Error reading PDF file {scanned}: '
+        'no text found in the PDF, so it may be a scan. Use extract_slides_as_images '
+        '(needs poppler-utils) to save its pages as images, then read_image to view them.'
+    )
+
+
+@pytest.mark.asyncio
+async def test_read_document_pdf_with_text_on_some_pages_still_reads(tmp_path):
+    """A PDF that mixes text and scanned pages is still read."""
+    mixed = _write_scanned_pdf(tmp_path / 'mixed.pdf', first_page_text='Hello')
+
+    result = await call_mcp_tool('read_document', mixed, 'pdf')
+
+    assert result.status == 'success'
+    assert result.content == '--- Page 1 ---\nHello\n--- Page 2 ---'
+
+
 def test_is_pdf_password_error_direct_and_wrapped():
     """The password error is recognised whether raised directly or wrapped by pdfplumber."""
     from awslabs.document_loader_mcp_server.server import _is_pdf_password_error
