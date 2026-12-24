@@ -264,17 +264,40 @@ class UnifiedCassandraClient:
             )
             column_rows = self.session.execute(query, [keyspace_name, table_name])
 
+            # `kind` identifies the column's role in the primary key. Expose it both on each
+            # column (for query analysis) and as ordered key lists (for describeTable output).
             columns = []
+            partition_key_columns = []
+            clustering_columns = []
             for column_row in column_rows:
-                column = {
-                    'name': column_row.column_name,
-                    'type': column_row.type,
-                    'kind': column_row.kind,
-                }
+                kind = column_row.kind
+                columns.append(
+                    {
+                        'name': column_row.column_name,
+                        'type': column_row.type,
+                        'kind': kind,
+                        'is_partition_key': kind == 'partition_key',
+                        'is_clustering_column': kind == 'clustering',
+                    }
+                )
 
-                columns.append(column)
+                if kind in ('partition_key', 'clustering'):
+                    target = (
+                        partition_key_columns if kind == 'partition_key' else clustering_columns
+                    )
+                    position = getattr(column_row, 'position', None)
+                    # Rows from system_schema.columns carry a per-kind position; fall back to
+                    # insertion order for drivers/mocks that do not expose it.
+                    target.append(
+                        (
+                            position if isinstance(position, int) else len(target),
+                            column_row.column_name,
+                        )
+                    )
 
             table_details['columns'] = columns
+            table_details['partition_key'] = [name for _, name in sorted(partition_key_columns)]
+            table_details['clustering_columns'] = [name for _, name in sorted(clustering_columns)]
 
             # Get indexes
             query = (
