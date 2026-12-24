@@ -387,7 +387,9 @@ class TestServerToolsExecution:
         import io
         from unittest.mock import MagicMock
 
-        self.mock_services['terminology'].create_terminology.return_value = (
+        self.mock_services[
+            'terminology'
+        ].create_terminology.return_value = (
             'arn:aws:translate:us-east-1:123456789012:terminology/new-terminology'
         )
 
