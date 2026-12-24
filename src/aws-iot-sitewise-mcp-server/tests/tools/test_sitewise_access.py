@@ -47,8 +47,8 @@ class TestSiteWiseAccess:
         mock_boto_client.return_value = mock_client
 
         mock_response = {
-            'encryptionType': 'SITEWISE_DEFAULT_ENCRYPTION',
-            'kmsKeyId': '',
+            'encryptionType': 'KMS_BASED_ENCRYPTION',
+            'kmsKeyArn': 'arn:aws:kms:us-east-1:123456789012:key/test-key',
             'configurationStatus': {'state': 'ACTIVE'},
         }
         mock_client.describe_default_encryption_configuration.return_value = mock_response
@@ -56,7 +56,9 @@ class TestSiteWiseAccess:
         result = describe_default_encryption_configuration(region='us-east-1')
 
         assert result['success'] is True
-        assert result['encryption_type'] == 'SITEWISE_DEFAULT_ENCRYPTION'
+        assert result['encryption_type'] == 'KMS_BASED_ENCRYPTION'
+        assert result['kms_key_arn'] == 'arn:aws:kms:us-east-1:123456789012:key/test-key'
+        assert 'kms_key_id' not in result
 
     @patch('awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_access.create_sitewise_client')
     def test_put_default_encryption_configuration_success(self, mock_boto_client):
@@ -66,7 +68,7 @@ class TestSiteWiseAccess:
 
         mock_response = {
             'encryptionType': 'KMS_BASED_ENCRYPTION',
-            'kmsKeyId': 'arn:aws:kms:us-east-1:123456789012:key/test-key',
+            'kmsKeyArn': 'arn:aws:kms:us-east-1:123456789012:key/test-key',
             'configurationStatus': {'state': 'UPDATING'},
         }
         mock_client.put_default_encryption_configuration.return_value = mock_response
@@ -79,6 +81,8 @@ class TestSiteWiseAccess:
 
         assert result['success'] is True
         assert result['encryption_type'] == 'KMS_BASED_ENCRYPTION'
+        assert result['kms_key_arn'] == 'arn:aws:kms:us-east-1:123456789012:key/test-key'
+        assert 'kms_key_id' not in result
 
     @patch('awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_access.create_sitewise_client')
     def test_describe_logging_options_success(self, mock_boto_client):
@@ -161,7 +165,7 @@ class TestSiteWiseAccess:
 
         mock_response = {
             'encryptionType': 'KMS_BASED_ENCRYPTION',
-            'kmsKeyId': 'arn:aws:kms:us-east-1:<account-id>:key/test-key',
+            'kmsKeyArn': 'arn:aws:kms:us-east-1:<account-id>:key/test-key',
             'configurationStatus': {'state': 'ACTIVE'},
         }
         mock_client.put_default_encryption_configuration.return_value = mock_response
@@ -175,6 +179,7 @@ class TestSiteWiseAccess:
 
         assert result['success'] is True
         assert result['encryption_type'] == 'KMS_BASED_ENCRYPTION'
+        assert result['kms_key_arn'] == 'arn:aws:kms:us-east-1:<account-id>:key/test-key'
         mock_client.put_default_encryption_configuration.assert_called_once_with(
             encryptionType='KMS_BASED_ENCRYPTION',
             kmsKeyId='arn:aws:kms:us-east-1:<account-id>:key/test-key56789012',
@@ -183,16 +188,36 @@ class TestSiteWiseAccess:
         # Test without KMS key (SiteWise default)
         mock_client.reset_mock()
         mock_response['encryptionType'] = 'SITEWISE_DEFAULT_ENCRYPTION'
-        mock_response.pop('kmsKeyId', None)
+        mock_response.pop('kmsKeyArn', None)
         result = put_default_encryption_configuration(
             encryption_type='SITEWISE_DEFAULT_ENCRYPTION', region='us-east-1', kms_key_id=None
         )
 
         assert result['success'] is True
         assert result['encryption_type'] == 'SITEWISE_DEFAULT_ENCRYPTION'
+        assert result['kms_key_arn'] == ''
         mock_client.put_default_encryption_configuration.assert_called_once_with(
             encryptionType='SITEWISE_DEFAULT_ENCRYPTION'
         )
+
+    @patch('awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_access.create_sitewise_client')
+    def test_describe_default_encryption_configuration_without_kms_key(self, mock_boto_client):
+        """SiteWise default encryption has no kmsKeyArn in the response."""
+        mock_client = Mock()
+        mock_boto_client.return_value = mock_client
+
+        mock_response = {
+            'encryptionType': 'SITEWISE_DEFAULT_ENCRYPTION',
+            'configurationStatus': {'state': 'ACTIVE'},
+        }
+        mock_client.describe_default_encryption_configuration.return_value = mock_response
+
+        result = describe_default_encryption_configuration(region='us-east-1')
+
+        assert result['success'] is True
+        assert result['encryption_type'] == 'SITEWISE_DEFAULT_ENCRYPTION'
+        assert result['kms_key_arn'] == ''
+        assert 'kms_key_id' not in result
 
     @patch('awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_access.create_sitewise_client')
     def test_describe_storage_configuration_with_date_handling(self, mock_boto_client):

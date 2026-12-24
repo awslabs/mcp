@@ -32,7 +32,12 @@ def describe_default_encryption_configuration(
         region: AWS region (default: us-east-1)
 
     Returns:
-        Dictionary containing default encryption configuration
+        Dictionary containing default encryption configuration:
+        - success: Boolean indicating if the operation succeeded
+        - encryption_type: The type of encryption used
+        - kms_key_arn: ARN of the KMS key used for encryption (empty for SiteWise
+          default encryption)
+        - configuration_status: The status of the configuration
     """
     try:
         client = create_sitewise_client(region)
@@ -42,7 +47,7 @@ def describe_default_encryption_configuration(
         return {
             'success': True,
             'encryption_type': response['encryptionType'],
-            'kms_key_id': response.get('kmsKeyId', ''),
+            'kms_key_arn': response.get('kmsKeyArn', ''),
             'configuration_status': response['configurationStatus'],
         }
 
@@ -75,7 +80,12 @@ def put_default_encryption_configuration(
             encryption
 
     Returns:
-        Dictionary containing encryption configuration response
+        Dictionary containing encryption configuration response:
+        - success: Boolean indicating if the operation succeeded
+        - encryption_type: The type of encryption used
+        - kms_key_arn: ARN of the KMS key used for encryption (empty for SiteWise
+          default encryption)
+        - configuration_status: The status of the configuration
     """
     try:
         client = create_sitewise_client(region)
@@ -89,7 +99,7 @@ def put_default_encryption_configuration(
         return {
             'success': True,
             'encryption_type': response['encryptionType'],
-            'kms_key_id': response.get('kmsKeyId', ''),
+            'kms_key_arn': response.get('kmsKeyArn', ''),
             'configuration_status': response['configurationStatus'],
         }
 
