@@ -100,7 +100,6 @@ class URLValidator:
 
 
 DEFAULT_ALLOWED_DOMAINS = [
-    'https://aws.github.io/bedrock-agentcore-starter-toolkit',
     'https://strandsagents.com/',
     'https://docs.aws.amazon.com/',
     'https://boto3.amazonaws.com/v1/documentation/',
