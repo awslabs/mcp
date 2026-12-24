@@ -46,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `file_type` names. It used to return `success` with empty content for an
   image, and a PDF parser error for a Word file read with `file_type='pdf'`.
   The error names the `file_type` to use, or `read_image` for an image (#5249).
+- `read_document` now keeps the words of a PDF apart when they are separated by
+  small gaps instead of space characters, as in many LaTeX papers. It used to
+  return text like "Theinvoiceisdue". The gap that starts a new word now depends
+  on the font size, so small headings with very wide letter spacing can be split
+  into single letters. This needs pdfplumber 0.10.4 or later.
 
 ### Changed
 - `read_document` now returns an error when a supported document's extension

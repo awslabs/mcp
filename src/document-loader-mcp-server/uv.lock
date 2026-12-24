@@ -144,7 +144,7 @@ requires-dist = [
     { name = "markitdown", extras = ["docx", "xls", "xlsx", "pptx"], specifier = ">=0.1.2" },
     { name = "pdf2image", specifier = ">=1.16.0" },
     { name = "pdfminer-six", specifier = ">=20221105" },
-    { name = "pdfplumber", specifier = ">=0.10.0" },
+    { name = "pdfplumber", specifier = ">=0.10.4" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.398" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21.0" },
