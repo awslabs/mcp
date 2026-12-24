@@ -20,6 +20,8 @@ terminology management, and language operations.
 """
 
 import asyncio
+import csv
+import io
 import logging
 import sys
 import time
@@ -667,16 +669,22 @@ async def create_terminology(
         # Import the required models
         from .models import TerminologyData
 
-        # Convert terms to CSV format
-        csv_content = 'source,target\n'
+        # Convert terms to CSV format. Amazon Translate reads the header row as the
+        # language codes of the columns: source language first, then each target.
+        csv_buffer = io.StringIO()
+        writer = csv.writer(csv_buffer, lineterminator='\n')
+        writer.writerow([source_language, *target_languages])
         for term in terms:
-            source = term.get('source', '')
-            target = term.get('target', '')
-            csv_content += f'"{source}","{target}"\n'
+            writer.writerow(
+                [
+                    term.get('source', ''),
+                    *(term.get(lang, term.get('target', '')) for lang in target_languages),
+                ]
+            )
 
         # Create terminology data object
         terminology_data = TerminologyData(
-            terminology_data=csv_content.encode('utf-8'), format='CSV'
+            terminology_data=csv_buffer.getvalue().encode('utf-8'), format='CSV'
         )
 
         # Run synchronous method in thread pool

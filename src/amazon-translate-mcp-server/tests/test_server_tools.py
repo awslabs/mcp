@@ -381,6 +381,34 @@ class TestServerToolsExecution:
         assert 'error' not in result
 
     @pytest.mark.asyncio
+    async def test_create_terminology_csv_header_uses_language_codes(self):
+        """Test create_terminology writes the language codes as the CSV header row."""
+        import csv
+        import io
+        from unittest.mock import MagicMock
+
+        self.mock_services['terminology'].create_terminology.return_value = (
+            'arn:aws:translate:us-east-1:123456789012:terminology/new-terminology'
+        )
+
+        result = await server.create_terminology(
+            ctx=MagicMock(),
+            name='new-terminology',
+            description='New terminology',
+            source_language='en',
+            target_languages=['es'],
+            terms=[
+                {'source': 'hello', 'target': 'hola'},
+                {'source': 'say "hi"', 'target': 'di "hola"'},
+            ],
+        )
+
+        assert 'error' not in result
+        terminology_data = self.mock_services['terminology'].create_terminology.call_args[0][2]
+        rows = list(csv.reader(io.StringIO(terminology_data.terminology_data.decode('utf-8'))))
+        assert rows == [['en', 'es'], ['hello', 'hola'], ['say "hi"', 'di "hola"']]
+
+    @pytest.mark.asyncio
     async def test_import_terminology_tool_success(self):
         """Test import_terminology tool execution."""
         with patch('asyncio.get_event_loop') as mock_loop:
