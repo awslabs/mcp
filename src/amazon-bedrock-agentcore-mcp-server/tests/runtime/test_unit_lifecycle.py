@@ -299,6 +299,7 @@ class TestUpdateAgentRuntime:
     @pytest.mark.asyncio
     async def test_success_container(self, mock_ctx, control_factory, mock_control_client):
         """Successful container update returns new version."""
+        mock_control_client.get_agent_runtime.return_value = {}
         mock_control_client.update_agent_runtime.return_value = {
             'agentRuntimeArn': 'arn:test',
             'agentRuntimeId': 'id-1',
@@ -314,10 +315,12 @@ class TestUpdateAgentRuntime:
         )
         assert isinstance(result, UpdateRuntimeResponse)
         assert result.status == 'UPDATING'
+        mock_control_client.get_agent_runtime.assert_called_once_with(agentRuntimeId='id-1')
 
     @pytest.mark.asyncio
     async def test_success_code_deploy(self, mock_ctx, control_factory, mock_control_client):
         """Code deploy update sends codeConfiguration."""
+        mock_control_client.get_agent_runtime.return_value = {}
         mock_control_client.update_agent_runtime.return_value = {
             'agentRuntimeArn': 'arn:test',
             'agentRuntimeId': 'id-1',
@@ -341,6 +344,7 @@ class TestUpdateAgentRuntime:
     @pytest.mark.asyncio
     async def test_code_deploy_no_optional(self, mock_ctx, control_factory, mock_control_client):
         """Code deploy update without runtime/entry_point omits them."""
+        mock_control_client.get_agent_runtime.return_value = {}
         mock_control_client.update_agent_runtime.return_value = {
             'agentRuntimeArn': 'arn:test',
             'agentRuntimeId': 'id-1',
@@ -363,6 +367,7 @@ class TestUpdateAgentRuntime:
     @pytest.mark.asyncio
     async def test_all_optional_params(self, mock_ctx, control_factory, mock_control_client):
         """All optional update params are forwarded."""
+        mock_control_client.get_agent_runtime.return_value = {}
         mock_control_client.update_agent_runtime.return_value = {
             'agentRuntimeArn': 'arn:test',
             'agentRuntimeId': 'id-1',
@@ -396,8 +401,188 @@ class TestUpdateAgentRuntime:
         assert 'sg-2' in net['networkModeConfig']['securityGroups']
 
     @pytest.mark.asyncio
-    async def test_error_no_artifact(self, mock_ctx, control_factory):
-        """Missing artifact fields returns error."""
+    async def test_preserves_existing_config_when_updating_image(
+        self, mock_ctx, control_factory, mock_control_client
+    ):
+        """Updating container_uri preserves all existing updatable config fields."""
+        existing_env = {'API_KEY': 'secret', 'STAGE': 'prod'}
+        existing_auth = {
+            'customJWTAuthorizer': {
+                'discoveryUrl': 'https://issuer.example.com/.well-known/openid-configuration',
+                'allowedAudience': ['my-app'],
+            }
+        }
+        existing_headers = {'requestHeaderAllowlist': ['X-Custom-Header']}
+        existing_fs = [
+            {
+                'sessionStorage': {
+                    'mountPath': '/mnt/data',
+                }
+            }
+        ]
+        existing_meta = {'allowedRequestHeaders': ['Authorization']}
+        existing_net = {
+            'networkMode': 'VPC',
+            'networkModeConfig': {
+                'subnets': ['subnet-1', 'subnet-2'],
+                'securityGroups': ['sg-1'],
+            },
+        }
+        existing_lc = {'idleRuntimeSessionTimeout': 900, 'maxLifetime': 28800}
+        existing_proto = {'serverProtocol': 'MCP'}
+        existing_hooks = {'preInvocation': {'target': 'arn:hook'}}
+        existing_capacity = {'capacityProvider': 'default'}
+        existing_ports = [8080]
+        existing_resources = [{'resourceArn': 'arn:resource'}]
+
+        mock_control_client.get_agent_runtime.return_value = {
+            'agentRuntimeId': 'id-1',
+            'agentRuntimeArn': 'arn:test',
+            'agentRuntimeName': 'my_agent',
+            'agentRuntimeVersion': '1',
+            'status': 'READY',
+            'description': 'Existing description',
+            'environmentVariables': existing_env,
+            'authorizerConfiguration': existing_auth,
+            'requestHeaderConfiguration': existing_headers,
+            'filesystemConfigurations': existing_fs,
+            'metadataConfiguration': existing_meta,
+            'networkConfiguration': existing_net,
+            'lifecycleConfiguration': existing_lc,
+            'protocolConfiguration': existing_proto,
+            'hooksConfiguration': existing_hooks,
+            'capacityProviderConfiguration': existing_capacity,
+            'platformVersion': '2.0',
+            'allowedPorts': existing_ports,
+            'resourceConfigurations': existing_resources,
+        }
+        mock_control_client.update_agent_runtime.return_value = {
+            'agentRuntimeArn': 'arn:test',
+            'agentRuntimeId': 'id-1',
+            'agentRuntimeVersion': '2',
+            'status': 'UPDATING',
+        }
+        tools = LifecycleTools(control_factory)
+        result = await tools.update_agent_runtime(
+            ctx=mock_ctx,
+            agent_runtime_id='id-1',
+            role_arn='arn:role',
+            container_uri='new-uri:v2',
+        )
+        assert isinstance(result, UpdateRuntimeResponse)
+        assert result.status == 'UPDATING'
+        call_kwargs = mock_control_client.update_agent_runtime.call_args[1]
+        assert call_kwargs['agentRuntimeArtifact'] == {
+            'containerConfiguration': {'containerUri': 'new-uri:v2'}
+        }
+        assert call_kwargs['description'] == 'Existing description'
+        assert call_kwargs['environmentVariables'] == existing_env
+        assert call_kwargs['authorizerConfiguration'] == existing_auth
+        assert call_kwargs['requestHeaderConfiguration'] == existing_headers
+        assert call_kwargs['filesystemConfigurations'] == existing_fs
+        assert call_kwargs['metadataConfiguration'] == existing_meta
+        assert call_kwargs['networkConfiguration'] == existing_net
+        assert call_kwargs['lifecycleConfiguration'] == existing_lc
+        assert call_kwargs['protocolConfiguration'] == existing_proto
+        assert call_kwargs['hooksConfiguration'] == existing_hooks
+        assert call_kwargs['capacityProviderConfiguration'] == existing_capacity
+        assert call_kwargs['platformVersion'] == '2.0'
+        assert call_kwargs['allowedPorts'] == existing_ports
+        assert call_kwargs['resourceConfigurations'] == existing_resources
+
+    @pytest.mark.asyncio
+    async def test_explicit_overrides_win_while_preserving_other_fields(
+        self, mock_ctx, control_factory, mock_control_client
+    ):
+        """Explicitly passed fields override existing values; others are preserved."""
+        mock_control_client.get_agent_runtime.return_value = {
+            'agentRuntimeId': 'id-1',
+            'description': 'Old desc',
+            'protocolConfiguration': {'serverProtocol': 'HTTP'},
+            'lifecycleConfiguration': {'idleRuntimeSessionTimeout': 900, 'maxLifetime': 28800},
+            'environmentVariables': {'KEEP': 'yes'},
+            'authorizerConfiguration': {'customJWTAuthorizer': {'discoveryUrl': 'https://a'}},
+            'networkConfiguration': {
+                'networkMode': 'VPC',
+                'networkModeConfig': {
+                    'subnets': ['subnet-old'],
+                    'securityGroups': ['sg-old'],
+                },
+            },
+        }
+        mock_control_client.update_agent_runtime.return_value = {
+            'agentRuntimeArn': 'arn:test',
+            'agentRuntimeId': 'id-1',
+            'agentRuntimeVersion': '2',
+            'status': 'UPDATING',
+        }
+        tools = LifecycleTools(control_factory)
+        await tools.update_agent_runtime(
+            ctx=mock_ctx,
+            agent_runtime_id='id-1',
+            role_arn='arn:role',
+            container_uri='uri:v2',
+            description='New desc',
+            server_protocol='MCP',
+            idle_timeout=300,
+            subnets='subnet-new',
+        )
+        call_kwargs = mock_control_client.update_agent_runtime.call_args[1]
+        assert call_kwargs['description'] == 'New desc'
+        assert call_kwargs['protocolConfiguration'] == {'serverProtocol': 'MCP'}
+        assert call_kwargs['lifecycleConfiguration'] == {
+            'idleRuntimeSessionTimeout': 300,
+            'maxLifetime': 28800,
+        }
+        assert call_kwargs['environmentVariables'] == {'KEEP': 'yes'}
+        assert call_kwargs['authorizerConfiguration'] == {
+            'customJWTAuthorizer': {'discoveryUrl': 'https://a'}
+        }
+        assert call_kwargs['networkConfiguration'] == {
+            'networkMode': 'VPC',
+            'networkModeConfig': {
+                'subnets': ['subnet-new'],
+                'securityGroups': ['sg-old'],
+            },
+        }
+
+    @pytest.mark.asyncio
+    async def test_explicit_public_switches_from_vpc(
+        self, mock_ctx, control_factory, mock_control_client
+    ):
+        """Passing network_mode='PUBLIC' explicitly switches a VPC runtime to PUBLIC."""
+        mock_control_client.get_agent_runtime.return_value = {
+            'agentRuntimeId': 'id-1',
+            'networkConfiguration': {
+                'networkMode': 'VPC',
+                'networkModeConfig': {
+                    'subnets': ['subnet-1'],
+                    'securityGroups': ['sg-1'],
+                },
+            },
+            'environmentVariables': {'KEEP': 'yes'},
+        }
+        mock_control_client.update_agent_runtime.return_value = {
+            'agentRuntimeArn': 'arn:test',
+            'agentRuntimeId': 'id-1',
+            'agentRuntimeVersion': '2',
+            'status': 'UPDATING',
+        }
+        tools = LifecycleTools(control_factory)
+        await tools.update_agent_runtime(
+            ctx=mock_ctx,
+            agent_runtime_id='id-1',
+            role_arn='arn:role',
+            container_uri='uri:v2',
+            network_mode='PUBLIC',
+        )
+        call_kwargs = mock_control_client.update_agent_runtime.call_args[1]
+        assert call_kwargs['networkConfiguration'] == {'networkMode': 'PUBLIC'}
+        assert call_kwargs['environmentVariables'] == {'KEEP': 'yes'}
+
+    @pytest.mark.asyncio
+    async def test_error_no_artifact(self, mock_ctx, control_factory, mock_control_client):
+        """Missing artifact fields returns error without calling API."""
         tools = LifecycleTools(control_factory)
         result = await tools.update_agent_runtime(
             ctx=mock_ctx,
@@ -406,10 +591,32 @@ class TestUpdateAgentRuntime:
         )
         assert isinstance(result, UpdateRuntimeResponse)
         assert result.status == 'error'
+        mock_control_client.get_agent_runtime.assert_not_called()
+        mock_control_client.update_agent_runtime.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_handles_get_client_error(self, mock_ctx, control_factory, mock_control_client):
+        """ClientError during initial get_agent_runtime returns ErrorResponse."""
+        mock_control_client.get_agent_runtime.side_effect = _client_error(
+            'ResourceNotFoundException',
+            'Not found',
+            404,
+        )
+        tools = LifecycleTools(control_factory)
+        result = await tools.update_agent_runtime(
+            ctx=mock_ctx,
+            agent_runtime_id='missing-id',
+            role_arn='arn:role',
+            container_uri='uri',
+        )
+        assert isinstance(result, ErrorResponse)
+        assert result.error_type == 'ResourceNotFoundException'
+        mock_control_client.update_agent_runtime.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handles_client_error(self, mock_ctx, control_factory, mock_control_client):
         """ClientError during update is returned as ErrorResponse."""
+        mock_control_client.get_agent_runtime.return_value = {}
         mock_control_client.update_agent_runtime.side_effect = _client_error(
             'ConflictException',
             'In progress',
