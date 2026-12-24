@@ -106,8 +106,8 @@ def mock_mcp() -> MagicMock:
 def mock_async_mcp() -> AsyncMock:
     """Create an async mock FastMCP instance."""
     mcp = AsyncMock()
-    # Make add_tool_transformation and disable synchronous as they are in the real implementation
-    mcp.add_tool_transformation = MagicMock()
+    # Make add_transform and disable synchronous as they are in the real implementation
+    mcp.add_transform = MagicMock()
     mcp.disable = MagicMock()
     return mcp
 
@@ -305,6 +305,7 @@ class TestApplyToolTransformations:
 class TestAddEcsGuidanceToKnowledgeTools:
     """Test the _add_ecs_guidance_to_knowledge_tools function."""
 
+    @patch("awslabs.ecs_mcp_server.modules.aws_knowledge_proxy.ToolTransform")
     @patch("awslabs.ecs_mcp_server.modules.aws_knowledge_proxy.logger")
     @patch("awslabs.ecs_mcp_server.modules.aws_knowledge_proxy.ToolTransformConfig")
     @pytest.mark.asyncio
@@ -312,6 +313,7 @@ class TestAddEcsGuidanceToKnowledgeTools:
         self,
         mock_transform_config: MagicMock,
         mock_logger: MagicMock,
+        mock_tool_transform: MagicMock,
         mock_async_mcp: AsyncMock,
         sample_tools_list: List[MagicMock],
         mock_transform_configs: List[MagicMock],
@@ -337,14 +339,17 @@ class TestAddEcsGuidanceToKnowledgeTools:
         ]
         mock_transform_config.assert_has_calls(expected_calls)
 
-        # Verify transformations were added
-        expected_transform_calls = [
-            call(tool_name, config)
-            for tool_name, config in zip(
-                EXPECTED_KNOWLEDGE_TOOLS, mock_transform_configs, strict=False
-            )
-        ]
-        mock_async_mcp.add_tool_transformation.assert_has_calls(expected_transform_calls)
+        # Verify one ToolTransform per tool was added
+        mock_tool_transform.assert_has_calls(
+            [
+                call({tool_name: config})
+                for tool_name, config in zip(
+                    EXPECTED_KNOWLEDGE_TOOLS, mock_transform_configs, strict=False
+                )
+            ]
+        )
+        assert mock_async_mcp.add_transform.call_count == len(EXPECTED_KNOWLEDGE_TOOLS)
+        mock_async_mcp.add_transform.assert_called_with(mock_tool_transform.return_value)
 
         # Verify logging
         mock_logger.debug.assert_called_once_with("Added ECS guidance to AWS Knowledge tools")
@@ -389,11 +394,16 @@ class TestAddEcsGuidanceToKnowledgeTools:
             f"Error applying tool transformations: {error_message}"
         )
 
+    @patch("awslabs.ecs_mcp_server.modules.aws_knowledge_proxy.ToolTransform")
     @patch("awslabs.ecs_mcp_server.modules.aws_knowledge_proxy.logger")
     @patch("awslabs.ecs_mcp_server.modules.aws_knowledge_proxy.ToolTransformConfig")
     @pytest.mark.asyncio
     async def test_add_ecs_guidance_transform_exception(
-        self, mock_transform_config: MagicMock, mock_logger: MagicMock, mock_async_mcp: AsyncMock
+        self,
+        mock_transform_config: MagicMock,
+        mock_logger: MagicMock,
+        mock_tool_transform: MagicMock,
+        mock_async_mcp: AsyncMock,
     ) -> None:
         """Test ECS guidance addition with transformation exception."""
         # Setup mocks - list_tools returns a list
@@ -401,9 +411,9 @@ class TestAddEcsGuidanceToKnowledgeTools:
             _make_mock_tool("aws_knowledge_aws___search_documentation", "Test description"),
         ]
 
-        # Make add_tool_transformation a regular synchronous mock that raises exception
+        # Make add_transform a regular synchronous mock that raises exception
         error_message = "Transform failed"
-        mock_async_mcp.add_tool_transformation = MagicMock(side_effect=Exception(error_message))
+        mock_async_mcp.add_transform = MagicMock(side_effect=Exception(error_message))
 
         # Call the function and expect exception to propagate
         with pytest.raises(Exception, match=error_message):
@@ -718,3 +728,33 @@ class TestModuleIntegration:
 
         for tool_name in EXPECTED_KNOWLEDGE_TOOLS:
             assert isinstance(tool_name, str)
+
+
+class TestEcsGuidanceOnRealServer:
+    """Run the guidance step against a real FastMCP server instead of a mock."""
+
+    @pytest.mark.asyncio
+    async def test_guidance_is_applied_to_a_real_fastmcp_server(self) -> None:
+        """Allowlisted tools gain the ECS guidance; other tools are left alone."""
+        from fastmcp import FastMCP
+
+        mcp = FastMCP("guidance-regression")
+        guided = [
+            "aws_knowledge_aws___search_documentation",
+            "aws_knowledge_aws___read_documentation",
+        ]
+        other = "unrelated_tool"
+
+        def documentation_tool(query: str) -> str:
+            """Original description."""
+            return query
+
+        for name in [*guided, other]:
+            mcp.tool(name=name)(documentation_tool)
+
+        await _add_ecs_guidance_to_knowledge_tools(mcp)
+
+        tools = {tool.name: tool for tool in await mcp.list_tools()}
+        for name in guided:
+            assert tools[name].description == "Original description." + ECS_TOOL_GUIDANCE
+        assert tools[other].description == "Original description."
