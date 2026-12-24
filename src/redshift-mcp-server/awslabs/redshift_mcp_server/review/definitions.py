@@ -14,6 +14,13 @@
 
 """Definition of evaluation signals and recommendations."""
 
+from awslabs.redshift_mcp_server.consts import (
+    CLUSTER_TYPE_EXPRESS,
+    CLUSTER_TYPE_PROVISIONED,
+    CLUSTER_TYPE_SERVERLESS,
+)
+
+
 RECOMMENDATIONS: dict[str, str] = {
     'REC_001': """\
 ## For additional performance, migrate to RG instances
@@ -349,6 +356,21 @@ SIGNAL_UNITS: dict[str, str] = {
     'WorkloadEvaluation': 'workload types',
     'ServerlessScaling': 'cluster',
 }
+
+
+# Scope tags a target of each compute type selects from SIGNAL_EVALUATION_SQL. 'all' means
+# every compute type that has diagnostics, not every compute type: those signals read cluster
+# system views, which answer permission denied on Express, so Express carries its own tag
+# rather than joining 'all' - which keeps the system-view signals with the types whose views
+# they read.
+CLUSTER_TYPE_SIGNAL_SCOPES: dict[str, frozenset[str]] = {
+    CLUSTER_TYPE_PROVISIONED: frozenset({'all', 'provisioned'}),
+    CLUSTER_TYPE_SERVERLESS: frozenset({'all', 'serverless'}),
+    CLUSTER_TYPE_EXPRESS: frozenset({'express'}),
+}
+
+# An unrecognized type takes the provisioned arm, as it does today.
+DEFAULT_SIGNAL_SCOPES = frozenset({'all', 'provisioned'})
 
 
 # Queries are rendered with str.format(node_type=...) before they run: a {node_type}
@@ -1076,6 +1098,16 @@ FROM stats
 WHERE sample_minutes >= 60
   AND base_rpu BETWEEN 8 AND 512
   AND peak_rpu >= base_rpu * 2
+""",
+    ),
+    (
+        'ExpressAvailability',
+        'express',
+        """\
+-- ExpressAvailability
+-- No finding branch. The NULL recommendation id makes the executor's
+-- `count > 0 and rec_id` test false, so this row raises nothing (4.3).
+SELECT 1 AS row_count, NULL AS recommendation_id, 'Express availability' AS signal_name
 """,
     ),
 ]

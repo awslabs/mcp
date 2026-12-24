@@ -330,7 +330,7 @@ class TestAsyncmyPoolConnectionExecuteQuery:
         # Should have disabled autocommit and started read-only transaction
         mock_conn.autocommit.assert_any_call(False)
         calls = mock_readonly_cursor.execute.call_args_list
-        assert any('SET TRANSACTION READ ONLY' in str(c) for c in calls)
+        assert any('SET SESSION TRANSACTION READ ONLY' in str(c) for c in calls)
         assert any('START TRANSACTION' in str(c) for c in calls)
         # Should rollback and re-enable autocommit after query (in finally block)
         mock_conn.rollback.assert_called_once()

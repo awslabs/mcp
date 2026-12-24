@@ -229,12 +229,20 @@ SUSPICIOUS_PATTERNS = [
     r'(?i)\blast_insert_id\s*\(\s*[^)\s]',
 ]
 
-# MySQL conditional comment marker (`/*!`). MySQL 5.0+ executes the contents
-# of these blocks while sqlparse strips them, so the detector would otherwise
-# never see what the database is going to run. We treat any presence of `/*!`
-# as a suspicious pattern in its own right; there is no benign reason for an
-# LLM-generated query to use a MySQL conditional comment through this server.
-MYSQL_CONDITIONAL_COMMENT_PATTERN = r'/\*!'
+# Executable comment markers: MySQL `/*!` and MariaDB `/*M!`. The server runs
+# the contents of these blocks while sqlparse strips them, so the detector
+# would otherwise never see what the database is going to run. We treat any
+# presence of either marker as a suspicious pattern in its own right; there is
+# no benign reason for an LLM-generated query to use an executable comment
+# through this server. Case-insensitive so `/*m!` is covered as well.
+MYSQL_CONDITIONAL_COMMENT_PATTERN = r'(?i)/\*M?!'
+
+# Sentinel returned when a statement made only of `/* ... */` blocks has
+# nothing left once comments are stripped. Executable comments exist only in
+# block form, so such a statement is rejected instead of being sent to the
+# database unscanned. Statements made only of `--` / `#` line comments run
+# nothing and are not affected.
+EMPTY_AFTER_COMMENT_STRIP = 'EMPTY_AFTER_COMMENT_STRIP'
 
 
 # Session variables that disable integrity / security controls. Setting
@@ -373,6 +381,11 @@ def _strip_comments_for_scan(sql: str) -> str:
     return _strip_mysql_hash_comments(stripped)
 
 
+def _only_block_comments(sql: str, stripped: str) -> bool:
+    """True if ``sql`` has block comments and nothing is left after stripping."""
+    return '/*' in sql and bool(sql.strip()) and not stripped.strip()
+
+
 def detect_mutating_keywords(sql_text: str) -> list[str]:
     r"""Return a list of mutating keywords found in the SQL (excluding comments).
 
@@ -405,6 +418,8 @@ def detect_mutating_keywords(sql_text: str) -> list[str]:
         # when callers do not also invoke check_sql_injection_risk.
         return ['MYSQL_CONDITIONAL_COMMENT']
     sql_for_check = _strip_comments_for_scan(sql_text)
+    if _only_block_comments(sql_text, sql_for_check):
+        return [EMPTY_AFTER_COMMENT_STRIP]
     matches = MUTATING_PATTERN.findall(sql_for_check)
     matches += STATEMENT_START_MUTATING_PATTERN.findall(sql_for_check)
     return list({re.sub(r'\s+', ' ', m).upper() for m in matches})
@@ -456,6 +471,18 @@ def check_sql_injection_risk(sql: str) -> list[dict]:
     # Stage 2: strip ordinary comments (including no-space MySQL ``#``),
     # then run the regex sweep.
     sql_for_check = _strip_comments_for_scan(sql)
+
+    # Stage 2 backstop: a statement made only of block comments leaves nothing
+    # for the checks below to scan.
+    if _only_block_comments(sql, sql_for_check):
+        issues.append(
+            {
+                'type': 'sql',
+                'message': f'Suspicious pattern in query: {sql}',
+                'severity': 'high',
+            }
+        )
+        return issues
 
     # Stage 2a: reject SET of security-sensitive session variables in
     # both read and write mode. These disable integrity / security
