@@ -470,8 +470,8 @@ def internal_create_connection(
 
     # Resolve the operator-configured Secrets Manager ARN (per-target → default).
     # This is a pure in-memory lookup so we can detect stale cached connections
-    # without any network call. The RDS MasterUserSecret fallback is deferred to
-    # AFTER the cache check so a cached reconnect stays offline (mirrors oracle).
+    # without any network call. An unpinned target with no default is refused
+    # after the cache check; there is no RDS MasterUserSecret fallback.
     # The LLM chooses only the instance_identifier target key; it cannot supply
     # ARN values — those come exclusively from operator --secret_arn flags.
     target_key = instance_identifier
@@ -507,40 +507,17 @@ def internal_create_connection(
         )
         return (existing_conn, llm_response, None)
 
-    # No operator-configured ARN: fall back to the instance's RDS MasterUserSecret.
-    if not secret_arn:
-        rds_client = boto3.client(
-            'rds', region_name=region, config=Config(user_agent_extra=__user_agent__)
-        )
-        try:
-            response = rds_client.describe_db_instances(DBInstanceIdentifier=instance_identifier)
-        except ClientError as e:
-            code = e.response['Error']['Code']
-            if code == 'DBInstanceNotFound':
-                raise ValueError(
-                    f"RDS instance '{instance_identifier}' not found in region '{region}'"
-                ) from e
-            raise ValueError(
-                f'Failed to describe RDS instance: {e.response["Error"]["Message"]}'
-            ) from e
-
-        instances = response.get('DBInstances', [])
-        if not instances:
-            raise ValueError(
-                f"describe_db_instances returned no instances for '{instance_identifier}'"
-            )
-        master_secret = instances[0].get('MasterUserSecret', {})
-        secret_arn = master_secret.get('SecretArn', '') if master_secret else ''
-        if secret_arn:
-            logger.info(f'Using RDS MasterUserSecret metadata for instance {target_key}')
-
+    # No operator-configured ARN: refuse. No RDS MasterUserSecret fallback.
+    # The model chooses the instance, so letting an unpinned target resolve to
+    # its RDS MasterUserSecret would connect it as the master user of any
+    # instance this server's AWS identity can describe.
     if not secret_arn:
         raise ValueError(
             f"No secret resolved for instance '{instance_identifier}': "
-            f'no per-target --secret_arn matched this instance, no bare default '
-            f'--secret_arn was configured, and the instance has no managed '
-            f'MasterUserSecret. Supply --secret_arn <arn> (bare default) or '
-            f'--secret_arn {instance_identifier}=<arn> (per-target).'
+            f'no per-target --secret_arn matched this instance and no bare default '
+            f'--secret_arn was configured. Supply --secret_arn <arn> (bare default) '
+            f'or --secret_arn {instance_identifier}=<arn> (per-target). Connecting '
+            f'to the RDS-managed MasterUserSecret is no longer supported.'
         )
 
     # Validate the endpoint against RDS or the allowed list.
@@ -728,12 +705,9 @@ def main():
             'from the connect_to_database tool).\n'
             '  - "<arn>" without "=" — bare ARN used as the default for any '
             'target the operator did not pin explicitly (at most one allowed).\n'
-            'Resolution order: per-target ARN > bare default ARN > RDS '
-            'MasterUserSecret metadata. A bare default takes precedence over '
-            'the instance MasterUserSecret for all unpinned instances. '
-            'The RDS MasterUserSecret is consulted for a given instance only '
-            'when that instance has no per-target ARN and no bare default is '
-            'configured. '
+            'Resolution order: per-target ARN > bare default ARN. An unpinned '
+            'target with no bare default is refused; there is no RDS '
+            'MasterUserSecret fallback. '
             'The LLM cannot supply a secret ARN value — it only chooses which '
             'instance to target; ARNs come exclusively from the operator here.'
         ),
