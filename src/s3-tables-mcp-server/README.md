@@ -25,7 +25,7 @@ The S3 Tables MCP Server simplifies the management of S3-based tables by providi
 - **Table Management**: Create, rename, and list individual tables within namespaces for flexible data modeling. (No delete or general update operations; only renaming is supported.)
 - **Maintenance Configuration**: Retrieve maintenance settings for tables and buckets. (Read-only; no update or delete.)
 - **Policy Management**: Access resource policies for tables and buckets to control access and security. (Read-only; no update or delete.)
-- **Metadata Management**: View detailed table metadata, including schema and storage information. Metadata file can be updated.
+- **Metadata Management**: View detailed table metadata, including storage information and the current Iceberg schema with column documentation via `get_table_schema`. Metadata file can be updated.
 - **Read-Only Mode**: Enable an optional security mode that restricts all operations to read-only, preventing any modifications.
 - **SQL Query Support**: Run **read-only** SQL queries directly against S3 Tables for seamless data analysis and reporting. For write operations, only **appending new data** (inserts) is supported; updates and deletes via SQL are not available.
 - **CSV to Table Conversion**: Automatically create S3 Tables from CSV files uploaded to S3, streamlining data ingestion and onboarding. (No delete or update of tables via this operation.)
@@ -218,7 +218,7 @@ Versions before this change logged full tool arguments and responses by default.
 | `Create a table bucket with name hello-world` | Creates a new S3 Tables bucket for organizing and managing table data with the specified name |
 | `Create an s3 table from s3://my-bucket/data.csv` | Automatically generates an S3 Table from an existing CSV file in S3, enabling immediate querying and analysis of the data |
 | `List all tables in the sales namespace` | Displays all available tables within a specific namespace for data discovery and exploration |
-| `Show the schema for customer_data table` | Retrieves the table structure and column definitions to understand the data format and types |
+| `Show the schema for customer_data table` | Uses `get_table_schema` to retrieve field names, types and optional column descriptions without reading table rows |
 | `Run a query to find monthly revenue trends` | Performs data analysis using **read-only** SQL queries to extract business insights from stored table data. For write operations, only appending new data (inserts) is supported; updates and deletes are not available via SQL. |
 
 ## Using Kiro with S3 Tables MCP Server
