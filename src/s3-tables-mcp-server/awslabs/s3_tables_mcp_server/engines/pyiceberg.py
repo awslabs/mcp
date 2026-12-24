@@ -189,6 +189,13 @@ class PyIcebergEngine:
         except Exception as e:
             raise Exception(f'Error executing query: {str(e)}')
 
+    def get_table_schema(self, table_name: str) -> Dict[str, Any]:
+        """Return the current Iceberg schema with field documentation, without reading rows."""
+        if self._catalog is None:
+            raise ConnectionError('No active catalog for PyIceberg')
+        table = self._catalog.load_table((self.config.namespace, table_name))
+        return table.schema().model_dump(mode='json', by_alias=True, exclude_none=True)
+
     def test_connection(self) -> bool:
         """Test the connection by listing namespaces."""
         if not self._session:

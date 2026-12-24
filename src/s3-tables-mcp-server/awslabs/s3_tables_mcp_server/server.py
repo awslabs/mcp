@@ -694,6 +694,35 @@ async def query_database(
 
 @app.tool()
 @log_tool_call_with_response
+async def get_table_schema(
+    warehouse: Annotated[str, Field(..., description='Warehouse string for Iceberg catalog')],
+    region: Annotated[
+        str, Field(..., description='AWS region for S3Tables/Iceberg REST endpoint')
+    ],
+    namespace: Annotated[str, NAMESPACE_NAME_FIELD],
+    table_name: Annotated[str, TABLE_NAME_FIELD],
+    catalog_name: Annotated[
+        str, Field('s3tablescatalog', description='Catalog name')
+    ] = 's3tablescatalog',
+) -> Dict[str, Any]:
+    """Retrieve an S3 table's current Iceberg schema, including column descriptions.
+
+    Returns the field definitions, types, required flags, and optional doc strings
+    (including nested field documentation) in Iceberg's schema format.
+    No table rows are queried or modified. Use this read-only tool for schema context
+    before generating SQL queries. A field without a description has no doc member.
+    """
+    return await database.get_table_schema_resource(
+        warehouse=warehouse,
+        region=region,
+        namespace=namespace,
+        table_name=table_name,
+        catalog_name=catalog_name,
+    )
+
+
+@app.tool()
+@log_tool_call_with_response
 @write_operation
 async def import_csv_to_table(
     warehouse: Annotated[str, Field(..., description='Warehouse string for Iceberg catalog')],
