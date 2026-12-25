@@ -312,7 +312,7 @@ def test_pdf_text_extraction_stops_between_pages():
         return f'page {number}'
 
     pages = [
-        MagicMock(extract_text=MagicMock(side_effect=lambda n=n: extract_text(n)))
+        MagicMock(extract_text=MagicMock(side_effect=lambda n=n, **_: extract_text(n)))
         for n in (1, 2, 3)
     ]
     pdf = MagicMock()
