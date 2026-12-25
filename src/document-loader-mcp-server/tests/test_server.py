@@ -1401,7 +1401,8 @@ def _write_pdf_line(path: Path, text: str, font_size: int, layout: str) -> str:
     """Write a one-page PDF with one line of text.
 
     The layout says how the words are separated: by 'spaces', by 'gaps' without any space
-    character, as in many LaTeX PDFs, or by spaces with 'letter-spaced' characters.
+    character, as in many LaTeX PDFs, or by spaces with 'letter-spaced' or 'wide-letter-spaced'
+    characters.
     """
     from reportlab.pdfgen import canvas
 
@@ -1413,8 +1414,8 @@ def _write_pdf_line(path: Path, text: str, font_size: int, layout: str) -> str:
             pdf.drawString(x, 720, word)
             x += pdf.stringWidth(word + ' ', 'Helvetica', font_size)
     else:
-        char_space = 0.1 * font_size if layout == 'letter-spaced' else 0
-        pdf.drawString(20, 720, text, charSpace=char_space)
+        letter_spacing = {'letter-spaced': 0.1, 'wide-letter-spaced': 0.2}.get(layout, 0)
+        pdf.drawString(20, 720, text, charSpace=letter_spacing * font_size)
     pdf.save()
     return str(path)
 
@@ -1431,6 +1432,19 @@ async def test_read_document_pdf_keeps_words_apart(tmp_path, layout, font_size):
 
     assert result.status == 'success'
     assert result.content == f'--- Page 1 ---\n{text}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('font_size', [6, 8, 10, 12, 24])
+async def test_read_document_pdf_splits_wide_letter_spacing(tmp_path, font_size):
+    """Known trade-off: letter spacing above the word gap ratio splits words at any font size."""
+    text = 'The invoice is due'
+    pdf = _write_pdf_line(tmp_path / 'line.pdf', text, font_size, 'wide-letter-spaced')
+
+    result = await call_mcp_tool('read_document', pdf, 'pdf')
+
+    assert result.status == 'success'
+    assert result.content == f'--- Page 1 ---\n{" ".join(text.replace(" ", ""))}'
 
 
 if __name__ == '__main__':
