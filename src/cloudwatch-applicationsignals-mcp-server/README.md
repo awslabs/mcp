@@ -1067,7 +1067,7 @@ The server requires the following AWS IAM permissions:
 - `AWS_PROFILE` - AWS profile name to use for authentication (defaults to `default` profile)
 - `AWS_REGION` - AWS region (defaults to us-east-1)
 - `MCP_CLOUDWATCH_APPLICATION_SIGNALS_LOG_LEVEL` - Logging level (defaults to INFO)
-- `AUDITOR_LOG_PATH` - Path for audit log files (defaults to /tmp)
+- `AUDITOR_LOG_PATH` - Path for audit log files (defaults to /tmp). On macOS and Linux the server creates these files with mode 0600, sets its existing files to that mode, and does not follow a symbolic link at the file path
 - `MCP_RUM_ENDPOINT` - Override RUM API endpoint URL (for testing against non-production environments)
 
 ### AWS Credentials
