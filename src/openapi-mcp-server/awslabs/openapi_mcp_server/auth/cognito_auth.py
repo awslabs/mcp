@@ -29,6 +29,10 @@ from awslabs.openapi_mcp_server.auth.bearer_auth import BearerAuthProvider
 from typing import Dict, Optional
 
 
+# Seconds to wait for the token endpoint, the same limit as for API calls (HttpClientFactory)
+TOKEN_REQUEST_TIMEOUT = 30
+
+
 class CognitoAuthProvider(BearerAuthProvider):
     """Cognito User Pool authentication provider.
 
@@ -307,7 +311,9 @@ class CognitoAuthProvider(BearerAuthProvider):
                 logger.debug(f'Using scopes: {data["scope"]}')
 
             logger.debug(f'Making token request to: {token_endpoint}')
-            response = requests.post(token_endpoint, headers=headers, data=data)
+            response = requests.post(
+                token_endpoint, headers=headers, data=data, timeout=TOKEN_REQUEST_TIMEOUT
+            )
 
             if response.status_code != 200:
                 logger.error(f'Token request failed: {response.status_code} {response.text}')
