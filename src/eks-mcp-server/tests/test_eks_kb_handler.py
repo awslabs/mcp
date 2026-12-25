@@ -15,6 +15,7 @@
 """Tests for the EKSKnowledgeBaseHandler class."""
 
 import pytest
+import requests
 from awslabs.eks_mcp_server.eks_kb_handler import EKSKnowledgeBaseHandler
 from unittest.mock import MagicMock, patch
 
@@ -64,3 +65,19 @@ class TestEKSKnowledgeBaseHandler:
             result = await handler.search_eks_troubleshoot_guide('test query')
             assert result.is_error
             assert 'Error: network error' in result.content[0].text
+
+    @pytest.mark.asyncio
+    @patch('awslabs.eks_mcp_server.eks_kb_handler.AWSSigV4')
+    async def test_search_eks_troubleshoot_guide_timeout(self, mock_aws_auth, mock_mcp):
+        # Create a mock for AWSSigV4 to prevent AWS credential access
+        mock_auth_instance = MagicMock()
+        mock_aws_auth.return_value = mock_auth_instance
+
+        handler = EKSKnowledgeBaseHandler(mock_mcp)
+        with patch('awslabs.eks_mcp_server.eks_kb_handler.requests.post') as mock_post:
+            mock_post.side_effect = requests.ReadTimeout('Read timed out.')
+            result = await handler.search_eks_troubleshoot_guide('test query')
+            assert result.is_error
+            assert 'Error: Read timed out.' in result.content[0].text
+            # Without a timeout, requests waits forever for an endpoint that does not answer
+            assert mock_post.call_args.kwargs.get('timeout')
