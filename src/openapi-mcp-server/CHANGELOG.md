@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - The `LOG_LEVEL` environment variable shown in the README install configurations was ignored: the server always logged at `INFO` unless `--log-level` was passed. `LOG_LEVEL` now sets the default level (case-insensitive); `--log-level` still takes precedence, and an unrecognized value falls back to `INFO` with a warning.
+- The Cognito client credentials token request had no timeout: a token endpoint that accepted the connection and never answered blocked the server forever at startup, without an error. The request now gives up after 30 seconds without an answer and is handled like any other failed token request.
 
 ## [1.1.0] - 2026-05-31
 
