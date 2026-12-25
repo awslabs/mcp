@@ -152,6 +152,26 @@ class TestLookupEvents:
 
     @pytest.mark.asyncio
     @patch.object(CloudTrailTools, '_get_cloudtrail_client')
+    async def test_lookup_events_fractional_time_without_offset(
+        self, mock_get_client, tools, mock_context
+    ):
+        """A naive ISO timestamp denotes UTC even when it includes fractions."""
+        client = mock_get_client.return_value
+        client.lookup_events.return_value = {'Events': []}
+
+        result = await tools.lookup_events(
+            mock_context,
+            start_time='2025-01-02T03:04:05.125',
+            end_time='2025-01-02T04:04:05.250+01:00',
+        )
+
+        params = client.lookup_events.call_args.kwargs
+        assert params['StartTime'] == datetime(2025, 1, 2, 3, 4, 5, 125000, tzinfo=timezone.utc)
+        assert result['query_params']['start_time'] == '2025-01-02T03:04:05.125000+00:00'
+        assert result['query_params']['end_time'] == '2025-01-02T04:04:05.250000+01:00'
+
+    @pytest.mark.asyncio
+    @patch.object(CloudTrailTools, '_get_cloudtrail_client')
     async def test_lookup_events_with_filters(
         self, mock_get_client, tools, mock_context, sample_events
     ):
