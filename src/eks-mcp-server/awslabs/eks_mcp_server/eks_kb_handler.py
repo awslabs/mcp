@@ -25,6 +25,8 @@ from requests_auth_aws_sigv4 import AWSSigV4
 API_ENDPOINT = 'https://mcpserver.eks-beta.us-west-2.api.aws/'
 AWS_REGION = 'us-west-2'
 AWS_SERVICE = 'eks-mcpserver'
+# Connect and read timeout in seconds, the same as the boto3 clients of this server
+REQUEST_TIMEOUT = 60
 
 
 class EKSKnowledgeBaseHandler:
@@ -82,6 +84,7 @@ class EKSKnowledgeBaseHandler:
                 API_ENDPOINT,
                 json={'question': query},
                 auth=AWSSigV4(AWS_SERVICE, region=AWS_REGION),
+                timeout=REQUEST_TIMEOUT,
             )
             response.raise_for_status()
 
