@@ -609,7 +609,36 @@ class TestBatchTranslationMCPTools:
             assert result['jobs'][0]['job_id'] == 'job-1'
             assert result['jobs'][1]['job_id'] == 'job-2'
 
-            mock_batch.list_translation_jobs.assert_called_once_with('ALL', 50)
+            mock_batch.list_translation_jobs.assert_called_once_with('ALL', 50, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('tool_name', 'manager_name', 'result_key', 'first_args'),
+    [
+        ('list_translation_jobs', 'batch_manager', 'jobs', ('COMPLETED', 50)),
+        ('list_terminologies', 'terminology_manager', 'terminologies', (50,)),
+    ],
+)
+async def test_list_tools_accept_returned_token(tool_name, manager_name, result_key, first_args):
+    """Follow a continuation token through the registered MCP tool."""
+    tools = await server.mcp.list_tools()
+    tool = next(tool for tool in tools if tool.name == tool_name)
+    assert 'next_token' in tool.inputSchema['properties']
+    with patch.object(server, manager_name) as manager:
+        fetch = getattr(manager, tool_name)
+        fetch.side_effect = [
+            {result_key: [], 'next_token': 'page-two'},
+            {result_key: [], 'next_token': None},
+        ]
+        args = {'status_filter': 'COMPLETED'} if tool_name == 'list_translation_jobs' else {}
+        _, first = await server.mcp.call_tool(tool_name, args)
+        _, second = await server.mcp.call_tool(
+            tool_name, {**args, 'next_token': first['result']['next_token']}
+        )
+
+        fetch.assert_called_with(*first_args, 'page-two')
+        assert second['result']['next_token'] is None
 
 
 class TestTerminologyMCPTools:

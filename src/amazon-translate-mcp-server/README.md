@@ -73,13 +73,13 @@ Add to your Claude Desktop configuration:
 ### Batch Operations
 - `start_batch_translation` - Process multiple documents
 - `get_translation_job` - Monitor job status
-- `list_translation_jobs` - View all translation jobs
+- `list_translation_jobs` - Browse translation jobs. Pass the returned `next_token` with the same filters to read the next page.
 - `trigger_batch_translation` - Start job without monitoring
 - `monitor_batch_translation` - Monitor until completion
 - `analyze_batch_translation_errors` - Analyze failed jobs
 
 ### Terminology Management
-- `list_terminologies` - Browse custom terminology sets
+- `list_terminologies` - Browse custom terminology sets. Use `max_results` to set the page size and pass the returned `next_token` to continue.
 - `create_terminology` - Create domain-specific terms
 - `import_terminology` - Import from CSV/TMX files
 - `get_terminology` - Get terminology details
