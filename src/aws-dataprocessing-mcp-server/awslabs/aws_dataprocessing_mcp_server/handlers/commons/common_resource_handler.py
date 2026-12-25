@@ -37,7 +37,7 @@ from datetime import datetime
 from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult, TextContent
 from pydantic import Field
-from typing import Annotated, Any, Dict, List, Optional, Union
+from typing import Annotated, Any, Callable, Dict, Iterator, List, Optional, Union
 
 
 # AWS managed policies that can be attached by create_data_processing_role, per service type
@@ -62,6 +62,35 @@ SUPPORTED_INLINE_IAM_ACTIONS = frozenset(
         'iam:listroles',
     }
 )
+
+
+def _iterate_all_pages(
+    operation: Callable[..., Dict[str, Any]],
+    items_key: str,
+    token_key: str = 'NextToken',
+    **kwargs: Any,
+) -> Iterator[Dict[str, Any]]:
+    """Yield the items from every page of an AWS list operation.
+
+    Pages are requested only as they are needed, so a caller that stops early does not
+    fetch the rest.
+
+    Args:
+        operation: The boto3 client method to call
+        items_key: Response key that holds the items
+        token_key: Name of the pagination token, both in the request and in the response
+        **kwargs: Arguments to pass to the operation
+
+    Yields:
+        Each item, in the order the service returns them
+    """
+    while True:
+        response = operation(**kwargs)
+        yield from response.get(items_key, [])
+        token = response.get(token_key)
+        if not token:
+            return
+        kwargs[token_key] = token
 
 
 class CommonResourceHandler:
@@ -1072,8 +1101,7 @@ class CommonResourceHandler:
                 # Check Glue connections and crawlers for this bucket
                 try:
                     # Check Glue connections
-                    connections = glue_client.get_connections()
-                    for conn in connections.get('ConnectionList', []):
+                    for conn in _iterate_all_pages(glue_client.get_connections, 'ConnectionList'):
                         conn_props = conn.get('ConnectionProperties', {})
                         if 'JDBC_CONNECTION_URL' in conn_props:
                             if bucket_name_res in (conn_props['JDBC_CONNECTION_URL'] or ''):
@@ -1081,8 +1109,7 @@ class CommonResourceHandler:
                                 break
 
                     # Check Glue crawlers
-                    crawlers = glue_client.get_crawlers()
-                    for crawler in crawlers.get('Crawlers', []):
+                    for crawler in _iterate_all_pages(glue_client.get_crawlers, 'Crawlers'):
                         targets = crawler.get('Targets', {})
                         s3_targets = targets.get('S3Targets', [])
                         for target in s3_targets:
@@ -1092,8 +1119,7 @@ class CommonResourceHandler:
                                 break
 
                     # Check Glue jobs
-                    jobs = glue_client.get_jobs()
-                    for job in jobs.get('Jobs', []):
+                    for job in _iterate_all_pages(glue_client.get_jobs, 'Jobs'):
                         if 'DefaultArguments' in job:
                             for arg_key, arg_value in job['DefaultArguments'].items():
                                 if isinstance(arg_value, str) and bucket_name_res in arg_value:
@@ -1104,8 +1130,7 @@ class CommonResourceHandler:
 
                 # Check Athena workgroups for this bucket
                 try:
-                    workgroups = athena_client.list_work_groups()
-                    for wg in workgroups.get('WorkGroups', []):
+                    for wg in _iterate_all_pages(athena_client.list_work_groups, 'WorkGroups'):
                         wg_name = wg['Name']
                         try:
                             wg_config = athena_client.get_work_group(WorkGroup=wg_name)
@@ -1129,8 +1154,12 @@ class CommonResourceHandler:
 
                 # Check EMR clusters for this bucket
                 try:
-                    clusters = emr_client.list_clusters(ClusterStates=['RUNNING', 'WAITING'])
-                    for cluster in clusters.get('Clusters', []):
+                    for cluster in _iterate_all_pages(
+                        emr_client.list_clusters,
+                        'Clusters',
+                        token_key='Marker',
+                        ClusterStates=['RUNNING', 'WAITING'],
+                    ):
                         cluster_id = cluster['Id']
                         try:
                             cluster_info = emr_client.describe_cluster(ClusterId=cluster_id)
