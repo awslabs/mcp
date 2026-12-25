@@ -53,6 +53,15 @@ class TestRabbitMQAdmin:
         with pytest.raises(requests.HTTPError):
             self.admin._make_request('GET', 'test')
 
+    @patch('awslabs.amazon_mq_mcp_server.rabbitmq.admin.requests.request')
+    def test_make_request_timeout(self, mock_request):
+        """Test that a request has a timeout and that the caller sees when it expires."""
+        mock_request.side_effect = requests.ReadTimeout('Read timed out.')
+        with pytest.raises(requests.ReadTimeout):
+            self.admin._make_request('GET', 'test')
+        # Without a timeout, requests waits forever for a broker that does not answer
+        assert mock_request.call_args.kwargs.get('timeout')
+
     @patch.object(RabbitMQAdmin, '_make_request')
     def test_list_queues(self, mock_request):
         """Test listing all queues."""
