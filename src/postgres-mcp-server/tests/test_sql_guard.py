@@ -614,3 +614,107 @@ def test_analysis_exception_fails_closed(monkeypatch):
     monkeypatch.setattr('awslabs.postgres_mcp_server.sql_guard._check_dangerous', boom)
     with pytest.raises(SqlPolicyError):
         assert_executable('SELECT 1', allow_write_query=True)
+
+
+# --- Field-/functional-notation bypass (PostgreSQL docs 8.16.5) ------------
+# ``(expr).fn`` and ``alias.fn`` invoke a one-argument ``fn`` but parse as
+# A_Indirection / ColumnRef, not FuncCall. A name-on-FuncCall-only guard misses
+# them; these must be classified exactly as the ordinary ``fn(expr)`` spelling.
+
+# Dangerous set (rejected in BOTH modes), written in attribute notation.
+ATTRIBUTE_NOTATION_DANGEROUS = [
+    # host filesystem read
+    "SELECT ('/etc/passwd'::text).pg_read_file",
+    "SELECT ('/etc/passwd'::text).pg_read_binary_file",
+    "SELECT ('/etc/passwd'::text).lo_import",
+    # ColumnRef spelling (alias.fn) of the same read
+    "SELECT f.pg_read_file FROM concat('/etc/passwd') AS f",
+    # filesystem enumeration
+    "SELECT ('/'::text).pg_ls_dir",
+    # DoS: sleep, backend termination, advisory-lock acquisition
+    'SELECT (10::double precision).pg_sleep',
+    'SELECT (123).pg_terminate_backend',
+    'SELECT (1).pg_advisory_lock',
+    # SSRF / dblink one-argument forms
+    "SELECT ('host=169.254.169.254'::text).dblink_connect",
+    "SELECT ('UPDATE t SET a = 1'::text).dblink_exec",
+    # pg_catalog.-qualified base expression still resolves to the bare name
+    "SELECT ('/etc/passwd'::text).pg_catalog.pg_read_file",
+]
+
+# Write set (rejected read-only, allowed in write mode), in attribute notation.
+ATTRIBUTE_NOTATION_WRITE_SET = [
+    "SELECT ('myseq'::regclass).nextval",
+    "SELECT ('myseq'::regclass).setval",
+    # set_config as a field-notation call: rejected read-only (session write),
+    # allowed in write mode, matching the FuncCall spelling.
+    "SELECT ('work_mem'::text).set_config",
+]
+
+# Legitimate composite-field, column, and array-subscript reads that use the
+# same A_Indirection / ColumnRef node shapes and must stay allowed in both modes.
+ATTRIBUTE_NOTATION_READS = [
+    'SELECT (r).a FROM (SELECT ROW(1, 2) AS r) s',
+    'SELECT (addr).city FROM customers',
+    'SELECT t.id, t.name FROM users t',
+    'SELECT u.email FROM users u WHERE u.active',
+    'SELECT (ARRAY[1, 2, 3])[1]',
+]
+
+
+@pytest.mark.parametrize('sql', ATTRIBUTE_NOTATION_DANGEROUS)
+@pytest.mark.parametrize('allow_write_query', [False, True])
+def test_attribute_notation_dangerous_rejected_both_modes(sql, allow_write_query):
+    """Field-notation spellings of dangerous functions are rejected in both modes."""
+    assert not _allowed(sql, allow_write_query=allow_write_query)
+
+
+@pytest.mark.parametrize('sql', ATTRIBUTE_NOTATION_WRITE_SET)
+def test_attribute_notation_write_set_rejected_in_read_only(sql):
+    """Field-notation spellings of write-set functions are rejected read-only."""
+    assert not _allowed(sql, allow_write_query=False)
+
+
+@pytest.mark.parametrize('sql', ATTRIBUTE_NOTATION_WRITE_SET)
+def test_attribute_notation_write_set_allowed_in_write_mode(sql):
+    """The same write-set spellings are permitted when writes are enabled."""
+    assert_executable(sql, allow_write_query=True)
+
+
+@pytest.mark.parametrize('sql', ATTRIBUTE_NOTATION_READS)
+@pytest.mark.parametrize('allow_write_query', [False, True])
+def test_attribute_notation_legitimate_reads_allowed(sql, allow_write_query):
+    """Ordinary composite-field / column / subscript reads are not over-blocked."""
+    assert_executable(sql, allow_write_query=allow_write_query)
+
+
+# --- Outbound AWS integration schemas (aws_ml family), denied by schema ------
+# These functions make a network call with the instance IAM role but write no
+# tables, so the read-only transaction backstop does not stop them. Denied in
+# BOTH modes, like the aws_lambda / aws_s3 siblings, and by schema so a new
+# function in the schema is covered without a new denylist entry.
+AWS_ML_OUTBOUND_DANGEROUS = [
+    "SELECT aws_bedrock.invoke_model('m', 'application/json', 'application/json', '{}')",
+    "SELECT aws_bedrock.invoke_model_get_embeddings('m', 'application/json', 'txt')",
+    "SELECT aws_sagemaker.invoke_endpoint('ep', 'text/csv', 'x')",
+    "SELECT aws_comprehend.detect_sentiment('x', 'en')",
+    # subquery argument -- the table-data exfiltration shape from the report
+    "SELECT aws_comprehend.detect_sentiment((SELECT string_agg(body, ' ') FROM t), 'en')",
+    # a hypothetical future function in the schema is covered by the schema deny
+    "SELECT aws_bedrock.some_future_call('x')",
+    # pg_catalog is irrelevant here; the schema qualifier is what is matched
+    "SELECT aws_sagemaker.invoke_endpoint_async('ep', 'text/csv', 'x')",
+]
+
+
+@pytest.mark.parametrize('sql', AWS_ML_OUTBOUND_DANGEROUS)
+@pytest.mark.parametrize('allow_write_query', [False, True])
+def test_outbound_aws_integration_rejected_both_modes(sql, allow_write_query):
+    """aws_ml / outbound AWS integration calls are rejected in both modes."""
+    assert not _allowed(sql, allow_write_query=allow_write_query)
+
+
+def test_non_integration_aws_schema_not_overblocked():
+    """aws_commons URI/ARN constructors make no network call and stay allowed."""
+    assert_executable("SELECT aws_commons.create_s3_uri('b', 'k', 'r')", allow_write_query=False)
+    assert_executable("SELECT aws_commons.create_s3_uri('b', 'k', 'r')", allow_write_query=True)
