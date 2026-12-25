@@ -742,15 +742,16 @@ async def get_securityhub_findings(
         # Set up default finding criteria if none provided
         if filter_criteria is None:
             # By default, get active findings from the last 30 days with high severity
+            now = datetime.datetime.now(datetime.timezone.utc)
             filter_criteria = {
                 "RecordState": [{"Comparison": "EQUALS", "Value": "ACTIVE"}],
                 "WorkflowStatus": [{"Comparison": "EQUALS", "Value": "NEW"}],
                 "UpdatedAt": [
                     {
-                        "Start": (datetime.datetime.now() - datetime.timedelta(days=30)).strftime(
+                        "Start": (now - datetime.timedelta(days=30)).strftime(
                             "%Y-%m-%dT%H:%M:%S.%fZ"
                         ),
-                        "End": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                        "End": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                     }
                 ],
                 "SeverityLabel": [
