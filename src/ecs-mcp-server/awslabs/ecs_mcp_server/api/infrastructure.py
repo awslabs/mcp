@@ -620,7 +620,8 @@ async def create_ecs_infrastructure(
     # Set default values
     cpu = cpu or 256
     memory = memory or 512
-    desired_count = desired_count or 1
+    # 0 is a valid desired count (create the service with no running tasks)
+    desired_count = 1 if desired_count is None else desired_count
     container_port = container_port or 80
     health_check_path = health_check_path or "/"
 
