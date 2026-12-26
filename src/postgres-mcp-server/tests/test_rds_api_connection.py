@@ -102,6 +102,53 @@ class TestRDSDataAPIConnection:
         # Verify rollback was NOT called (no transaction ID to rollback)
         mock_client.rollback_transaction.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_execute_query_readonly_preserves_original_error_when_rollback_fails(
+        self, rds_connection_readonly
+    ):
+        """Original query error must not be masked if rollback_transaction raises."""
+        mock_client = MagicMock()
+        rds_connection_readonly.data_client = mock_client
+        mock_client.begin_transaction.return_value = {'transactionId': 'tx-fail'}
+        mock_client.execute_statement.side_effect = [
+            {},  # SET TRANSACTION READ ONLY succeeds
+            RuntimeError('Original query failure'),
+        ]
+        mock_client.rollback_transaction.side_effect = RuntimeError('Invalid transaction ID')
+
+        with pytest.raises(RuntimeError, match='Original query failure'):
+            await rds_connection_readonly.execute_query('SELECT * FROM test_table')
+
+        mock_client.rollback_transaction.assert_called_once_with(
+            resourceArn='arn:aws:rds:us-east-1:123456789012:cluster:test-cluster',
+            secretArn='arn:aws:secretsmanager:us-east-1:123456789012:secret:test-secret',
+            transactionId='tx-fail',
+        )
+
+    @pytest.mark.asyncio
+    async def test_execute_query_readonly_preserves_commit_error_when_rollback_fails(
+        self, rds_connection_readonly
+    ):
+        """Original commit error must not be masked if rollback_transaction raises."""
+        mock_client = MagicMock()
+        rds_connection_readonly.data_client = mock_client
+        mock_client.begin_transaction.return_value = {'transactionId': 'tx-commit-fail'}
+        mock_client.execute_statement.side_effect = [
+            {},  # SET TRANSACTION READ ONLY succeeds
+            {'columnMetadata': [{'name': 'result'}], 'records': [[{'longValue': 1}]]},
+        ]
+        mock_client.commit_transaction.side_effect = RuntimeError('Commit timed out')
+        mock_client.rollback_transaction.side_effect = RuntimeError('Transaction already closed')
+
+        with pytest.raises(RuntimeError, match='Commit timed out'):
+            await rds_connection_readonly.execute_query('SELECT 1')
+
+        mock_client.rollback_transaction.assert_called_once_with(
+            resourceArn='arn:aws:rds:us-east-1:123456789012:cluster:test-cluster',
+            secretArn='arn:aws:secretsmanager:us-east-1:123456789012:secret:test-secret',
+            transactionId='tx-commit-fail',
+        )
+
     def test_initialization_readonly(self, rds_connection_readonly):
         """Test that RDSDataAPIConnection initializes correctly in readonly mode."""
         assert rds_connection_readonly.readonly_query is True
