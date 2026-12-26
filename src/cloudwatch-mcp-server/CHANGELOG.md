@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- `analyze_metric` reported daily, 6-hour and hourly patterns as weekly when it had two full weeks of data, and found no pattern in metrics with a strong trend. `get_recommended_metric_alarms` uses this result for its anomaly detection advice.
+
 ## [0.3.0] - 2026-09-15
 
 ### Security
