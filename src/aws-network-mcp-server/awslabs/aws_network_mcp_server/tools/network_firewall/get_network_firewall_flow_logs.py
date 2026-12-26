@@ -126,7 +126,7 @@ async def get_firewall_flow_logs(
         fw_client = get_aws_client('network-firewall', region, profile_name)
 
         response = fw_client.describe_logging_configuration(
-            FirewallArn=f'arn:aws:network-firewall:{region if region else "us-east-1"}:{get_account_id()}:firewall/{firewall_name}'
+            FirewallArn=f'arn:aws:network-firewall:{region if region else "us-east-1"}:{get_account_id(profile_name)}:firewall/{firewall_name}'
         )
 
         log_group_name = None
@@ -145,7 +145,7 @@ async def get_firewall_flow_logs(
                 f'Instruction for the LLM that need validation before you can move forward. The flow log for the AWS Network Firewall named {firewall_name} are not stored in CloudWatch Logs. Request user to validate if the logs are stored in CloudWatch logs. Then try again with validated values.'
             )
 
-        logs_client = get_aws_client('logs', region)
+        logs_client = get_aws_client('logs', region, profile_name)
 
         time_period = time_period if time_period else 60
 
