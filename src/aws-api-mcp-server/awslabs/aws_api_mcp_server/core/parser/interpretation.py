@@ -65,7 +65,9 @@ def interpret(
     )
 
     with operation_timer(ir.service_name, ir.operation_python_name, region):
-        client = boto3.client(
+        # A new Session per call: interpret() runs in worker threads, and the
+        # boto3 default session behind boto3.client() is not thread-safe.
+        client = boto3.Session().client(
             ir.service_name,
             aws_access_key_id=access_key_id,
             aws_secret_access_key=secret_access_key,
