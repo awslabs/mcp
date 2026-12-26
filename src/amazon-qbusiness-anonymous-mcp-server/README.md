@@ -81,7 +81,7 @@ For Windows users, the MCP server configuration format is slightly different:
         "QBUSINESS_APPLICATION_ID": "[Your Amazon Q Business application id]",
         "AWS_PROFILE": "[Your AWS Profile Name]",
         "AWS_REGION": "[Region where your Amazon Q Business application resides]"
-      },
+      }
     }
   }
 }

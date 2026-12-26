@@ -30,7 +30,7 @@ The skill's MCP configuration is pre-written as follows:
     "aurora-dsql": {
       "command": "uvx",
       "args": ["awslabs.aurora-dsql-mcp-server@latest"],
-      "env": { "FASTMCP_LOG_LEVEL": "ERROR" },
+      "env": { "FASTMCP_LOG_LEVEL": "ERROR" }
     }
   }
 }

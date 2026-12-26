@@ -99,7 +99,7 @@ For Windows users, the MCP server configuration format is slightly different:
         "FASTMCP_LOG_LEVEL": "ERROR",
         "MEMCACHED_HOST": "your-memcached-host",
         "MEMCACHED_PORT": "11211"
-      },
+      }
     }
   }
 }
