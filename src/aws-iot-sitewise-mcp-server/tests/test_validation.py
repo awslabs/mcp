@@ -617,3 +617,21 @@ class TestValidation:
 
 if __name__ == '__main__':
     pytest.main([__file__])
+
+
+def test_validation_rejects_trailing_newline():
+    """Ensure validation.py regex validators reject trailing newlines (issue #5310)."""
+    from awslabs.aws_iot_sitewise_mcp_server.validation import (
+        validate_computation_model_description,
+        validate_computation_model_name,
+    )
+    with pytest.raises(ValidationError):
+        validate_region('us-east-1\n')
+    with pytest.raises(ValidationError):
+        validate_safe_identifier('valid_id\n')
+    with pytest.raises(ValidationError):
+        validate_property_alias('/factory/line1\n')
+    with pytest.raises(ValidationError):
+        validate_computation_model_name('model-1\n')
+    with pytest.raises(ValidationError):
+        validate_computation_model_description('desc-1\n')

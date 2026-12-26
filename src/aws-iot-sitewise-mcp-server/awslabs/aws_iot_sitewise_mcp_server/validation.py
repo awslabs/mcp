@@ -52,7 +52,7 @@ def validate_computation_model_name(computation_model_name: str) -> None:
         raise ValidationError('Computation model name cannot be empty')
     if len(computation_model_name) > 256:
         raise ValidationError('Computation model name cannot exceed 256 characters')
-    if not COMPUTATION_MODEL_NAME_DESCRIPTION_PATTERN.match(computation_model_name):
+    if not COMPUTATION_MODEL_NAME_DESCRIPTION_PATTERN.fullmatch(computation_model_name):
         raise ValidationError(
             'Computation model name must match pattern: ^[a-zA-Z0-9 _\\-#$*!@]+$'
         )
@@ -64,7 +64,7 @@ def validate_computation_model_description(computation_model_description: str) -
         raise ValidationError('Computation model description cannot be empty')
     if len(computation_model_description) > 2048:
         raise ValidationError('Computation model description cannot exceed 2048 characters')
-    if not COMPUTATION_MODEL_NAME_DESCRIPTION_PATTERN.match(computation_model_description):
+    if not COMPUTATION_MODEL_NAME_DESCRIPTION_PATTERN.fullmatch(computation_model_description):
         raise ValidationError(
             'Computation model description must match pattern: ^[a-zA-Z0-9 _\\-#$*!@]+$'
         )
@@ -79,7 +79,7 @@ def validate_asset_name(asset_name: str) -> None:
     # Check for injection attempts
     validate_string_for_injection(asset_name, 'Asset name')
     # Asset names have specific character restrictions
-    if not re.match(r'^[a-zA-Z0-9_\-\s\.]+$', asset_name):
+    if not re.fullmatch(r'^[a-zA-Z0-9_\-\s\.]+$', asset_name):
         raise ValidationError('Asset name contains invalid characters')
 
 
@@ -93,7 +93,7 @@ def validate_property_alias(property_alias: str) -> None:
     if not property_alias.startswith('/'):
         raise ValidationError("Property alias must start with '/'")
     # Validate alias path format
-    if not re.match(r'^/[a-zA-Z0-9_\-/]+$', property_alias):
+    if not re.fullmatch(r'^/[a-zA-Z0-9_\-/]+$', property_alias):
         raise ValidationError('Property alias contains invalid characters')
 
 
@@ -102,7 +102,7 @@ def validate_region(region: str) -> None:
     if not region:
         raise ValidationError('Region cannot be empty')
     # AWS region format validation
-    if not re.match(r'^[a-z0-9-]+$', region):
+    if not re.fullmatch(r'^[a-z0-9-]+$', region):
         raise ValidationError('Invalid AWS region format')
     # Common AWS regions (not exhaustive, but covers most cases)
     valid_regions = [
@@ -508,7 +508,7 @@ def validate_safe_identifier(identifier: str, field_name: str = 'identifier') ->
     if not identifier:
         raise ValidationError(f'{field_name} cannot be empty')
 
-    if not re.match(r'^[a-zA-Z0-9_-]+$', identifier):
+    if not re.fullmatch(r'^[a-zA-Z0-9_-]+$', identifier):
         raise ValidationError(
             f'{field_name} must contain only alphanumeric characters, underscores, and hyphens'
         )
