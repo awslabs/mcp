@@ -148,6 +148,46 @@ class TestGenerateRunTimeline:
 
     @pytest.mark.asyncio
     @patch('awslabs.aws_healthomics_mcp_server.tools.run_timeline.get_omics_client')
+    @patch('awslabs.aws_healthomics_mcp_server.tools.run_timeline.get_run_manifest_logs_internal')
+    async def test_generate_timeline_reads_manifest_with_region_and_profile_override(
+        self, mock_get_logs, mock_get_omics_client
+    ):
+        """The manifest is read from the same region and profile as the run itself."""
+        mock_client = MagicMock()
+        mock_client.get_run.return_value = {'uuid': 'test-uuid', 'name': 'TestRun'}
+        mock_get_omics_client.return_value = mock_client
+        mock_get_logs.return_value = {
+            'events': [
+                {
+                    'message': '{"name": "Task1", "cpus": 4, "memory": 8, "instanceType": "omics.m.xlarge", "creationTime": "2024-01-01T10:00:00Z", "startTime": "2024-01-01T10:01:00Z", "stopTime": "2024-01-01T10:05:00Z", "status": "COMPLETED", "metrics": {}}'
+                },
+            ]
+        }
+        ctx = MagicMock()
+        ctx.error = AsyncMock()
+
+        await generate_run_timeline(
+            ctx,
+            run_id='test-run',
+            time_unit='hr',
+            output_format='svg',
+            region=None,
+            output_path=None,
+            theme='light',
+            expected_bucket_owner=None,
+            aws_region='eu-west-2',
+            aws_profile='research',
+        )
+
+        mock_get_omics_client.assert_called_once_with(
+            region_name='eu-west-2', profile_name='research'
+        )
+        mock_get_logs.assert_called_once()
+        assert mock_get_logs.call_args.kwargs['region_name'] == 'eu-west-2'
+        assert mock_get_logs.call_args.kwargs['profile_name'] == 'research'
+
+    @pytest.mark.asyncio
+    @patch('awslabs.aws_healthomics_mcp_server.tools.run_timeline.get_omics_client')
     async def test_generate_timeline_invalid_time_unit(self, mock_get_omics_client):
         """Test timeline generation with invalid time unit."""
         ctx = MagicMock()

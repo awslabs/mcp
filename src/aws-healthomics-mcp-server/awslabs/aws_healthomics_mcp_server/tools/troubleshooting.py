@@ -197,6 +197,8 @@ async def diagnose_run_failure(
                 end_time=log_end_time,
                 limit=log_limit,
                 start_from_head=False,  # Get the most recent logs
+                region_name=aws_region,
+                profile_name=aws_profile,
             )
 
             # Extract just the messages for backward compatibility
@@ -221,6 +223,8 @@ async def diagnose_run_failure(
                         end_time=log_end_time,
                         limit=100,
                         start_from_head=False,  # Get the most recent logs
+                        region_name=aws_region,
+                        profile_name=aws_profile,
                     )
 
                     # Extract just the messages for backward compatibility
@@ -323,6 +327,8 @@ async def diagnose_run_failure(
                         end_time=task_end_time,
                         limit=task_log_limit,
                         start_from_head=False,  # Get the most recent logs
+                        region_name=aws_region,
+                        profile_name=aws_profile,
                     )
 
                     # Extract just the messages for backward compatibility
