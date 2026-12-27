@@ -1667,6 +1667,10 @@ class TestKeywordInsideLiteralIsData:
         """An opening quote with no close does not blank the rest."""
         assert 'DELETE' in detect_mutating_keywords("SELECT 'x DELETE FROM t")
 
+    def test_unterminated_block_comment_is_still_scanned(self):
+        """A ``/*`` with no close does not hide the rest."""
+        assert 'DELETE' in detect_mutating_keywords('SELECT 1 /* DELETE FROM t')
+
     def test_write_hidden_by_backslash_escape_is_detected(self):
         r"""``'x\'`` ends at the backslash under ``NO_BACKSLASH_ESCAPES``.
 
@@ -1680,6 +1684,42 @@ class TestKeywordInsideLiteralIsData:
     def test_function_hidden_by_backslash_escape_is_rejected(self):
         """Same as above for the always-on injection gate."""
         assert check_sql_injection_risk("SELECT 'a\\', sleep(5), 'b'")
+
+    def test_clause_hidden_by_ansi_quotes_is_rejected(self):
+        r"""Under ANSI_QUOTES ``"a\"`` is a whole identifier while ``'b\'c'`` still escapes.
+
+        Read that way, INTO OUTFILE is a real clause, so the query must be
+        refused even though neither all-escape nor no-escape reading shows it.
+        """
+        sql = "SELECT 1 AS \"a\\\", 'b\\'c' INTO OUTFILE '/tmp/d\"e'"
+        assert check_sql_injection_risk(sql)
+
+    @pytest.mark.parametrize(
+        'tail',
+        ["INTO OUTFILE '/tmp/probe'", ', SLEEP(5)'],
+    )
+    def test_clause_after_hash_comment_under_no_backslash_escapes_is_rejected(self, tail):
+        r"""Under NO_BACKSLASH_ESCAPES ``'a\'`` ends, ``# \'`` is a comment, and the tail runs.
+
+        Comments and quotes must be told apart with the same escaping rule,
+        or the quote inside the comment opens a literal that hides the tail.
+        """
+        sql = f"SELECT 'a\\' # \\'\n{tail}"
+        assert check_sql_injection_risk(sql)
+
+    @pytest.mark.parametrize(
+        'sql',
+        ['SELECT 1 --1, SLEEP(5)', 'SELECT 1 --1;DELETE FROM t'],
+    )
+    def test_double_dash_without_whitespace_is_not_a_comment(self, sql):
+        """MySQL reads ``--1`` as two minus signs, so the rest of the line runs."""
+        assert check_sql_injection_risk(sql)
+
+    def test_double_dash_with_whitespace_is_a_comment(self):
+        """``-- `` followed by a space is a comment, as before."""
+        sql = 'SELECT 1 -- DELETE FROM t'
+        assert detect_mutating_keywords(sql) == []
+        assert check_sql_injection_risk(sql) == []
 
     def test_keyword_after_backslash_escaped_quote_is_rejected(self):
         r"""``'it\'s a DELETE'`` is still refused (conservative).

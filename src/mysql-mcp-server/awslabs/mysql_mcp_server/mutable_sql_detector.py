@@ -222,9 +222,9 @@ SUSPICIOUS_PATTERNS = [
     r'(?i)\blast_insert_id\s*\(\s*[^)\s]',
 ]
 
-# Stacked queries. Unlike SUSPICIOUS_PATTERNS this runs with literals intact,
-# so a ``;`` inside a literal is rejected too (documented over-block, see
-# TestSemicolonInStringLiteralOverBlock).
+# Stacked queries. Unlike SUSPICIOUS_PATTERNS this also runs with literals
+# intact, so a ``;`` inside a literal is rejected too (documented over-block,
+# see TestSemicolonInStringLiteralOverBlock).
 STACKED_QUERIES_PATTERN = r';\s*(?!($|\s*--|\s*/\*))(?=\S)'
 
 # Executable comment markers: MySQL `/*!` and MariaDB `/*M!`. The server runs
@@ -379,28 +379,64 @@ def _strip_comments_for_scan(sql: str) -> str:
     return _strip_mysql_hash_comments(stripped)
 
 
-def _blank_quoted(sql: str, backslash_escapes: bool) -> str:
-    """Replace the contents of quoted strings and identifiers with spaces.
+# (backslash escapes in '...', backslash escapes in "...") for each sql_mode
+# that changes where a quoted run ends: the default, NO_BACKSLASH_ESCAPES
+# (with or without ANSI_QUOTES), and ANSI_QUOTES alone, where "..." is an
+# identifier and does not take backslash escapes.
+_QUOTE_ESCAPE_MODES = ((True, True), (False, False), (True, False))
 
-    The quotes themselves are kept, so word boundaries do not move. A doubled
-    quote stays inside the quoted run. An unterminated quote is left as is, so
-    everything after it is still scanned.
+
+def _starts_dash_comment(sql: str, i: int) -> bool:
+    """True if a ``--`` comment starts at ``i``.
+
+    MySQL only treats ``--`` as a comment when the next character is
+    whitespace or a control character (or the input ends); otherwise ``--1``
+    is two minus signs and what follows is executed.
     """
+    if not sql.startswith('--', i):
+        return False
+    return i + 2 >= len(sql) or sql[i + 2].isspace() or ord(sql[i + 2]) < 32
+
+
+def _scan_view(sql: str, single_escapes: bool, double_escapes: bool) -> str:
+    """Strip comments and blank quoted contents in one pass, under one sql_mode.
+
+    Doing both in the same left-to-right scan means a comment and a quoted run
+    are told apart by the same escaping rule. ``#`` and ``-- `` comments run to
+    the end of the line and ``/* ... */`` to its close; each becomes a space. Quoted strings and identifiers keep their
+    quotes with the contents replaced by spaces, so word boundaries do not
+    move, and a doubled quote stays inside the run. An unterminated quote or
+    block comment is left as is, so everything after it is still scanned.
+    """
+    escapes = {"'": single_escapes, '"': double_escapes, '`': False}
     out: list[str] = []
     i, n = 0, len(sql)
     while i < n:
-        quote = sql[i]
-        if quote not in ("'", '"', '`'):
-            out.append(quote)
+        ch = sql[i]
+        if ch == '#' or _starts_dash_comment(sql, i):
+            while i < n and sql[i] != '\n':
+                i += 1
+            out.append(' ')
+            continue
+        if sql.startswith('/*', i):
+            end = sql.find('*/', i + 2)
+            if end == -1:
+                out.append(sql[i:])
+                break
+            out.append(' ')
+            i = end + 2
+            continue
+        if ch not in escapes:
+            out.append(ch)
             i += 1
             continue
         j = i + 1
         while j < n:
-            if backslash_escapes and quote != '`' and sql[j] == '\\':
+            if escapes[ch] and sql[j] == '\\':
                 j += 2
                 continue
-            if sql[j] == quote:
-                if j + 1 < n and sql[j + 1] == quote:
+            if sql[j] == ch:
+                if j + 1 < n and sql[j + 1] == ch:
                     j += 2
                     continue
                 break
@@ -408,21 +444,22 @@ def _blank_quoted(sql: str, backslash_escapes: bool) -> str:
         if j >= n:
             out.append(sql[i:])
             break
-        out.append(quote + ' ' * (j - i - 1) + quote)
+        out.append(ch + ' ' * (j - i - 1) + ch)
         i = j + 1
     return ''.join(out)
 
 
-def _scan_views(sql_for_check: str) -> tuple[str, str]:
-    r"""Return the comment-stripped SQL with literals blanked, under both escape rules.
+def _scan_views(sql: str) -> list[str]:
+    r"""Return ``sql`` with comments stripped and literals blanked, once per sql_mode.
 
     A keyword inside a literal is data, so it is blanked before the keyword and
     pattern scans. Where a literal ends depends on the server's ``sql_mode``:
-    by default ``'a\'b'`` is one literal, but with ``NO_BACKSLASH_ESCAPES`` it
-    ends at ``'a\'``. Callers scan both views and reject if either matches, so
-    a statement cannot hide behind the reading the server does not use.
+    by default ``'a\'b'`` is one literal, with ``NO_BACKSLASH_ESCAPES`` it ends
+    at ``'a\'``, and with ``ANSI_QUOTES`` a backslash ends nothing in ``"..."``
+    but still escapes in ``'...'``. Callers scan every view and reject if any
+    matches, so a statement cannot hide behind a reading the server does not use.
     """
-    return _blank_quoted(sql_for_check, True), _blank_quoted(sql_for_check, False)
+    return [_scan_view(sql, s, d) for s, d in _QUOTE_ESCAPE_MODES]
 
 
 def _only_block_comments(sql: str, stripped: str) -> bool:
@@ -465,7 +502,7 @@ def detect_mutating_keywords(sql_text: str) -> list[str]:
     if _only_block_comments(sql_text, sql_for_check):
         return [EMPTY_AFTER_COMMENT_STRIP]
     matches = []
-    for view in _scan_views(sql_for_check):
+    for view in _scan_views(sql_text):
         matches += MUTATING_PATTERN.findall(view)
         matches += STATEMENT_START_MUTATING_PATTERN.findall(view)
     return list({re.sub(r'\s+', ' ', m).upper() for m in matches})
@@ -535,7 +572,7 @@ def check_sql_injection_risk(sql: str) -> list[dict]:
     # controls (binlog, FK checks, uniqueness) for the rest of the
     # session, so an LLM should never be able to flip them — even when
     # the operator has explicitly enabled writes.
-    views = _scan_views(sql_for_check)
+    views = _scan_views(sql)
     var_match = next((m for m in map(SECURITY_SENSITIVE_VAR_PATTERN.search, views) if m), None)
     if var_match:
         issues.append(
@@ -552,9 +589,9 @@ def check_sql_injection_risk(sql: str) -> list[dict]:
         )
         return issues
 
-    suspicious = re.search(STACKED_QUERIES_PATTERN, sql_for_check) or any(
-        re.search(pattern, view) for pattern in SUSPICIOUS_PATTERNS for view in views
-    )
+    suspicious = any(
+        re.search(STACKED_QUERIES_PATTERN, text) for text in (sql_for_check, *views)
+    ) or any(re.search(pattern, view) for pattern in SUSPICIOUS_PATTERNS for view in views)
     if suspicious:
         issues.append(
             {
