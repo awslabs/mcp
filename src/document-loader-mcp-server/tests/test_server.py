@@ -14,6 +14,8 @@
 """Test script to verify MCP server functionality."""
 
 import asyncio
+import base64
+import io
 import os
 import pytest
 from awslabs.document_loader_mcp_server.server import (
@@ -31,8 +33,10 @@ from awslabs.document_loader_mcp_server.server import (
     validate_file_path,
     validate_output_dir,
 )
+from fastmcp import Client
 from fastmcp.utilities.types import Image
 from pathlib import Path
+from PIL import Image as PILImage
 from tests.test_document_parsing import DocumentTestGenerator, MockContext
 from unittest.mock import MagicMock, patch
 
@@ -281,6 +285,103 @@ async def test_read_image_rejects_document_files(tmp_path, suffix):
 
     with pytest.raises(ValueError, match='Unsupported image type'):
         await call_mcp_tool('read_image', str(document_path))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('suffix', ['.bmp', '.tif', '.tiff', '.TIFF'])
+@pytest.mark.parametrize('mode', ['1', 'L', 'RGB', 'RGBA', 'CMYK'])
+async def test_read_image_returns_png_for_formats_models_cannot_read(tmp_path, suffix, mode):
+    """BMP and TIFF files reach the client as PNG, with the same size and colors."""
+    if suffix == '.bmp' and mode == 'CMYK':
+        pytest.skip('BMP has no CMYK mode')
+    image_path = tmp_path / f'scan{suffix}'
+    original = PILImage.new('RGB', (40, 20), 'red').convert(mode)
+    original.save(image_path)
+
+    async with Client(mcp) as client:
+        result = await client.call_tool('read_image', {'file_path': str(image_path)})
+
+    content = result.content[0]
+    assert content.mimeType == 'image/png'
+    with PILImage.open(io.BytesIO(base64.b64decode(content.data))) as converted:
+        assert converted.format == 'PNG'
+        assert converted.size == original.size
+        assert converted.convert('RGB').getpixel((0, 0)) == original.convert('RGB').getpixel(
+            (0, 0)
+        )
+
+
+@pytest.mark.asyncio
+async def test_read_image_keeps_16_bit_tiff_values(tmp_path):
+    """A 16-bit grayscale TIFF, as scientific cameras write, is not clipped to white."""
+    image_path = tmp_path / 'microscope.tif'
+    PILImage.new('I;16B', (40, 20), 40000).save(image_path)
+
+    async with Client(mcp) as client:
+        result = await client.call_tool('read_image', {'file_path': str(image_path)})
+
+    with PILImage.open(io.BytesIO(base64.b64decode(result.content[0].data))) as converted:
+        assert converted.getpixel((0, 0)) == 40000
+
+
+@pytest.mark.asyncio
+async def test_read_image_drops_cmyk_color_profile(tmp_path):
+    """The RGB image made from a CMYK file does not keep the CMYK color profile."""
+    image_path = tmp_path / 'print.tif'
+    PILImage.new('CMYK', (40, 20)).save(image_path, icc_profile=b'cmyk profile')
+
+    async with Client(mcp) as client:
+        result = await client.call_tool('read_image', {'file_path': str(image_path)})
+
+    with PILImage.open(io.BytesIO(base64.b64decode(result.content[0].data))) as converted:
+        assert converted.mode == 'RGB'
+        assert 'icc_profile' not in converted.info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['I', 'F'])
+async def test_read_image_rejects_tiff_pixels_that_png_cannot_store(tmp_path, mode):
+    """32-bit pixels are an error, because clipping them can turn the image black or white."""
+    image_path = tmp_path / 'elevation.tif'
+    PILImage.new(mode, (40, 20), 1).save(image_path)
+
+    with pytest.raises(RuntimeError, match='floating-point pixels'):
+        await call_mcp_tool('read_image', str(image_path))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'suffix, mime_type',
+    [
+        ('.png', 'image/png'),
+        ('.jpg', 'image/jpeg'),
+        ('.jpeg', 'image/jpeg'),
+        ('.gif', 'image/gif'),
+        ('.webp', 'image/webp'),
+    ],
+)
+async def test_read_image_leaves_other_formats_unchanged(tmp_path, suffix, mime_type):
+    """Formats that models read are returned byte for byte."""
+    image_path = tmp_path / f'photo{suffix}'
+    PILImage.new('RGB', (40, 20), 'red').save(image_path)
+
+    async with Client(mcp) as client:
+        result = await client.call_tool('read_image', {'file_path': str(image_path)})
+
+    content = result.content[0]
+    assert content.mimeType == mime_type
+    assert base64.b64decode(content.data) == image_path.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_read_image_rejects_multi_page_tiff(tmp_path):
+    """A TIFF with several pages is an error, so no page is dropped without notice."""
+    image_path = tmp_path / 'fax.tiff'
+    page = PILImage.new('RGB', (40, 20), 'white')
+    page.save(image_path, save_all=True, append_images=[page, page])
+
+    with pytest.raises(RuntimeError, match='has 3 pages'):
+        await call_mcp_tool('read_image', str(image_path))
 
 
 @pytest.mark.asyncio

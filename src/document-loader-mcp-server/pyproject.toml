@@ -11,6 +11,7 @@ dependencies = [
     "markitdown[docx,xls,xlsx,pptx]>=0.1.2",
     "loguru>=0.7.0",
     "pdf2image>=1.16.0",
+    "pillow>=10.1.0",
 ]
 license = {text = "Apache-2.0"}
 license-files = ["LICENSE", "NOTICE"]
