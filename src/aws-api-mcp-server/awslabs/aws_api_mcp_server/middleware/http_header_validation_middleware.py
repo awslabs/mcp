@@ -32,22 +32,23 @@ class HTTPHeaderValidationMiddleware(Middleware):
         headers = get_http_headers(include_all=True)
 
         if host := headers.get('host'):
-            host = host.split(':')[0]  # Strip port if present
-            allowed_hosts = ALLOWED_HOSTS.split(',')
+            # An entry without a port allows any port
+            accepted = {'*', host, host.split(':')[0]}
+            allowed_hosts = [entry.strip() for entry in ALLOWED_HOSTS.split(',')]
 
-            if '*' not in allowed_hosts and host not in allowed_hosts:
+            if accepted.isdisjoint(allowed_hosts):
                 error_msg = f'Host header validation failed: {host} not in {allowed_hosts}'
                 logger.error(error_msg)
                 raise ClientError(error_msg)
 
         if origin := headers.get('origin'):
-            # Strip port if present
+            # An entry without a port allows any port, a bare hostname also any scheme
             parsed_origin = urlparse(origin)
-            origin = f'{parsed_origin.scheme}://{parsed_origin.hostname}'
+            hostname = parsed_origin.hostname
+            accepted = {'*', origin, f'{parsed_origin.scheme}://{hostname}', hostname}
+            allowed_origins = [entry.strip() for entry in ALLOWED_ORIGINS.split(',')]
 
-            allowed_origins = ALLOWED_ORIGINS.split(',')
-
-            if '*' not in allowed_origins and origin not in allowed_origins:
+            if accepted.isdisjoint(allowed_origins):
                 error_msg = (
                     f'Origin header validation failed: {origin} is not in {allowed_origins}'
                 )
