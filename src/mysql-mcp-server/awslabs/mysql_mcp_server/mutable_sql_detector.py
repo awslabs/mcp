@@ -159,14 +159,8 @@ _STATEMENT_START_KEYWORDS_BY_LENGTH = sorted(
 # Anchor to statement start: start of the (comment-stripped) SQL or right
 # after a ``;``. No re.MULTILINE, so a mid-statement newline is not a new
 # anchor. The single capturing group makes ``findall`` return the keyword.
-#
-# Known coupling: a ``;`` inside a string literal (string literals are not
-# comment-stripped) also matches the ``;`` branch — e.g.
-# ``WHERE note = 'do it; commit later'`` reports ``COMMIT``. This is a false
-# positive in isolation, but such input is independently rejected by the
-# stacked-queries entry in SUSPICIOUS_PATTERNS, so there is no live
-# over-block; the "no false positive" property here relies on that rule
-# staying at least as strict.
+# It runs on SQL whose literals are blanked (see ``_scan_views``), so a ``;``
+# inside a literal is not an anchor.
 STATEMENT_START_MUTATING_PATTERN = re.compile(
     r'(?i)(?:^|;)\s*('
     + '|'.join(_keyword_to_pattern(k) for k in _STATEMENT_START_KEYWORDS_BY_LENGTH)
@@ -215,7 +209,6 @@ SUSPICIOUS_PATTERNS = [
     r'(?i)\bdrop\b',  # DROP statement
     r'(?i)\btruncate\b',  # TRUNCATE
     r'(?i)\bgrant\b|\brevoke\b',  # GRANT or REVOKE
-    r';\s*(?!($|\s*--|\s*/\*))(?=\S)',  # stacked queries
     r'(?i)\bsleep\s*\(',  # delay-based probes
     r'(?i)\bbenchmark\s*\(',  # MySQL-specific delay probe
     r'(?i)\bload_file\s*\(',
@@ -228,6 +221,11 @@ SUSPICIOUS_PATTERNS = [
     # read form LAST_INSERT_ID() is allowed
     r'(?i)\blast_insert_id\s*\(\s*[^)\s]',
 ]
+
+# Stacked queries. Unlike SUSPICIOUS_PATTERNS this runs with literals intact,
+# so a ``;`` inside a literal is rejected too (documented over-block, see
+# TestSemicolonInStringLiteralOverBlock).
+STACKED_QUERIES_PATTERN = r';\s*(?!($|\s*--|\s*/\*))(?=\S)'
 
 # Executable comment markers: MySQL `/*!` and MariaDB `/*M!`. The server runs
 # the contents of these blocks while sqlparse strips them, so the detector
@@ -381,6 +379,52 @@ def _strip_comments_for_scan(sql: str) -> str:
     return _strip_mysql_hash_comments(stripped)
 
 
+def _blank_quoted(sql: str, backslash_escapes: bool) -> str:
+    """Replace the contents of quoted strings and identifiers with spaces.
+
+    The quotes themselves are kept, so word boundaries do not move. A doubled
+    quote stays inside the quoted run. An unterminated quote is left as is, so
+    everything after it is still scanned.
+    """
+    out: list[str] = []
+    i, n = 0, len(sql)
+    while i < n:
+        quote = sql[i]
+        if quote not in ("'", '"', '`'):
+            out.append(quote)
+            i += 1
+            continue
+        j = i + 1
+        while j < n:
+            if backslash_escapes and quote != '`' and sql[j] == '\\':
+                j += 2
+                continue
+            if sql[j] == quote:
+                if j + 1 < n and sql[j + 1] == quote:
+                    j += 2
+                    continue
+                break
+            j += 1
+        if j >= n:
+            out.append(sql[i:])
+            break
+        out.append(quote + ' ' * (j - i - 1) + quote)
+        i = j + 1
+    return ''.join(out)
+
+
+def _scan_views(sql_for_check: str) -> tuple[str, str]:
+    r"""Return the comment-stripped SQL with literals blanked, under both escape rules.
+
+    A keyword inside a literal is data, so it is blanked before the keyword and
+    pattern scans. Where a literal ends depends on the server's ``sql_mode``:
+    by default ``'a\'b'`` is one literal, but with ``NO_BACKSLASH_ESCAPES`` it
+    ends at ``'a\'``. Callers scan both views and reject if either matches, so
+    a statement cannot hide behind the reading the server does not use.
+    """
+    return _blank_quoted(sql_for_check, True), _blank_quoted(sql_for_check, False)
+
+
 def _only_block_comments(sql: str, stripped: str) -> bool:
     """True if ``sql`` has block comments and nothing is left after stripping."""
     return '/*' in sql and bool(sql.strip()) and not stripped.strip()
@@ -420,8 +464,10 @@ def detect_mutating_keywords(sql_text: str) -> list[str]:
     sql_for_check = _strip_comments_for_scan(sql_text)
     if _only_block_comments(sql_text, sql_for_check):
         return [EMPTY_AFTER_COMMENT_STRIP]
-    matches = MUTATING_PATTERN.findall(sql_for_check)
-    matches += STATEMENT_START_MUTATING_PATTERN.findall(sql_for_check)
+    matches = []
+    for view in _scan_views(sql_for_check):
+        matches += MUTATING_PATTERN.findall(view)
+        matches += STATEMENT_START_MUTATING_PATTERN.findall(view)
     return list({re.sub(r'\s+', ' ', m).upper() for m in matches})
 
 
@@ -489,7 +535,8 @@ def check_sql_injection_risk(sql: str) -> list[dict]:
     # controls (binlog, FK checks, uniqueness) for the rest of the
     # session, so an LLM should never be able to flip them — even when
     # the operator has explicitly enabled writes.
-    var_match = SECURITY_SENSITIVE_VAR_PATTERN.search(sql_for_check)
+    views = _scan_views(sql_for_check)
+    var_match = next((m for m in map(SECURITY_SENSITIVE_VAR_PATTERN.search, views) if m), None)
     if var_match:
         issues.append(
             {
@@ -505,14 +552,15 @@ def check_sql_injection_risk(sql: str) -> list[dict]:
         )
         return issues
 
-    for pattern in SUSPICIOUS_PATTERNS:
-        if re.search(pattern, sql_for_check):
-            issues.append(
-                {
-                    'type': 'sql',
-                    'message': f'Suspicious pattern in query: {sql}',
-                    'severity': 'high',
-                }
-            )
-            break
+    suspicious = re.search(STACKED_QUERIES_PATTERN, sql_for_check) or any(
+        re.search(pattern, view) for pattern in SUSPICIOUS_PATTERNS for view in views
+    )
+    if suspicious:
+        issues.append(
+            {
+                'type': 'sql',
+                'message': f'Suspicious pattern in query: {sql}',
+                'severity': 'high',
+            }
+        )
     return issues
