@@ -3,6 +3,7 @@
 import pytest
 from awslabs.healthimaging_mcp_server.server import app
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
+from datetime import datetime, timezone
 from mcp.server.mcpserver import MCPServer
 from unittest.mock import MagicMock, patch
 
@@ -1221,10 +1222,11 @@ class TestAdvancedDICOMServerOperations:
             mock_hi_client.search_image_sets.return_value = {
                 'imageSetsMetadataSummaries': [
                     {
-                        'imageSetId': 'img123',
-                        'version': '1',  # Primary version
-                        'createdAt': '2023-01-01T00:00:00Z',
-                        'updatedAt': '2023-01-01T00:00:00Z',
+                        'imageSetId': '1' * 32,
+                        'version': 1,
+                        'isPrimary': True,
+                        'createdAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
+                        'updatedAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
                         'DICOMTags': {'DICOMStudyInstanceUID': 'study123'},
                     }
                 ]
@@ -1304,10 +1306,11 @@ class TestAdvancedDICOMServerOperations:
             mock_hi_client.search_image_sets.return_value = {
                 'imageSetsMetadataSummaries': [
                     {
-                        'imageSetId': 'img123',
-                        'version': '1',
-                        'createdAt': '2023-01-01T00:00:00Z',
-                        'updatedAt': '2023-01-01T00:00:00Z',
+                        'imageSetId': '1' * 32,
+                        'version': 1,
+                        'isPrimary': True,
+                        'createdAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
+                        'updatedAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
                         'DICOMTags': {'DICOMSeriesInstanceUID': 'series123'},
                     }
                 ]
@@ -1321,7 +1324,7 @@ class TestAdvancedDICOMServerOperations:
 
             assert result['seriesInstanceUID'] == 'series123'
             assert result['found'] is True
-            assert result['primaryImageSet']['imageSetId'] == 'img123'
+            assert result['primaryImageSet']['imageSetId'] == '1' * 32
             mock_boto_client.assert_called_once()
 
     def test_get_patient_dicomweb_studies_success(self):
@@ -1334,8 +1337,9 @@ class TestAdvancedDICOMServerOperations:
             mock_hi_client.search_image_sets.return_value = {
                 'imageSetsMetadataSummaries': [
                     {
-                        'imageSetId': 'img123',
-                        'version': '1',
+                        'imageSetId': '1' * 32,
+                        'version': 1,
+                        'isPrimary': True,
                         'DICOMTags': {
                             'DICOMPatientId': 'patient123',
                             'DICOMStudyInstanceUID': 'study123',
@@ -1346,7 +1350,7 @@ class TestAdvancedDICOMServerOperations:
 
             # Mock metadata response
             mock_streaming_body = MagicMock()
-            mock_streaming_body.read.return_value = b'{"Patient": {"DICOM": {"PatientName": "Test"}}, "Study": {"DICOM": {"StudyInstanceUID": {"study123": {"DICOM": {"StudyDescription": "Test Study"}}}}}}'
+            mock_streaming_body.read.return_value = b'{"Patient": {"DICOM": {"PatientName": "Test"}}, "Study": {"DICOM": {"StudyInstanceUID": "study123", "StudyDescription": "Test Study"}}}'
 
             mock_hi_client.get_image_set_metadata.return_value = {
                 'imageSetMetadataBlob': mock_streaming_body
@@ -1360,6 +1364,10 @@ class TestAdvancedDICOMServerOperations:
 
             assert result['patientId'] == 'patient123'
             assert result['totalStudies'] == 1
+            assert result['studies'][0]['studyDICOM'] == {
+                'StudyInstanceUID': 'study123',
+                'StudyDescription': 'Test Study',
+            }
             mock_boto_client.assert_called_once()
 
     def test_delete_instance_in_study_success(self):
