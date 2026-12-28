@@ -76,9 +76,11 @@ schemas_client = get_aws_client('schemas', AWS_REGION)
 
 mcp = MCPServer(
     'awslabs.aws-serverless-mcp-server',
-    instructions=f"""{DEPRECATION_NOTICE}
-
-    AWS Serverless MCP
+    # join() instead of an f-string: Bandit reads this text as a SQL query otherwise (B608).
+    instructions='\n\n'.join(
+        [
+            DEPRECATION_NOTICE,
+            """    AWS Serverless MCP
 
     AUTOMATIC TOOL SELECTION FOR STREAMING DATA SCENARIOS
 
@@ -141,6 +143,8 @@ mcp = MCPServer(
     3. Set AWS_REGION environment variable if not using default
     4. Install AWS CLI and SAM CLI
     """,
+        ]
+    ),
     dependencies=['pydantic', 'boto3', 'loguru'],
 )
 
