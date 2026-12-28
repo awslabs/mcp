@@ -18,6 +18,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
         ('http://localhost:3000', 'http://localhost:3000'),  # Entry with port
         ('https://example.com:3000', 'example.com'),  # Entry is a bare hostname
         ('http://other.com', 'http://example.com, http://other.com'),  # Space after comma
+        ('https://example.com', 'https://example.com:443'),  # Browsers omit the default port
+        ('http://localhost', 'http://localhost:80'),
+        ('http://localhost:3000', 'http://localhost:3000/'),  # Trailing slash
+        ('https://example.com', 'https://Example.com'),  # Hostnames are case-insensitive
+        ('http://localhost:3000', 'localhost:3000'),  # Bare hostname with port
+        ('http://[::1]:3000', '::1'),  # IPv6 address without brackets
     ],
 )
 @patch('awslabs.aws_api_mcp_server.middleware.http_header_validation_middleware.get_http_headers')
@@ -53,6 +59,9 @@ async def test_origin_header_validation_passes(
         ('https://example.com:3000', 'http://example.com:3000'),  # Different scheme
         ('http://sub.example.com', 'example.com'),  # Subdomain of a bare hostname
         ('null', 'example.com'),  # Opaque origin
+        ('http://example.com', 'https://example.com:443'),  # Default port of another scheme
+        ('http://example.com:bad', 'example.com'),  # Invalid port
+        ('http://example.com', ''),  # Empty entry
     ],
 )
 @patch('awslabs.aws_api_mcp_server.middleware.http_header_validation_middleware.get_http_headers')
@@ -91,6 +100,8 @@ async def test_origin_header_validation_fails(
         ('localhost:3000', 'localhost'),  # localhost with port
         ('localhost:3000', 'localhost:3000'),  # Entry with port
         ('other.com', 'example.com, other.com'),  # Space after comma
+        ('myhost:8000', 'MyHost:8000'),  # Hostnames are case-insensitive
+        ('[::1]:8000', '[::1]'),  # IPv6 address with port
     ],
 )
 @patch('awslabs.aws_api_mcp_server.middleware.http_header_validation_middleware.get_http_headers')

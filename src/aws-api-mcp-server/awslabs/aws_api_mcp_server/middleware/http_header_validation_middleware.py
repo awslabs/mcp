@@ -17,7 +17,33 @@ from fastmcp.exceptions import ClientError
 from fastmcp.server.dependencies import get_http_headers
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from loguru import logger
-from urllib.parse import urlparse
+from urllib.parse import SplitResult, urlsplit
+
+
+DEFAULT_PORTS = {'http': 80, 'https': 443}
+
+
+def _split(value: str) -> SplitResult:
+    return urlsplit(value if '://' in value else f'//{value}')
+
+
+def _matches(value: str, allowed: str) -> bool:
+    """Check a header against one entry. An entry without a scheme or port allows any."""
+    try:
+        request = _split(value)
+        # Browsers leave the default port out of Origin
+        port = request.port or DEFAULT_PORTS.get(request.scheme)
+        if request.hostname == allowed:  # Also covers an IPv6 address without brackets
+            return True
+        entry = _split(allowed)
+        return (
+            request.hostname is not None
+            and request.hostname == entry.hostname
+            and entry.scheme in ('', request.scheme)
+            and entry.port in (None, port)
+        )
+    except ValueError:  # Invalid port or IPv6 address
+        return False
 
 
 class HTTPHeaderValidationMiddleware(Middleware):
@@ -32,23 +58,19 @@ class HTTPHeaderValidationMiddleware(Middleware):
         headers = get_http_headers(include_all=True)
 
         if host := headers.get('host'):
-            # An entry without a port allows any port
-            accepted = {'*', host, host.split(':')[0]}
             allowed_hosts = [entry.strip() for entry in ALLOWED_HOSTS.split(',')]
 
-            if accepted.isdisjoint(allowed_hosts):
+            if '*' not in allowed_hosts and not any(_matches(host, e) for e in allowed_hosts):
                 error_msg = f'Host header validation failed: {host} not in {allowed_hosts}'
                 logger.error(error_msg)
                 raise ClientError(error_msg)
 
         if origin := headers.get('origin'):
-            # An entry without a port allows any port, a bare hostname also any scheme
-            parsed_origin = urlparse(origin)
-            hostname = parsed_origin.hostname
-            accepted = {'*', origin, f'{parsed_origin.scheme}://{hostname}', hostname}
             allowed_origins = [entry.strip() for entry in ALLOWED_ORIGINS.split(',')]
 
-            if accepted.isdisjoint(allowed_origins):
+            if '*' not in allowed_origins and not any(
+                _matches(origin, e) for e in allowed_origins
+            ):
                 error_msg = (
                     f'Origin header validation failed: {origin} is not in {allowed_origins}'
                 )
