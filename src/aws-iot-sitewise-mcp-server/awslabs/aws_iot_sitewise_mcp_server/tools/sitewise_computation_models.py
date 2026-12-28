@@ -35,7 +35,8 @@ from awslabs.aws_iot_sitewise_mcp_server.validation import (
 )
 from botocore.exceptions import ClientError
 from mcp.server.fastmcp.tools import Tool
-from typing import Any, Dict, List, Optional
+from pydantic import Field
+from typing import Annotated, Any, Dict, List, Optional
 
 
 def _determine_computation_model_configuration_type(
@@ -133,13 +134,26 @@ def _determine_computation_model_configuration_type(
 
 @tool_metadata(readonly=False)
 def create_computation_model(
-    computation_model_name: str,
-    computation_model_configuration: Dict[str, Any],
-    computation_model_data_binding: Dict[str, Any],
-    region: str = 'us-east-1',
-    computation_model_description: Optional[str] = None,
-    client_token: Optional[str] = None,
-    tags: Optional[Dict[str, str]] = None,
+    computation_model_name: Annotated[
+        str, Field(description='The name of the computation model (required)')
+    ],
+    computation_model_configuration: Annotated[
+        Dict[str, Any], Field(description='The computation model configuration (required)')
+    ],
+    computation_model_data_binding: Annotated[
+        Dict[str, Any], Field(description='The variable bindings for the model (required)')
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    computation_model_description: Annotated[
+        Optional[str], Field(description='Optional description of the computation model')
+    ] = None,
+    client_token: Annotated[
+        Optional[str], Field(description='Optional unique identifier for idempotent requests')
+    ] = None,
+    tags: Annotated[
+        Optional[Dict[str, str]],
+        Field(description='Optional metadata tags for the computation model'),
+    ] = None,
 ) -> Dict[str, Any]:
     """Create a computation model in AWS IoT SiteWise.
 
@@ -227,12 +241,29 @@ def create_computation_model(
 
 @tool_metadata(readonly=False)
 def create_anomaly_detection_model(
-    computation_model_name: str,
-    input_properties: List[Dict[str, Any]],
-    result_property: Dict[str, Any],
-    region: str = 'us-east-1',
-    computation_model_description: Optional[str] = None,
-    tags: Optional[Dict[str, str]] = None,
+    computation_model_name: Annotated[
+        str, Field(description='The name of the computation model (required)')
+    ],
+    input_properties: Annotated[
+        List[Dict[str, Any]],
+        Field(
+            description='A list of asset or asset model property bindings used as inputs. All IDs (assetModelId, assetId, propertyId) must be UUIDs, not names.'
+        ),
+    ],
+    result_property: Annotated[
+        Dict[str, Any],
+        Field(
+            description='The asset or asset model property where the result will be stored. All IDs (assetModelId, assetId, propertyId) must be UUIDs, not names.'
+        ),
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    computation_model_description: Annotated[
+        Optional[str], Field(description='Optional human-readable description')
+    ] = None,
+    tags: Annotated[
+        Optional[Dict[str, str]],
+        Field(description='Optional metadata tags for the computation model'),
+    ] = None,
 ) -> Dict[str, Any]:
     """Create an anomaly detection computation model in AWS IoT SiteWise.
 
@@ -332,9 +363,16 @@ def create_anomaly_detection_model(
 
 @tool_metadata(readonly=False)
 def delete_computation_model(
-    computation_model_id: str,
-    region: str = 'us-east-1',
-    client_token: Optional[str] = None,
+    computation_model_id: Annotated[
+        str,
+        Field(
+            description='The ID of the computation model to delete (required, must be in UUID format)'
+        ),
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    client_token: Annotated[
+        Optional[str], Field(description='Optional unique identifier for idempotent requests')
+    ] = None,
 ) -> Dict[str, Any]:
     """Delete a computation model in AWS IoT SiteWise.
 
@@ -389,13 +427,28 @@ def delete_computation_model(
 
 @tool_metadata(readonly=False)
 def update_computation_model(
-    computation_model_id: str,
-    computation_model_name: str,
-    computation_model_configuration: Dict[str, Any],
-    computation_model_data_binding: Dict[str, Any],
-    region: str = 'us-east-1',
-    computation_model_description: Optional[str] = None,
-    client_token: Optional[str] = None,
+    computation_model_id: Annotated[
+        str,
+        Field(
+            description='The ID of the computation model to update (required, must be in UUID format)'
+        ),
+    ],
+    computation_model_name: Annotated[
+        str, Field(description='The new name of the computation model (required)')
+    ],
+    computation_model_configuration: Annotated[
+        Dict[str, Any], Field(description='The new computation model configuration (required)')
+    ],
+    computation_model_data_binding: Annotated[
+        Dict[str, Any], Field(description='The new variable bindings for the model (required)')
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    computation_model_description: Annotated[
+        Optional[str], Field(description='Optional new description of the computation model')
+    ] = None,
+    client_token: Annotated[
+        Optional[str], Field(description='Optional unique identifier for idempotent requests')
+    ] = None,
 ) -> Dict[str, Any]:
     """Update a computation model in AWS IoT SiteWise.
 
@@ -468,10 +521,21 @@ def update_computation_model(
 
 @tool_metadata(readonly=True)
 def list_computation_models(
-    region: str = 'us-east-1',
-    computation_model_type: Optional[str] = None,
-    max_results: Optional[int] = None,
-    next_token: Optional[str] = None,
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    computation_model_type: Annotated[
+        Optional[str],
+        Field(description="Optional filter by computation model type (e.g., 'ANOMALY_DETECTION')"),
+    ] = None,
+    max_results: Annotated[
+        Optional[int],
+        Field(
+            description='Optional maximum number of results to return (1-250, default: AWS default)'
+        ),
+    ] = None,
+    next_token: Annotated[
+        Optional[str],
+        Field(description='Optional token for pagination to get the next set of results'),
+    ] = None,
 ) -> Dict[str, Any]:
     """List computation models in AWS IoT SiteWise.
 
@@ -539,9 +603,19 @@ def list_computation_models(
 
 @tool_metadata(readonly=True)
 def describe_computation_model(
-    computation_model_id: str,
-    region: str = 'us-east-1',
-    computation_model_version: Optional[str] = None,
+    computation_model_id: Annotated[
+        str,
+        Field(
+            description='The ID of the computation model to describe (required, must be in UUID format)'
+        ),
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    computation_model_version: Annotated[
+        Optional[str],
+        Field(
+            description='Optional version of the computation model (LATEST, ACTIVE, or specific version number)'
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Describe a computation model in AWS IoT SiteWise.
 
@@ -620,11 +694,29 @@ def describe_computation_model(
 
 @tool_metadata(readonly=True)
 def describe_computation_model_execution_summary(
-    computation_model_id: str,
-    region: str = 'us-east-1',
-    resolve_to_resource_id: Optional[str] = None,
-    resolve_to_resource_type: Optional[str] = None,
-    configuration_type: Optional[str] = None,
+    computation_model_id: Annotated[
+        str,
+        Field(description='The ID of the computation model (required, must be in UUID format)'),
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    resolve_to_resource_id: Annotated[
+        Optional[str],
+        Field(
+            description='Optional ID of the resolved resource (only used for asset model level configurations)'
+        ),
+    ] = None,
+    resolve_to_resource_type: Annotated[
+        Optional[str],
+        Field(
+            description='Optional type of the resolved resource (ASSET, only used for asset model level configurations)'
+        ),
+    ] = None,
+    configuration_type: Annotated[
+        Optional[str],
+        Field(
+            description="Optional configuration type hint to avoid auto-detection API call. Use 'asset_model_level' or 'asset model level configuration' for Asset Model Level, or 'asset_level' or 'asset level configuration' for Asset Level. If not provided, the function will auto-detect by calling describe_computation_model."
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Describe a computation model execution summary in AWS IoT SiteWise.
 
@@ -757,10 +849,18 @@ def describe_computation_model_execution_summary(
 
 @tool_metadata(readonly=True)
 def list_computation_model_data_binding_usages(
-    data_binding_value_filter: Dict[str, Any],
-    region: str = 'us-east-1',
-    max_results: Optional[int] = None,
-    next_token: Optional[str] = None,
+    data_binding_value_filter: Annotated[
+        Dict[str, Any],
+        Field(description='Filter to specify which resource to search for (required)'),
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    max_results: Annotated[
+        Optional[int], Field(description='Optional maximum number of results to return (1-250)')
+    ] = None,
+    next_token: Annotated[
+        Optional[str],
+        Field(description='Optional token for pagination to get the next set of results'),
+    ] = None,
 ) -> Dict[str, Any]:
     """Find computation models that use a given resource in data binding.
 
@@ -877,10 +977,18 @@ def list_computation_model_data_binding_usages(
 
 @tool_metadata(readonly=True)
 def list_computation_model_resolve_to_resources(
-    computation_model_id: str,
-    region: str = 'us-east-1',
-    max_results: Optional[int] = None,
-    next_token: Optional[str] = None,
+    computation_model_id: Annotated[
+        str,
+        Field(description='The ID of the computation model (required, must be in UUID format)'),
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    max_results: Annotated[
+        Optional[int], Field(description='Optional maximum number of results to return (1-250)')
+    ] = None,
+    next_token: Annotated[
+        Optional[str],
+        Field(description='Optional token for pagination to get the next set of results'),
+    ] = None,
 ) -> Dict[str, Any]:
     """List computation model resolve to resources in AWS IoT SiteWise.
 
