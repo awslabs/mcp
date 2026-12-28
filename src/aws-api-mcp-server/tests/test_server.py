@@ -1548,3 +1548,42 @@ async def test_call_aws_eks_update_kubeconfig_validates_kubeconfig_path(_mock_ap
     assert result[0].response is None
     assert result[0].error is not None
     assert 'is outside the allowed working directory' in result[0].error
+
+
+@patch(
+    'awslabs.aws_api_mcp_server.core.common.file_system_controls.FILE_ACCESS_MODE',
+    FileAccessMode.WORKDIR,
+)
+@patch(
+    'awslabs.aws_api_mcp_server.core.parser.parser.FILE_ACCESS_MODE',
+    FileAccessMode.WORKDIR,
+)
+@patch('awslabs.aws_api_mcp_server.server.DEFAULT_REGION', 'us-east-1')
+@patch(
+    'botocore.client.BaseClient._make_api_call',
+    return_value={
+        'cluster': {
+            'name': 'abc',
+            'status': 'ACTIVE',
+            'arn': 'arn:aws:eks:us-east-1:123456789012:cluster/abc',
+            'endpoint': 'https://ABC.gr7.us-east-1.eks.amazonaws.com',
+            'certificateAuthority': {'data': 'dGVzdA=='},
+        }
+    },
+)
+async def test_call_aws_eks_update_kubeconfig_allows_kubeconfig_in_workdir(_mock_api, tmp_path):
+    """Test that eks update-kubeconfig runs when the kubeconfig path is inside the working directory."""
+    cli_command = (
+        'aws eks update-kubeconfig --name abc --region us-east-1 --dry-run '
+        f'--kubeconfig {tmp_path}/kubeconfig'
+    )
+
+    with patch(
+        'awslabs.aws_api_mcp_server.core.common.file_system_controls.WORKING_DIRECTORY',
+        str(tmp_path),
+    ):
+        result = await call_aws(cli_command, DummyCtx())
+
+    assert result[0].error is None
+    assert isinstance(result[0].response, AwsCliAliasResponse)
+    assert 'arn:aws:eks:us-east-1:123456789012:cluster/abc' in (result[0].response.response or '')
