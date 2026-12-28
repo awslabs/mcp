@@ -1568,9 +1568,7 @@ class DataCatalogManager:
                 # Preserve MCP management tags in the update
                 if 'Parameters' in partition_input:
                     # Make sure we keep the MCP tags
-                    for key, value in parameters.items():
-                        if key.startswith('mcp:'):
-                            partition_input['Parameters'][key] = value
+                    partition_input['Parameters'].update(AwsHelper.get_mcp_tags(parameters))
                 else:
                     # Copy all parameters including MCP tags
                     partition_input['Parameters'] = parameters

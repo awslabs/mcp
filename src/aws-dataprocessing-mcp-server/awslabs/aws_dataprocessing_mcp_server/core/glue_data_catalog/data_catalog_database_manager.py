@@ -449,9 +449,7 @@ class DataCatalogDatabaseManager:
                     merged_parameters.update(parameters)
 
                 # Preserve MCP management tags
-                for key, value in existing_parameters.items():
-                    if key.startswith('mcp:'):
-                        merged_parameters[key] = value
+                merged_parameters.update(AwsHelper.get_mcp_tags(existing_parameters))
 
                 parameters = merged_parameters
 

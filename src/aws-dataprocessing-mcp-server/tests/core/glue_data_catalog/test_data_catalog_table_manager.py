@@ -406,6 +406,58 @@ class TestDataCatalogTableManager:
             assert data_json['operation'] == 'update-table'
 
     @pytest.mark.asyncio
+    async def test_update_table_with_parameters_keeps_table_mcp_managed(
+        self, manager, mock_ctx, mock_glue_client
+    ):
+        """Test that a table created and updated by the server can still be updated and deleted."""
+        stored = {}
+
+        # Glue replaces the whole table definition on update, and table ARNs carry no tags
+        def store(**kwargs):
+            stored['Table'] = kwargs['TableInput']
+
+        mock_glue_client.create_table.side_effect = store
+        mock_glue_client.update_table.side_effect = store
+        mock_glue_client.get_table.side_effect = lambda **kwargs: stored
+        mock_glue_client.get_tags.return_value = {'Tags': {}}
+
+        with (
+            patch.dict('os.environ', {'CUSTOM_TAGS': ''}),
+            patch(
+                'awslabs.aws_dataprocessing_mcp_server.utils.aws_helper.AwsHelper.get_or_default_aws_region',
+                return_value='us-east-1',
+            ),
+            patch(
+                'awslabs.aws_dataprocessing_mcp_server.utils.aws_helper.AwsHelper.get_aws_account_id',
+                return_value='123456789012',
+            ),
+            patch(
+                'awslabs.aws_dataprocessing_mcp_server.utils.aws_helper.AwsHelper.get_aws_partition',
+                return_value='aws',
+            ),
+        ):
+            await manager.create_table(
+                mock_ctx,
+                database_name='db',
+                table_name='t',
+                table_input={'Parameters': {'old': '1'}},
+            )
+            created = dict(stored['Table']['Parameters'])
+            assert created.pop('old') == '1'
+
+            result = await manager.update_table(
+                mock_ctx,
+                database_name='db',
+                table_name='t',
+                table_input={'Parameters': {'classification': 'parquet'}},
+            )
+            assert result.is_error is False
+            assert stored['Table']['Parameters'] == {'classification': 'parquet', **created}
+
+            result = await manager.delete_table(mock_ctx, database_name='db', table_name='t')
+            assert result.is_error is False, result.content[0].text
+
+    @pytest.mark.asyncio
     async def test_search_tables_success(self, manager, mock_ctx, mock_glue_client):
         """Test that search_tables returns a successful response when the Glue API call succeeds."""
         # Setup
