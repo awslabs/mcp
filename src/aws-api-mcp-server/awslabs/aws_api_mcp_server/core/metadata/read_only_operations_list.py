@@ -30,6 +30,8 @@ OVERRIDES = {
         'GetSessionToken': False,
         'GetFederationToken': False,
         'AssumeRoot': False,
+        'GetWebIdentityToken': False,
+        'GetDelegatedAccessToken': False,
     },
     'iam': {
         'CreateAccessKey': False,
@@ -37,9 +39,113 @@ OVERRIDES = {
     'cognito-identity': {
         'GetCredentialsForIdentity': False,
         'GetOpenIdToken': False,
+        'GetOpenIdTokenForDeveloperIdentity': False,
     },
     'sso': {
         'GetRoleCredentials': False,
+    },
+    'sso-oidc': {
+        'CreateToken': False,
+        'CreateTokenWithIAM': False,
+    },
+    'signin': {
+        'CreateOAuth2Token': False,
+        'CreateOAuth2TokenWithIAM': False,
+    },
+    'ecr': {
+        'GetAuthorizationToken': False,
+    },
+    'ecr-public': {
+        'GetAuthorizationToken': False,
+    },
+    'codeartifact': {
+        'GetAuthorizationToken': False,
+    },
+    'redshift': {
+        'GetClusterCredentials': False,
+        'GetClusterCredentialsWithIAM': False,
+        'GetIdentityCenterAuthToken': False,
+    },
+    'redshift-serverless': {
+        'GetCredentials': False,
+        'GetIdentityCenterAuthToken': False,
+    },
+    'emr': {
+        'GetClusterSessionCredentials': False,
+    },
+    'finspace-data': {
+        'GetProgrammaticAccessCredentials': False,
+    },
+    'datazone': {
+        'GetEnvironmentCredentials': False,
+        'GetConnection': False,
+    },
+    'connect': {
+        'GetFederationToken': False,
+    },
+    'gamelift': {
+        'RequestUploadCredentials': False,
+        'GetInstanceAccess': False,
+        'GetComputeAccess': False,
+        'GetComputeAuthToken': False,
+    },
+    'lightsail': {
+        'DownloadDefaultKeyPair': False,
+        'GetInstanceAccessDetails': False,
+    },
+    'eks-auth': {
+        'AssumeRoleForPodIdentity': False,
+    },
+    'ssm': {
+        'GetAccessToken': False,
+    },
+    'lakeformation': {
+        'GetTemporaryDataLocationCredentials': False,
+        'GetTemporaryGluePartitionCredentials': False,
+        'GetTemporaryGlueTableCredentials': False,
+    },
+    's3control': {
+        'GetDataAccess': False,
+    },
+    'codepipeline': {
+        'GetJobDetails': False,
+        'GetThirdPartyJobDetails': False,
+    },
+    'emr-containers': {
+        'GetManagedEndpointSessionCredentials': False,
+    },
+    'emr-serverless': {
+        'GetSessionEndpoint': False,
+    },
+    'glue': {
+        'GetSessionEndpoint': False,
+    },
+    'license-manager': {
+        'GetAccessToken': False,
+    },
+    'bedrock-agentcore': {
+        'GetResourceApiKey': False,
+        'GetResourceOauth2Token': False,
+        'GetResourcePaymentToken': False,
+    },
+    'quicksight': {
+        'GetDashboardEmbedUrl': False,
+        'GetSessionEmbedUrl': False,
+    },
+    'evs': {
+        'GetDepotUrl': False,
+    },
+    'finspace': {
+        'GetKxConnectionString': False,
+    },
+    'acm': {
+        'GetAcmeExternalAccountBindingCredentials': False,
+    },
+    'amplifybackend': {
+        'GetToken': False,
+    },
+    'kinesis-video-signaling': {
+        'GetIceServerConfig': False,
     },
 }
 
@@ -101,7 +207,10 @@ class ReadOnlyOperations(dict):
             logger.error(f'Error retrieving the service reference document: {e}')
             raise RuntimeError(f'Error retrieving the service reference document: {e}')
         self[service] = []
+        overridden_operations = OVERRIDES.get(service, {})
         for action in response['Actions']:
+            if action['Name'] in overridden_operations:
+                continue
             if not action['Annotations']['Properties']['IsWrite']:
                 self[service].append(action['Name'])
 
@@ -129,8 +238,6 @@ class ReadOnlyOperations(dict):
             'codeartifact': ['login'],
             'codecommit': ['credential-helper'],
             'datapipeline': ['list-runs'],
-            'ecr': ['get-login', 'get-login-password'],
-            'ecr-public': ['get-login-password'],
             'eks': ['get-token'],
             'emr': ['describe-cluster'],
             'gamelift': ['get-game-session-log'],

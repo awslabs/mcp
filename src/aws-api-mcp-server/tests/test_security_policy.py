@@ -885,3 +885,116 @@ def test_customization_keys_are_valid_cli_commands():
     invalid = [key for key in customizations if key.split()[1] not in operations(key.split()[0])]
 
     assert invalid == []
+
+
+CREDENTIAL_COMMANDS = [
+    'aws sts get-session-token',
+    'aws sts assume-role --role-arn arn:aws:iam::123456789012:role/r1 --role-session-name session1',
+    'aws sts get-federation-token --name name1',
+    'aws sts get-web-identity-token --audience https://example.com --signing-algorithm ES384',
+    'aws sts get-delegated-access-token --trade-in-token abc',
+    'aws ecr get-authorization-token',
+    'aws ecr-public get-authorization-token',
+    'aws codeartifact get-authorization-token --domain my-domain',
+    'aws gamelift get-instance-access --fleet-id fleet-12345678-1234-1234-1234-123456789012 '
+    '--instance-id i-1234567890',
+    'aws gamelift request-upload-credentials '
+    '--build-id build-12345678-1234-1234-1234-123456789012',
+    'aws datazone get-environment-credentials --domain-identifier dzd_abc12345 '
+    '--environment-identifier env12345',
+    'aws connect get-federation-token --instance-id 12345678-1234-1234-1234-123456789012',
+    'aws sso-oidc create-token --client-id a --client-secret b --grant-type c',
+    'aws redshift get-cluster-credentials --db-user user1 --cluster-identifier cl1',
+    'aws redshift-serverless get-credentials --workgroup-name wg1',
+    'aws emr get-cluster-session-credentials --cluster-id j-ABC123 '
+    '--execution-role-arn arn:aws:iam::123456789012:role/r1',
+    'aws lightsail get-instance-access-details --instance-name inst1',
+    'aws lightsail download-default-key-pair',
+    'aws finspace-data get-programmatic-access-credentials --environment-id env123',
+    'aws lakeformation get-temporary-glue-table-credentials '
+    '--table-arn arn:aws:glue:us-east-1:123456789012:table/db/tbl',
+    'aws lakeformation get-temporary-data-location-credentials',
+    'aws s3control get-data-access --account-id 123456789012 --target s3://bucket/prefix/* '
+    '--permission READ',
+    'aws codepipeline get-job-details --job-id 11111111-abcd-1111-abcd-111111abcdef',
+    'aws codepipeline get-third-party-job-details '
+    '--job-id 11111111-abcd-1111-abcd-111111abcdef --client-token tok',
+    'aws emr-containers get-managed-endpoint-session-credentials --endpoint-identifier ep1 '
+    '--virtual-cluster-identifier vc1 --execution-role-arn arn:aws:iam::123456789012:role/r1 '
+    '--credential-type TOKEN',
+    'aws emr-serverless get-session-endpoint --application-id app1 --session-id s1',
+    'aws glue get-session-endpoint --session-id sess1',
+    'aws license-manager get-access-token --token tok',
+    'aws bedrock-agentcore get-resource-api-key --workload-identity-token t '
+    '--resource-credential-provider-name p',
+    'aws quicksight get-dashboard-embed-url --aws-account-id 123456789012 --dashboard-id d1 '
+    '--identity-type IAM',
+    'aws quicksight get-session-embed-url --aws-account-id 123456789012',
+    'aws evs get-depot-url',
+    'aws amplifybackend get-token --app-id a1 --session-id s1',
+    'aws kinesis-video-signaling get-ice-server-config '
+    '--channel-arn arn:aws:kinesisvideo:us-east-1:123456789012:channel/ch/1234567890123',
+    'aws gamelift get-compute-access '
+    '--fleet-id fleet-12345678-1234-1234-1234-123456789012 --compute-name c1',
+    'aws gamelift get-compute-auth-token '
+    '--fleet-id fleet-12345678-1234-1234-1234-123456789012 --compute-name c1',
+    'aws redshift get-identity-center-auth-token --cluster-ids c1',
+    'aws redshift-serverless get-identity-center-auth-token --workgroup-names wg1',
+]
+
+
+@pytest.mark.parametrize('cli_command', CREDENTIAL_COMMANDS)
+@patch('awslabs.aws_api_mcp_server.core.security.policy.READ_OPERATIONS_ONLY_MODE', True)
+def test_check_security_policy_denies_credential_commands_in_read_only_mode(cli_command):
+    """Commands that return credentials are denied even if the service data says read-only."""
+    ir = translate_cli_to_ir(cli_command)
+    assert ir.command_metadata is not None, ir.validation_failures
+
+    # Simulate the service reference data classifying the operation as read-only: the overrides
+    # must take precedence over it.
+    read_only_operations = ReadOnlyOperations({})
+    service = ir.command_metadata.service_sdk_name
+    read_only_operations._known_readonly_operations = {
+        service: [ir.command_metadata.operation_sdk_name]
+    }
+
+    with patch.object(Path, 'exists', return_value=False):
+        decision = check_security_policy(ir, read_only_operations, DummyCtx())
+
+    assert decision == PolicyDecision.DENY
+
+
+@patch('awslabs.aws_api_mcp_server.core.security.policy.READ_OPERATIONS_ONLY_MODE', True)
+def test_check_security_policy_allows_sts_get_caller_identity_in_read_only_mode():
+    """Control: a genuinely read-only STS command is still allowed."""
+    read_only_operations = ReadOnlyOperations({})
+    read_only_operations._known_readonly_operations = {'sts': ['GetCallerIdentity']}
+    ir = translate_cli_to_ir('aws sts get-caller-identity')
+
+    with patch.object(Path, 'exists', return_value=False):
+        decision = check_security_policy(ir, read_only_operations, DummyCtx())
+
+    assert decision == PolicyDecision.ALLOW
+
+
+@pytest.mark.parametrize(
+    'cli_command,service',
+    [
+        ('aws ecr get-login-password', 'ecr'),
+        ('aws ecr get-login', 'ecr'),
+        ('aws ecr-public get-login-password', 'ecr-public'),
+    ],
+)
+@patch('awslabs.aws_api_mcp_server.core.security.policy.READ_OPERATIONS_ONLY_MODE', True)
+def test_check_security_policy_denies_registry_login_commands_in_read_only_mode(
+    cli_command, service
+):
+    """Registry login commands wrap a token-returning API call and are denied in read-only mode."""
+    read_only_operations = ReadOnlyOperations({})
+    ir = translate_cli_to_ir(cli_command)
+
+    with patch.object(Path, 'exists', return_value=False):
+        decision = check_security_policy(ir, read_only_operations, DummyCtx())
+
+    assert decision == PolicyDecision.DENY
+    assert not read_only_operations.has(service, ir.command_metadata.operation_sdk_name)

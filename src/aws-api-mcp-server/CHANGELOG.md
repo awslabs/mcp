@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Operations that return credentials or tokens are no longer treated as read-only, so they are denied with `READ_OPERATIONS_ONLY` and ask for consent with `REQUIRE_MUTATION_CONSENT`. Newly covered operations include `sts get-web-identity-token`, `ecr get-authorization-token`, `codeartifact get-authorization-token`, `lakeformation get-temporary-glue-table-credentials`, `s3control get-data-access`, `codepipeline get-job-details`, `gamelift get-compute-access`, `eks-auth assume-role-for-pod-identity` and the other operations listed in `OVERRIDES`. This also applies to `aws ecr get-login-password`, `aws ecr get-login` and `aws ecr-public get-login-password`
 - Missing api calls for s3 customizations in static map (#4548)
 - Pass `AWS_API_MCP_ALLOWED_HOSTS` and `AWS_API_MCP_ALLOWED_ORIGINS` through to FastMCP's Host and Origin guard so the `streamable-http` transport no longer rejects every non-localhost `Host` header with `421 Misdirected Request`. The `fastmcp` floor is raised to `>=3.4.3`, the first release that accepts these arguments (#4507)
 

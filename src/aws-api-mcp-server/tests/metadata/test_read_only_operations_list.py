@@ -1,6 +1,8 @@
+import botocore.session
 import pytest
 from awslabs.aws_api_mcp_server.core.metadata.read_only_operations_list import (
     DEFAULT_REQUEST_TIMEOUT,
+    OVERRIDES,
     SERVICE_REFERENCE_URL,
     ReadOnlyOperations,
     ServiceReferenceUrlsByService,
@@ -219,7 +221,68 @@ def test_read_only_operations_overrides():
     assert not operations.has('sts', 'GetSessionToken')
     assert not operations.has('sts', 'GetFederationToken')
     assert not operations.has('sts', 'AssumeRoot')
+    assert not operations.has('sts', 'GetWebIdentityToken')
+    assert not operations.has('sts', 'GetDelegatedAccessToken')
     assert not operations.has('iam', 'CreateAccessKey')
     assert not operations.has('cognito-identity', 'GetCredentialsForIdentity')
     assert not operations.has('cognito-identity', 'GetOpenIdToken')
     assert not operations.has('sso', 'GetRoleCredentials')
+
+
+@patch('requests.get')
+def test_cached_read_only_operations_exclude_overridden_operations(mocked_requests_get):
+    """Operations overridden as non-read-only are not cached from the service reference data."""
+    action = {
+        'Name': 'GetSessionToken',
+        'Annotations': {
+            'Properties': {
+                'IsList': False,
+                'IsPermissionManagement': False,
+                'IsTaggingOnly': False,
+                'IsWrite': False,
+            }
+        },
+    }
+    other = {
+        'Name': 'GetCallerIdentity',
+        'Annotations': {
+            'Properties': {
+                'IsList': False,
+                'IsPermissionManagement': False,
+                'IsTaggingOnly': False,
+                'IsWrite': False,
+            }
+        },
+    }
+    mocked_response = MagicMock(spec=Response)
+    mocked_response.json.return_value = {'Name': 'sts', 'Actions': [action, other]}
+    mocked_requests_get.return_value = mocked_response
+
+    operations = ReadOnlyOperations({'sts': 'https://sts-url.json'})
+    operations._known_readonly_operations = {}
+
+    assert operations.has('sts', 'GetCallerIdentity')
+    assert not operations.has('sts', 'GetSessionToken')
+    assert operations['sts'] == ['GetCallerIdentity']
+
+
+OVERRIDDEN_OPERATIONS = [
+    (service, operation) for service, operations in OVERRIDES.items() for operation in operations
+]
+
+
+@pytest.mark.parametrize('service,operation', OVERRIDDEN_OPERATIONS)
+def test_overridden_operations_exist_in_the_sdk(service, operation):
+    """Every overridden operation is a real SDK operation, so typos cannot silently do nothing."""
+    service_model = botocore.session.get_session().get_service_model(service)
+    assert operation in service_model.operation_names
+
+
+@pytest.mark.parametrize('service,operation', OVERRIDDEN_OPERATIONS)
+def test_overrides_take_precedence_over_service_data(service, operation):
+    """An overridden operation is not read-only even when the service data says it is."""
+    operations = ReadOnlyOperations({})
+    operations._known_readonly_operations = {service: [operation]}
+    operations[service] = [operation]
+
+    assert not operations.has(service, operation)
