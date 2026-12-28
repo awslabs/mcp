@@ -17,7 +17,7 @@
 import importlib
 import pytest
 from fastmcp.exceptions import ToolError
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 
 # Get the actual module - prevents function/module resolution issues
@@ -64,6 +64,39 @@ class TestListCoreNetworks:
         assert result['region'] == 'us-east-1'
         assert result['total_count'] == 2
         mock_get_client.assert_called_once_with('networkmanager', 'us-east-1', None)
+
+    @patch.object(core_networks_module, 'get_aws_client')
+    async def test_paginated_results(self, mock_get_client, mock_nm_client, sample_core_networks):
+        """Core networks are collected from every page before reporting the total."""
+        mock_get_client.return_value = mock_nm_client
+        mock_nm_client.list_core_networks.side_effect = [
+            {'CoreNetworks': sample_core_networks[:1], 'NextToken': 'next'},
+            {'CoreNetworks': sample_core_networks[1:]},
+        ]
+
+        result = await core_networks_module.list_core_networks(region='us-east-1')
+
+        assert result == {
+            'core_networks': sample_core_networks,
+            'region': 'us-east-1',
+            'total_count': 2,
+        }
+        assert mock_nm_client.list_core_networks.call_args_list == [call(), call(NextToken='next')]
+
+    @patch.object(core_networks_module, 'get_aws_client')
+    async def test_empty_first_page(self, mock_get_client, mock_nm_client, sample_core_networks):
+        """An empty first page does not mean no core networks exist if a token is present."""
+        mock_get_client.return_value = mock_nm_client
+        mock_nm_client.list_core_networks.side_effect = [
+            {'CoreNetworks': [], 'NextToken': 'next'},
+            {'CoreNetworks': sample_core_networks},
+        ]
+
+        result = await core_networks_module.list_core_networks(region='us-east-1')
+
+        assert result['core_networks'] == sample_core_networks
+        assert result['total_count'] == 2
+        assert mock_nm_client.list_core_networks.call_args_list == [call(), call(NextToken='next')]
 
     @patch.object(core_networks_module, 'get_aws_client')
     async def test_with_profile(self, mock_get_client, mock_nm_client, sample_core_networks):

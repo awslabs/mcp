@@ -56,7 +56,10 @@ async def list_core_networks(
         client = get_aws_client('networkmanager', region, profile_name)
         response = client.list_core_networks()
 
-        core_networks = response.get('CoreNetworks', [])
+        core_networks = list(response.get('CoreNetworks', []))
+        while next_token := response.get('NextToken'):
+            response = client.list_core_networks(NextToken=next_token)
+            core_networks.extend(response.get('CoreNetworks', []))
 
         if not core_networks:
             raise ToolError(
