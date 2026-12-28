@@ -83,6 +83,7 @@ class SecurityPolicy:
 
         except Exception as e:
             logger.error('Failed to load security policy from {}: {}', policy_path, e)
+            raise RuntimeError(f'Failed to load security policy from {policy_path}: {e}') from e
 
         self._load_customizations()
 

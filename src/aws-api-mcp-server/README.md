@@ -378,6 +378,7 @@ If you encounter issues with the CloudWatch Agent setup or log shipping, refer t
 ### Custom Security Policy Configuration
 
 You can create a custom security policy file to define additional security controls beyond IAM permissions. The MCP server will look for a security policy file at `~/.aws/aws-api-mcp/mcp-security-policy.json`.
+If that file exists but cannot be read or parsed, AWS calls return an error naming the file until it is fixed; a missing file remains optional.
 
 #### Security Policy File Format
 
