@@ -23,8 +23,7 @@ The S3 Tables MCP Server simplifies the management of S3-based tables by providi
 - **Table Bucket Management**: Create and list S3 Table Buckets to organize your tabular data at scale. (No delete or update operations supported.)
 - **Namespace Management**: Define and list namespaces within table buckets for logical data separation and organization. (No delete or update operations supported.)
 - **Table Management**: Create, rename, and list individual tables within namespaces for flexible data modeling. (No delete or general update operations; only renaming is supported.)
-- **Maintenance Configuration**: Retrieve maintenance settings for tables and buckets. (Read-only; no update or delete.)
-- **Policy Management**: Access resource policies for tables and buckets to control access and security. (Read-only; no update or delete.)
+- **Maintenance Configuration**: Retrieve the maintenance configuration of a table, and the status of its maintenance jobs. (Read-only, and table level only. Table bucket maintenance settings, which control unreferenced file removal, are not exposed.)
 - **Metadata Management**: View detailed table metadata, including schema and storage information. Metadata file can be updated.
 - **Read-Only Mode**: Enable an optional security mode that restricts all operations to read-only, preventing any modifications.
 - **SQL Query Support**: Run **read-only** SQL queries directly against S3 Tables for seamless data analysis and reporting. For write operations, only **appending new data** (inserts) is supported; updates and deletes via SQL are not available.
