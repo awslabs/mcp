@@ -256,3 +256,18 @@ def test_symlink_dotdot_outside_workdir_blocked(tmp_path, name):
     ):
         with pytest.raises(FilePathValidationError):
             validate_file_path(str(workdir / 'link' / '..' / name))
+
+
+def test_lexical_dotdot_outside_workdir_blocked(tmp_path):
+    """Test that '<wd>/a/../x' is blocked when '<wd>/x' points outside, as awscli s3 uses abspath()."""
+    workdir = tmp_path / 'wd'
+    (workdir / 'c' / 'd').mkdir(parents=True)
+    (tmp_path / 'outside').mkdir()
+    (workdir / 'a').symlink_to(workdir / 'c' / 'd')
+    (workdir / 'x').symlink_to(tmp_path / 'outside')
+    with patch(
+        'awslabs.aws_api_mcp_server.core.common.file_system_controls.WORKING_DIRECTORY',
+        str(workdir),
+    ):
+        with pytest.raises(FilePathValidationError):
+            validate_file_path(str(workdir / 'a' / '..' / 'x'))

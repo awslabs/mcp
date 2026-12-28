@@ -155,14 +155,17 @@ def validate_file_path(file_path: str) -> str:
         logger.warning('File access denied (unexpanded tilde): {}', expanded_path)
         raise FilePathValidationError('contains unexpanded tilde (~) which is not allowed')
 
-    # No lexical normalization first: resolve() follows symlinks before applying '..',
-    # matching what the OS opens. Relative paths are anchored to WORKING_DIRECTORY,
-    # the server's cwd after os.chdir() in server initialization.
+    # The OS follows symlinks before applying '..', but some AWS CLI code paths
+    # (e.g. s3) collapse '..' with abspath() first, so both must stay inside.
+    # Relative paths are anchored to WORKING_DIRECTORY, the server's cwd after
+    # os.chdir() in server initialization.
     working_directory = Path(WORKING_DIRECTORY).resolve()
     resolved_path = (working_directory / expanded_path).resolve()
+    candidates = [working_directory / path for path in (file_path, expanded_path)]
     if not all(
-        p.is_relative_to(working_directory)
-        for p in (resolved_path, (working_directory / file_path).resolve())
+        resolved.is_relative_to(working_directory)
+        for candidate in candidates
+        for resolved in (candidate.resolve(), Path(os.path.abspath(candidate)).resolve())
     ):
         reason = (
             f"path is outside the allowed working directory '{WORKING_DIRECTORY}'. "
