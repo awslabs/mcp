@@ -429,7 +429,7 @@ def _create_usage_cost_table(services_info: Dict[str, ServiceInfo]) -> str:
         base_cost = max_cost if min_cost == max_cost else (min_cost + max_cost) / 2
 
         costs = {
-            tier: f'${int(base_cost * multiplier)}/month'
+            tier: f'${base_cost * multiplier:.2f}/month'
             for tier, multiplier in USAGE_TIERS.items()
         }
 
@@ -558,7 +558,7 @@ def _generate_projected_costs_table(
                 cost = max_cost if min_cost == max_cost else (min_cost + max_cost) / 2
                 sections.append(f'| {service.name} | ${cost:.2f} |')
 
-        sections.extend([f'| **Total Monthly Cost** | **${int(base_cost)}** |', ''])
+        sections.extend([f'| **Total Monthly Cost** | **${base_cost:.2f}** |', ''])
 
     # Generate growth projections
     sections.extend(
@@ -570,7 +570,7 @@ def _generate_projected_costs_table(
 
     for pattern, rate in GROWTH_RATES.items():
         costs = [
-            f'${int(base_cost * (rate**power))}/mo'
+            f'${base_cost * (rate**power):.2f}/mo'
             for power in [MONTHS[month] for month in [1, 3, 6, 12]]
         ]
         sections.append(f'| {pattern} | {" | ".join(costs)} |')
