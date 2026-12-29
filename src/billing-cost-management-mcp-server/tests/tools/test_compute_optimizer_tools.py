@@ -3861,3 +3861,37 @@ class TestComputeOptimizerRegionInputForms:
         res, _ = await self._run(mock_context, region=' ' * 70 + 'xx-1')
         assert res['data']['provided_region'] == 'xx-1'
         assert 'region xx-1.' in res['message']
+
+
+@pytest.mark.asyncio
+class TestComputeOptimizerRegionTrimBeforeArnCheck:
+    """The region is trimmed before it is compared with the region of resource_arns."""
+
+    ARN = 'arn:aws:ec2:us-east-1:123456789012:volume/vol-0abc'
+
+    async def _run(self, mock_context, **kwargs):
+        return await TestComputeOptimizerRegionValidation()._run(mock_context, **kwargs)
+
+    async def test_padded_region_matching_arns_succeeds(self, mock_context):
+        """A padded region in the ARNs' region is not reported as a mismatch."""
+        res, mock_create = await self._run(
+            mock_context, region=' us-east-1 ', resource_arns=json.dumps([self.ARN])
+        )
+        assert res['status'] == 'success', res.get('message')
+        mock_create.assert_called_once_with('compute-optimizer', region_name='us-east-1')
+        assert res['data']['applied_region'] == 'us-east-1'
+
+    async def test_blank_region_with_arns_uses_arn_region(self, mock_context):
+        """A whitespace-only region counts as omitted, so the ARNs' region is used."""
+        res, mock_create = await self._run(
+            mock_context, region='   ', resource_arns=json.dumps([self.ARN])
+        )
+        assert res['status'] == 'success', res.get('message')
+        mock_create.assert_called_once_with('compute-optimizer', region_name='us-east-1')
+
+    async def test_blank_region_falls_back_to_aws_region(self, mock_context, monkeypatch):
+        """A whitespace-only region falls back to AWS_REGION, as an empty one does."""
+        monkeypatch.setenv('AWS_REGION', 'eu-west-1')
+        res, mock_create = await self._run(mock_context, region='   ')
+        assert res['status'] == 'success', res.get('message')
+        mock_create.assert_called_once_with('compute-optimizer', region_name='eu-west-1')

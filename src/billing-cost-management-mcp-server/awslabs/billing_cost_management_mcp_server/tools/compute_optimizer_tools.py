@@ -215,6 +215,10 @@ async def compute_optimizer(
         # Log the request
         await ctx_logger.info(f'Compute Optimizer operation: {operation}')
 
+        # Trim the region before anything compares it (the ARN check below); a blank one
+        # counts as omitted. The AWS_REGION fallback is trimmed where it is resolved.
+        region = region.strip() if region else region
+
         # Parse resource ARNs and resolve the region they live in
         arn_list = _parse_resource_arns(resource_arns)
         if arn_list:
