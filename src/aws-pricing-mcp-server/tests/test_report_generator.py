@@ -165,6 +165,20 @@ class TestReportGenerator:
         assert '$40' in table  # High usage (200%)
 
     @pytest.mark.asyncio
+    async def test_cost_report_preserves_cents_in_usage_and_projections(self):
+        """Keep sub-dollar estimates consistent across the Markdown report."""
+        report = await generate_cost_report(
+            pricing_data={},
+            service_name='AWS Lambda',
+            detailed_cost_data={'services': {'AWS Lambda': {'estimated_cost': '$0.84'}}},
+        )
+
+        assert '| AWS Lambda | $0.42/month | $0.84/month | $1.68/month |' in report
+        assert '| **Total Monthly Cost** | **$0.84** |' in report
+        assert '| Steady | $0.84/mo | $0.84/mo | $0.84/mo | $0.84/mo |' in report
+        assert '| Rapid | $0.84/mo | $1.02/mo | $1.35/mo | $2.40/mo |' in report
+
+    @pytest.mark.asyncio
     async def test_generate_custom_data_report(self, mock_context, temp_output_dir, monkeypatch):
         """Test generating a report from custom data."""
         monkeypatch.setenv('AWS_PRICING_MCP_OUTPUT_DIR', temp_output_dir)
