@@ -232,7 +232,7 @@ class EsmDiagnosisTool(BaseTool):
         resolutions = [
             'Use AWS CLI to get the error message (LastProcessingResult) from ESM: \
                 aws lambda get-event-source-mapping --uuid <ESM UUID>.',
-            'Once timeout location is identified, use esm_kafka_resolution_tool with the \
+            'Once timeout location is identified, use esm_kafka_troubleshoot with the \
                 appropriate issue_type:',
         ]
 
@@ -313,7 +313,7 @@ class EsmDiagnosisTool(BaseTool):
                     '3. Configure the MSK cluster security group rules to allow ESM traffic:',
                     '   - Inbound: ports 9092-9098 from self (same security group)',
                     '   - Outbound: all traffic to self (same security group)',
-                    '4. Use `esm_msk_security_group` tool to generate proper security group rules.',
+                    '4. Check security group rules for connectivity to the broker.',
                     '5. Reactivate the ESM after the security group is updated.',
                 ]
                 resolutions['rules'] = [
@@ -373,7 +373,7 @@ class EsmDiagnosisTool(BaseTool):
                     '# MSK Authentication Failed Resolution',
                     '## For IAM Authentication (recommended for MSK):',
                     '1. Check Lambda execution role has MSK permissions:',
-                    '   - Use `esm_msk_policy` tool to generate correct IAM policy',
+                    '   - Use `secure_esm_msk_policy` tool to generate correct IAM policy',
                     '   - Attach policy to Lambda execution role',
                     '2. Verify MSK cluster has IAM authentication enabled:',
                     '   - Check cluster configuration: `aws kafka describe-cluster --cluster-arn <arn>`',
@@ -507,7 +507,7 @@ class EsmDiagnosisTool(BaseTool):
                     '# MSK Lambda Unreachable Resolution',
                     '## Focus on IAM permissions and network connectivity:',
                     '1. Check Lambda execution role permissions:',
-                    '   - Use `esm_msk_policy` tool to generate correct IAM policy',
+                    '   - Use `secure_esm_msk_policy` tool to generate correct IAM policy',
                     '   - Attach policy to Lambda execution role',
                     '2. Verify MSK cluster security group allows outbound Lambda calls:',
                     '   - Add outbound HTTPS (443) rule to 0.0.0.0/0',

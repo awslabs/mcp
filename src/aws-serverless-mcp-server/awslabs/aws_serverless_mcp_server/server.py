@@ -219,7 +219,7 @@ def natural_language_detection() -> Dict[str, Any]:
 
 @mcp.resource(
     'template://list',
-    description="""List of SAM deployment templates that can be used with the deploy_webapp_tool.
+    description="""List of SAM deployment templates that can be used with the deploy_webapp tool.
                 Includes frontend, backend, and fullstack templates. """,
 )
 def template_list() -> Dict[str, Any]:

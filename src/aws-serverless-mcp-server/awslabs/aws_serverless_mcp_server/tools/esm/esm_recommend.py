@@ -553,8 +553,8 @@ class EsmRecommendTool(BaseTool):
         next_actions = [
             'Generate SAM template with optimized ESM configuration',
             'Create deployment script to apply the changes',
-            'Validate the generated configurations using `esm_validate_configs_tool`',
-            'Confirm with the user before deployment using `esm_deployment_precheck`',
+            'Validate the generated configurations using `esm_optimize` with action="validate"',
+            'Review the generated template and confirm with the user before deployment',
             'Provide cleanup script to revert changes if needed',
         ]
 

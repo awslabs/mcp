@@ -204,8 +204,8 @@ class EsmGuidanceTool(BaseTool):
                     https://docs.aws.amazon.com/lambda/latest/dg/with-msk-permissions.html, \
                     and https://docs.aws.amazon.com/lambda/latest/dg/services-msk-tutorial.html.',
                 '- Create a new SAM template for the ESM and the lambda consumer function.',
-                '- Add ingress/egress rules in the template using the `esm_msk_security_group` tool.',
-                '- Create a new policy using `esm_msk_policy` tool and attach it to the lambda execution role.',
+                '- Add ingress/egress rules in the template for the broker port.',
+                '- Create a new policy using `secure_esm_msk_policy` tool and attach it to the lambda execution role.',
                 '- Wait for the policy be available, then create and enable the ESM with provision mode configured.',
                 '- Make sure the VPC ID parameter is correct, not malformed.',
                 '- The target number of broker nodes must be a multiple of the number of Availability Zones.',
@@ -215,7 +215,7 @@ class EsmGuidanceTool(BaseTool):
                 "   - Don't use !GetAtt MSKCluster.BootstrapBrokerStringSaslIam in the template because it \
                     doesn't exist.",
                 '   - Validate the template to prevent circular dependency.',
-                '   - Validate ESM configurations using `esm_validate_configs` tool.',
+                '   - Validate ESM configurations using `esm_optimize` with action="validate".',
             ]
         # Fallback case when event source is not specified or unrecognized
         else:
@@ -1112,8 +1112,8 @@ class EsmGuidanceTool(BaseTool):
             '- Verify security group rules and route table configuration',
             '',
             '## Common Solutions:',
-            '- Update security group rules using `esm_msk_security_group` tool',
-            '- Validate IAM policies using `esm_msk_policy` tool',
+            '- Check security group ingress and egress rules for the broker port',
+            '- Generate IAM policies using `secure_esm_msk_policy` tool',
             '- Check NAT Gateway and internet gateway configuration',
             '',
             '## Best Practices:',
@@ -1127,10 +1127,10 @@ class EsmGuidanceTool(BaseTool):
         if event_source == 'kafka':
             configuration_templates = [
                 '# Sample Security Group Configuration:',
-                'Use `esm_msk_security_group` tool to generate proper rules',
+                'Check security group rules for connectivity to the broker',
                 '',
                 '# Sample IAM Policy:',
-                'Use `esm_msk_policy` tool to generate least-privilege permissions',
+                'Use `secure_esm_msk_policy` tool to generate least-privilege permissions',
             ]
         # SQS-specific networking guidance
         elif event_source == 'sqs':
@@ -1214,7 +1214,7 @@ class EsmGuidanceTool(BaseTool):
                 '```',
                 '',
                 '## IAM Policy Template:',
-                'Use `esm_sqs_policy` tool to generate least-privilege permissions',
+                'Use `secure_esm_sqs_policy` tool to generate least-privilege permissions',
                 '',
                 '## Monitoring Template:',
                 '```yaml',
@@ -1255,8 +1255,8 @@ class EsmGuidanceTool(BaseTool):
 
             configuration_templates = [
                 '# Use specific tools for detailed configuration:',
-                '- SQS: Use `esm_sqs_concurrency_guidance` tool',
-                '- Kafka: Use `esm_msk_policy` and `esm_msk_security_group` tools',
+                '- SQS: Check maximum concurrency against the function reserved concurrency',
+                '- Kafka: Use `secure_esm_msk_policy` and check broker security group rules',
                 '- General: Use `esm_guidance` tool with specific event source',
             ]
 
@@ -1269,10 +1269,10 @@ class EsmGuidanceTool(BaseTool):
                 'configuration_templates': configuration_templates,
                 'next_actions': [
                     f'For {event_source} setup: Use esm_guidance tool',
-                    'For Kafka policy generation: Use esm_msk_policy tool',
-                    'For Kafka security groups: Use esm_msk_security_group tool',
-                    'For SQS policy generation: Use esm_sqs_policy tool',
-                    'For SQS concurrency guidance: Use esm_sqs_concurrency_guidance tool',
+                    'For Kafka policy generation: Use secure_esm_msk_policy tool',
+                    'For Kafka security groups: Check broker ingress and client egress rules',
+                    'For SQS policy generation: Use secure_esm_sqs_policy tool',
+                    'For SQS concurrency guidance: Compare maximum concurrency with reserved concurrency',
                     'For troubleshooting: Use esm_kafka_troubleshoot tool (Kafka) or check SQS metrics',
                 ],
             }

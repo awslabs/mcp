@@ -15,14 +15,36 @@
 
 import json
 import pytest
+import re
+from awslabs.aws_serverless_mcp_server.tools.esm.esm_diagnosis import EsmDiagnosisTool
 from awslabs.aws_serverless_mcp_server.tools.esm.esm_guidance import (
     EsmGuidanceTool,
 )
+from awslabs.aws_serverless_mcp_server.tools.esm.esm_recommend import EsmRecommendTool
+from awslabs.aws_serverless_mcp_server.tools.esm.secure_esm_guidance import SecureEsmGuidanceTool
 from unittest.mock import AsyncMock, MagicMock
 
 
 class TestEsmGuidanceTool:
     """Tests for the EsmGuidanceTool module."""
+
+    @pytest.mark.asyncio
+    async def test_guidance_only_names_registered_esm_tools(self):
+        """Check the names an agent can actually call, not Python method names."""
+        server = MagicMock()
+        guidance = EsmGuidanceTool(server, allow_write=True)
+        for tool in (EsmDiagnosisTool, EsmRecommendTool, SecureEsmGuidanceTool):
+            tool(server, allow_write=True)
+        registered = {call.kwargs['name'] for call in server.tool.call_args_list}
+        referenced = set()
+        for source in ('kafka', 'sqs', 'kinesis', 'dynamodb', 'unspecified'):
+            for mode in ('setup', 'networking', 'troubleshooting'):
+                result = await guidance.esm_guidance_tool(
+                    AsyncMock(), event_source=source, guidance_type=mode, networking_question=None
+                )
+                referenced.update(re.findall(r'\b(?:secure_)?esm_\w+', json.dumps(result)))
+        assert 'secure_esm_msk_policy' in referenced
+        assert referenced <= registered
 
     @pytest.fixture
     def esm_guidance_tool(self):

@@ -46,7 +46,7 @@ class DeployServerlessAppHelpTool:
 
         Deploying a Lambda application requires generating IaC templates, building the code, packaging
         the code, selecting a deployment tool, and executing the deployment commands. This tool walks through
-        each step and links to tools in this MCP server. For deploying web applications specifically, use the deploy_webapp_tool.
+        each step and links to tools in this MCP server. For deploying web applications specifically, use the deploy_webapp tool.
 
         Returns:
             Dict[str, Any]: A dictionary containing the deployment help information.

@@ -21,7 +21,7 @@ from typing import Any, Dict, Literal, Optional
 
 
 class WebappDeploymentHelpTool:
-    """Tool to provide help information for web application deployments using the deploy_webapp_tool."""
+    """Tool to provide help information for web application deployments using the deploy_webapp tool."""
 
     def __init__(self, mcp: MCPServer):
         """Initialize the webapp deployment help tool."""
@@ -34,7 +34,7 @@ class WebappDeploymentHelpTool:
             description='Type of deployment to get help information for'
         ),
     ) -> Dict[str, Any]:
-        """Get help information about using the deploy_webapp_tool to perform web application deployments.
+        """Get help information about using the deploy_webapp tool to perform web application deployments.
 
         If deployment_type is provided, returns help information for that deployment type.
         Otherwise, returns general help information.
