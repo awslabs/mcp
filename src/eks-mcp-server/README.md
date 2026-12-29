@@ -506,6 +506,9 @@ Features:
 * Supports specifying custom fields to be included in the query results.
 * Requires `--allow-sensitive-data-access` server flag to be enabled.
 
+The tool polls while a query is scheduled or running. If CloudWatch reports a timeout
+or another terminal error, the tool returns that error immediately.
+
 Parameters:
 
 * cluster_name, log_type (application, host, performance, control-plane, custom), resource_type (pod, node, container, cluster),
