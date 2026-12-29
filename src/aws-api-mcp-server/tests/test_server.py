@@ -187,6 +187,36 @@ async def test_suggest_aws_commands_exception(mock_get_session):
     mock_session.post.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    'cli_command',
+    [
+        'aws s3 ls ; echo hi',
+        'aws s3 ls | cat',
+        'aws s3 ls &',
+        'aws s3 ls > out.txt',
+        'aws s3 ls >> out.txt',
+        'aws s3 ls 2> err.txt',
+        'aws s3 ls && echo hi',
+    ],
+)
+@patch('awslabs.aws_api_mcp_server.server.execute_awscli_customization')
+@patch('awslabs.aws_api_mcp_server.server.interpret_command')
+async def test_call_aws_helper_rejects_bare_operator_tokens(
+    mock_interpret, mock_execute, cli_command
+):
+    """Commands containing bare operator tokens fail in the real parser and never execute."""
+    with pytest.raises(AwsApiMcpError, match='prohibited operators'):
+        await call_aws_helper(
+            cli_command=cli_command,
+            ctx=DummyCtx(),  # type: ignore[arg-type]
+            max_results=None,
+            credentials=None,
+        )
+
+    mock_interpret.assert_not_called()
+    mock_execute.assert_not_called()
+
+
 @patch('awslabs.aws_api_mcp_server.server.execute_awscli_customization')
 @patch('awslabs.aws_api_mcp_server.server.validate')
 @patch('awslabs.aws_api_mcp_server.server.translate_cli_to_ir')
