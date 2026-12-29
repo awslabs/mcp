@@ -19,7 +19,7 @@ from enum import Enum
 from loguru import logger
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 
 class PolicyDecision(Enum):
@@ -116,22 +116,23 @@ class SecurityPolicy:
             raise
 
     def determine_policy_effect(
-        self, service: str, operation: str, is_read_only: bool
+        self, service: str, operation: str, is_read_only: bool, aliases: Iterable[str] = ()
     ) -> PolicyDecision:
         """Get policy decision for a service/operation combination.
 
+        `aliases` are other CLI names of the same command, which the lists may use instead.
         Priority: deny > elicit > default behavior
         """
         operation_kebab = xform_name(operation).replace('_', '-')
 
-        api_call = f'aws {service} {operation_kebab}'
+        api_calls = {f'aws {service} {operation_kebab}', *aliases}
 
         # Check denylist first
-        if api_call in self.denylist:
+        if not api_calls.isdisjoint(self.denylist):
             return PolicyDecision.DENY
 
         # Check elicit list
-        if api_call in self.elicit_list:
+        if not api_calls.isdisjoint(self.elicit_list):
             # If client doesn't support elicitation, treat the elicit list as deny
             if not self.supports_elicitation:
                 return PolicyDecision.DENY
@@ -174,11 +175,12 @@ class SecurityPolicy:
         api_calls = self.customizations[base_cmd]
         decisions = []
 
-        # Check the parent command itself
-        parent_api_call = f'aws {base_cmd}'
-        if parent_api_call in self.denylist:
+        # Check the parent command itself, and the command a subcommand belongs to
+        # (`aws servicecatalog generate` covers `aws servicecatalog generate product`)
+        parent_api_calls = {f'aws {base_cmd}', f'aws {service} {operation_kebab.split()[0]}'}
+        if not parent_api_calls.isdisjoint(self.denylist):
             return PolicyDecision.DENY
-        elif parent_api_call in self.elicit_list:
+        elif not parent_api_calls.isdisjoint(self.elicit_list):
             if not self.supports_elicitation:
                 return PolicyDecision.DENY
             decisions.append(PolicyDecision.ELICIT)

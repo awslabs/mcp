@@ -856,15 +856,59 @@ def test_determine_policy_effect_require_mutation_consent():
         assert decision == PolicyDecision.ELICIT
 
 
+SERVICECATALOG_GENERATE_PRODUCT = (
+    'aws servicecatalog generate product --file-path t.yaml --bucket-name b --product-name p'
+    ' --product-owner o --product-type CLOUD_FORMATION_TEMPLATE --provisioning-artifact-name a'
+    ' --provisioning-artifact-description d --provisioning-artifact-type CLOUD_FORMATION_TEMPLATE'
+)
+SERVICECATALOG_GENERATE_ARTIFACT = (
+    'aws servicecatalog generate provisioning-artifact --file-path t.yaml --bucket-name b'
+    ' --product-id prod-1 --provisioning-artifact-name a --provisioning-artifact-description d'
+    ' --provisioning-artifact-type CLOUD_FORMATION_TEMPLATE'
+)
+
+
 @pytest.mark.parametrize(
     'cli_command,policy_entry',
     [
+        # The CLI service name differs from the SDK name
         ('aws s3api delete-object --bucket b --key k', 'aws s3api delete-object'),
         ('aws deploy delete-application --application-name a', 'aws deploy delete-application'),
         (
             'aws configservice delete-config-rule --config-rule-name r',
             'aws configservice delete-config-rule',
         ),
+        # Other CLI names of the operation: a split operation and a hidden alias for an old name
+        (
+            'aws rds add-option-to-option-group --option-group-name g --options OptionName=o',
+            'aws rds add-option-to-option-group',
+        ),
+        ('aws cloudwatch start-otel-enrichment', 'aws cloudwatch start-o-tel-enrichment'),
+        # A hidden service alias
+        (
+            'aws runtime.sagemaker invoke-endpoint-async --endpoint-name e --input-location s3://b/k',
+            'aws sagemaker-runtime invoke-endpoint-async',
+        ),
+        # High-level commands that upload through a nested `aws s3 cp`
+        (
+            'aws cloudformation deploy --template-file t.yaml --stack-name s --s3-bucket b',
+            'aws s3api put-object',
+        ),
+        (
+            'aws cloudformation package --template-file t.yaml --s3-bucket b',
+            'aws s3api put-object',
+        ),
+        (
+            'aws gamelift upload-build --name n --build-version 1 --build-root build',
+            'aws s3api put-object',
+        ),
+        # Subcommands
+        (SERVICECATALOG_GENERATE_PRODUCT, 'aws servicecatalog create-product'),
+        (SERVICECATALOG_GENERATE_PRODUCT, 'aws servicecatalog generate'),
+        (SERVICECATALOG_GENERATE_ARTIFACT, 'aws servicecatalog create-provisioning-artifact'),
+        (SERVICECATALOG_GENERATE_ARTIFACT, 'aws s3api put-object'),
+        # A secondary API call of a high-level command
+        ('aws datapipeline create-default-roles', 'aws iam create-instance-profile'),
     ],
 )
 @pytest.mark.parametrize(
@@ -875,10 +919,10 @@ def test_determine_policy_effect_require_mutation_consent():
         ('elicitList', False, PolicyDecision.DENY),
     ],
 )
-def test_check_security_policy_matches_cli_service_name(
+def test_check_security_policy_applies_entry_to_command(
     tmp_path, cli_command, policy_entry, list_name, supports_elicitation, expected
 ):
-    """Policy entries use the CLI service name, which differs from the SDK name for these services."""
+    """An entry applies however the CLI spells the command, and to every API call the command makes."""
     policy_dir = tmp_path / '.aws' / 'aws-api-mcp'
     policy_dir.mkdir(parents=True)
     (policy_dir / 'mcp-security-policy.json').write_text(
@@ -894,25 +938,49 @@ def test_check_security_policy_matches_cli_service_name(
     assert decision == expected
 
 
-def test_customization_keys_are_valid_cli_commands():
-    """Each customization key must name a real CLI command, otherwise its rules never apply."""
-    from awslabs.aws_api_mcp_server.core.parser.parser import command_table
+def _customizations():
     from awslabs.aws_api_mcp_server.core.security import policy
 
     path = Path(policy.__file__).parent / 'aws_api_customization.json'
-    customizations = json.loads(path.read_text())['customizations']
+    return json.loads(path.read_text())['customizations']
 
-    def operations(service):
-        cmd = command_table.get(service)
-        if cmd is None:
-            return {}
-        # Service commands expose a command table; customizations like `s3` a subcommand table
-        return (
-            cmd._get_command_table()
-            if hasattr(cmd, '_get_command_table')
-            else cmd.subcommand_table
-        )
 
-    invalid = [key for key in customizations if key.split()[1] not in operations(key.split()[0])]
+def _operations(service):
+    from awslabs.aws_api_mcp_server.core.parser.parser import command_table
+
+    cmd = command_table.get(service)
+    if cmd is None:
+        return {}
+    # Service commands expose a command table; customizations like `s3` a subcommand table
+    return cmd._get_command_table() if hasattr(cmd, '_get_command_table') else cmd.subcommand_table
+
+
+def test_customization_keys_are_valid_cli_commands():
+    """Each customization key must name a real CLI command, otherwise its rules never apply."""
+    invalid = [
+        key for key in _customizations() if key.split()[1] not in _operations(key.split()[0])
+    ]
 
     assert invalid == []
+
+
+def test_allowed_customizations_have_customization_keys():
+    """Each customization the parser allows needs a key, otherwise the policy skips its API calls."""
+    from awslabs.aws_api_mcp_server.core.parser.parser import ALLOWED_CUSTOM_OPERATIONS
+
+    def keys(service, operation):
+        # The parser names a subcommand `<operation> <subcommand>`
+        subcommands = [sub['name'] for sub in _operations(service)[operation].SUBCOMMANDS]
+        return [f'{service} {operation} {sub}' for sub in subcommands] or [
+            f'{service} {operation}'
+        ]
+
+    allowed = {
+        key
+        for service, operations in ALLOWED_CUSTOM_OPERATIONS.items()
+        if service != '*'
+        for operation in operations
+        for key in keys(service, operation)
+    }
+
+    assert allowed - _customizations().keys() == set()
