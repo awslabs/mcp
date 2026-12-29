@@ -16,6 +16,7 @@
 
 import json
 import pytest
+import re
 from awslabs.aws_iac_mcp_server import server
 from awslabs.aws_iac_mcp_server.knowledge_models import CDKToolResponse
 from unittest.mock import patch
@@ -360,3 +361,31 @@ class TestCreateReadToolProxy:
 
         mock_asyncio_run.assert_called_once()
         mock_mcp.run.assert_called_once()
+
+
+class TestToolNames:
+    """Test the tool names in the texts that the agent reads."""
+
+    @pytest.mark.asyncio
+    async def test_texts_name_only_registered_tools(self):
+        """Test that the instructions and the tool answers name only registered tools."""
+        # Nope is not a bucket property, and the bucket breaks compliance rules
+        template = json.dumps(
+            {'Resources': {'Bucket': {'Type': 'AWS::S3::Bucket', 'Properties': {'Nope': 1}}}}
+        )
+        texts = {
+            'instructions': server.mcp.instructions or '',
+            'validation errors': validate_cloudformation_template(template),
+            'compliance violations': check_cloudformation_template_compliance(template),
+        }
+        registered = {tool.name for tool in await server.mcp.list_tools()}
+        # main() registers this one at startup, from a remote server
+        registered.add('read_iac_documentation_page')
+
+        named = {where: set(re.findall(r'`(\w+)`', text)) for where, text in texts.items()}
+        unknown = {
+            where: names - registered for where, names in named.items() if names - registered
+        }
+
+        assert all(named.values()), 'each text should name a tool'
+        assert not unknown

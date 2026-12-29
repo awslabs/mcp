@@ -101,7 +101,7 @@ def _format_results(matches: Sequence[Match]) -> dict[str, Any]:
 
     # Generate appropriate message
     if error_count > 0:
-        message = 'Template has validation errors. Fix the errors above, then use `cloudformation_template_compliance_validation` to check security and compliance rules.'
+        message = 'Template has validation errors. Fix the errors above, then use `check_cloudformation_template_compliance` to check security and compliance rules.'
     elif warning_count > 0:
         message = f'Template has {warning_count} warnings. Review and address as needed.'
     else:
