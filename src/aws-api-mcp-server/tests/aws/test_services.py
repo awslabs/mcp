@@ -110,3 +110,22 @@ def test_get_awscli_driver_user_agent_configuration(mock_create_driver):
     assert result == mock_driver
     assert 'awslabs#mcp#aws-api-mcp-server' in mock_session.user_agent_extra
     assert 'cli-customizations' in mock_session.user_agent_extra
+
+
+@patch('botocore.httpsession.URLLib3Session.send')
+def test_get_awscli_driver_does_not_fetch_url_argument_values(mock_send):
+    """URL argument values are passed literally instead of being fetched (SSRF)."""
+    captured = {}
+
+    def capture_and_stop(params, **_):
+        captured.update(params)
+        raise RuntimeError('stop before network call')
+
+    driver = get_awscli_driver(Credentials(**TEST_CREDENTIALS))
+    driver.session.register('before-parameter-build.emr.DescribeCluster', capture_and_stop)
+
+    url = 'http://127.0.0.1:1/canary'
+    driver.main(['emr', 'describe-cluster', '--cluster-id', url, '--region', 'us-east-1'])
+
+    mock_send.assert_not_called()
+    assert captured == {'ClusterId': url}

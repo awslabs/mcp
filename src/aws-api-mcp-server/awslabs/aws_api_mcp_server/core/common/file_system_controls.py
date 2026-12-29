@@ -146,32 +146,36 @@ def validate_file_path(file_path: str) -> str:
     if FILE_ACCESS_MODE == FileAccessMode.UNRESTRICTED:
         logger.info('File access allowed (unrestricted mode): {}', file_path)
         return file_path
-    # Expand environment variables and user home directory before validation
-    # to prevent bypass via $HOME, ${HOME}, $TMPDIR, etc.
-    file_path = os.path.expandvars(os.path.expanduser(file_path))
+    # Some AWS CLI code paths expand $VAR and ~ and others use the path literally,
+    # so both forms must stay inside the working directory.
+    expanded_path = os.path.expandvars(os.path.expanduser(file_path))
 
     # Reject unexpanded tilde paths (e.g., ~invalid_user/path)
-    if file_path.startswith('~') and not os.path.isabs(os.path.expanduser(file_path)):
-        logger.warning('File access denied (unexpanded tilde): {}', file_path)
+    if expanded_path.startswith('~') and not os.path.isabs(os.path.expanduser(expanded_path)):
+        logger.warning('File access denied (unexpanded tilde): {}', expanded_path)
         raise FilePathValidationError('contains unexpanded tilde (~) which is not allowed')
 
-    # Relative paths resolve against WORKING_DIRECTORY via os.chdir() in server initialization
-    absolute_path = os.path.abspath(file_path)
-    working_directory = os.path.abspath(WORKING_DIRECTORY)
-
-    # Check if the path is within the working directory
-    try:
-        Path(absolute_path).resolve().relative_to(Path(working_directory).resolve())
-    except ValueError:
+    # The OS follows symlinks before applying '..', but some AWS CLI code paths
+    # (e.g. s3) collapse '..' with abspath() first, so both must stay inside.
+    # Relative paths are anchored to WORKING_DIRECTORY, the server's cwd after
+    # os.chdir() in server initialization.
+    working_directory = Path(WORKING_DIRECTORY).resolve()
+    resolved_path = (working_directory / expanded_path).resolve()
+    candidates = [working_directory / path for path in (file_path, expanded_path)]
+    if not all(
+        resolved.is_relative_to(working_directory)
+        for candidate in candidates
+        for resolved in (candidate.resolve(), Path(os.path.abspath(candidate)).resolve())
+    ):
         reason = (
             f"path is outside the allowed working directory '{WORKING_DIRECTORY}'. "
             f'Set {FILE_ACCESS_MODE_KEY}=unrestricted to allow unrestricted file access.'
         )
-        logger.warning('File access denied (outside working directory): {}', absolute_path)
+        logger.warning('File access denied (outside working directory): {}', file_path)
         raise FilePathValidationError(reason)
 
-    logger.info('File access allowed (workdir mode): {}', absolute_path)
-    return absolute_path
+    logger.info('File access allowed (workdir mode): {}', resolved_path)
+    return str(resolved_path)
 
 
 def extract_file_paths_from_parameters(
