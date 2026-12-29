@@ -40,17 +40,35 @@ from awslabs.aws_iot_sitewise_mcp_server.validation import (
 )
 from botocore.exceptions import ClientError
 from mcp.server.fastmcp.tools import Tool
-from typing import Any, Dict, Optional
+from pydantic import Field
+from typing import Annotated, Any, Dict, Optional
 
 
 @tool_metadata(readonly=False)
 def execute_action(
-    action_definition_id: str,
-    action_payload: Dict[str, Any],
-    target_resource: Dict[str, Any],
-    region: str = 'us-east-1',
-    client_token: Optional[str] = None,
-    resolve_to: Optional[Dict[str, Any]] = None,
+    action_definition_id: Annotated[
+        str, Field(description='The ID of the action definition (required)')
+    ],
+    action_payload: Annotated[
+        Dict[str, Any],
+        Field(description='The JSON payload of the action containing stringValue (required)'),
+    ],
+    target_resource: Annotated[
+        Dict[str, Any],
+        Field(
+            description='The resource the action will be taken on (required). Must contain either assetId or computationModelId'
+        ),
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    client_token: Annotated[
+        Optional[str], Field(description='Optional unique identifier for idempotent requests')
+    ] = None,
+    resolve_to: Annotated[
+        Optional[Dict[str, Any]],
+        Field(
+            description='Optional detailed resource this action resolves to. Must contain assetId if provided'
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Execute an action on a target resource in AWS IoT SiteWise.
 
@@ -135,13 +153,26 @@ def execute_action(
 
 @tool_metadata(readonly=True)
 def list_actions(
-    target_resource_id: str,
-    target_resource_type: str,
-    region: str = 'us-east-1',
-    max_results: Optional[int] = None,
-    next_token: Optional[str] = None,
-    resolve_to_resource_id: Optional[str] = None,
-    resolve_to_resource_type: Optional[str] = None,
+    target_resource_id: Annotated[
+        str, Field(description='The ID of the target resource (required)')
+    ],
+    target_resource_type: Annotated[
+        str, Field(description='The type of resource - ASSET or COMPUTATION_MODEL (required)')
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    max_results: Annotated[
+        Optional[int], Field(description='Optional maximum number of results to return (1-250)')
+    ] = None,
+    next_token: Annotated[
+        Optional[str],
+        Field(description='Optional token for pagination to get the next set of results'),
+    ] = None,
+    resolve_to_resource_id: Annotated[
+        Optional[str], Field(description='Optional ID of the resolved resource')
+    ] = None,
+    resolve_to_resource_type: Annotated[
+        Optional[str], Field(description='Optional type of the resolved resource (ASSET)')
+    ] = None,
 ) -> Dict[str, Any]:
     """List actions for a specific target resource in AWS IoT SiteWise.
 
@@ -231,8 +262,8 @@ def list_actions(
 
 @tool_metadata(readonly=True)
 def describe_action(
-    action_id: str,
-    region: str = 'us-east-1',
+    action_id: Annotated[str, Field(description='The ID of the action to describe (required)')],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
 ) -> Dict[str, Any]:
     """Describe an action in AWS IoT SiteWise.
 
@@ -299,27 +330,116 @@ def describe_action(
 
 @tool_metadata(readonly=False)
 def execute_training_action(
-    training_action_definition_id: str,
-    training_mode: str,
-    target_resource: Dict[str, Any],
-    region: str = 'us-east-1',
-    export_data_start_time: Optional[int] = None,
-    export_data_end_time: Optional[int] = None,
-    target_sampling_rate: Optional[str] = None,
-    label_bucket_name: Optional[str] = None,
-    label_s3_prefix: Optional[str] = None,
-    evaluation_start_time: Optional[int] = None,
-    evaluation_end_time: Optional[int] = None,
-    evaluation_bucket_name: Optional[str] = None,
-    evaluation_s3_prefix: Optional[str] = None,
-    metrics_bucket_name: Optional[str] = None,
-    metrics_s3_prefix: Optional[str] = None,
-    lookback_window: Optional[str] = None,
-    retraining_frequency: Optional[str] = None,
-    promotion: Optional[str] = None,
-    retraining_start_date: Optional[int] = None,
-    client_token: Optional[str] = None,
-    resolve_to: Optional[Dict[str, Any]] = None,
+    training_action_definition_id: Annotated[
+        str, Field(description='ID of the training action definition (required)')
+    ],
+    training_mode: Annotated[
+        str,
+        Field(
+            description='Training mode - TRAIN_MODEL, START_RETRAINING_SCHEDULER, or STOP_RETRAINING_SCHEDULER (required)'
+        ),
+    ],
+    target_resource: Annotated[
+        Dict[str, Any],
+        Field(
+            description='Resource containing computationModelId (required, computationModelId must be in UUID format)'
+        ),
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    export_data_start_time: Annotated[
+        Optional[int],
+        Field(
+            description='Unix epoch timestamp for training data start (REQUIRED for TRAIN_MODEL)'
+        ),
+    ] = None,
+    export_data_end_time: Annotated[
+        Optional[int],
+        Field(description='Unix epoch timestamp for training data end (REQUIRED for TRAIN_MODEL)'),
+    ] = None,
+    target_sampling_rate: Annotated[
+        Optional[str],
+        Field(
+            description='Sampling rate (PT1S to PT1H) - higher rates offer detail but increase cost (optional for TRAIN_MODEL)'
+        ),
+    ] = None,
+    label_bucket_name: Annotated[
+        Optional[str],
+        Field(
+            description='S3 bucket for labeled training data CSV (optional for TRAIN_MODEL, requires label_s3_prefix)'
+        ),
+    ] = None,
+    label_s3_prefix: Annotated[
+        Optional[str],
+        Field(
+            description='S3 prefix for labeled training data CSV (optional for TRAIN_MODEL, requires label_bucket_name)'
+        ),
+    ] = None,
+    evaluation_start_time: Annotated[
+        Optional[int],
+        Field(
+            description='Unix epoch timestamp for evaluation data start (optional for TRAIN_MODEL, requires all evaluation params)'
+        ),
+    ] = None,
+    evaluation_end_time: Annotated[
+        Optional[int],
+        Field(
+            description='Unix epoch timestamp for evaluation data end (optional for TRAIN_MODEL, requires all evaluation params)'
+        ),
+    ] = None,
+    evaluation_bucket_name: Annotated[
+        Optional[str],
+        Field(
+            description='S3 bucket for evaluation results (optional for TRAIN_MODEL, requires all evaluation params)'
+        ),
+    ] = None,
+    evaluation_s3_prefix: Annotated[
+        Optional[str],
+        Field(
+            description='S3 prefix for evaluation results (optional for TRAIN_MODEL, requires all evaluation params)'
+        ),
+    ] = None,
+    metrics_bucket_name: Annotated[
+        Optional[str],
+        Field(
+            description='S3 bucket for comprehensive training metrics (optional for TRAIN_MODEL, requires metrics_s3_prefix)'
+        ),
+    ] = None,
+    metrics_s3_prefix: Annotated[
+        Optional[str],
+        Field(
+            description='S3 prefix for training metrics JSON (optional for TRAIN_MODEL, requires metrics_bucket_name)'
+        ),
+    ] = None,
+    lookback_window: Annotated[
+        Optional[str],
+        Field(
+            description='Historical data window for retraining (P180D, P360D, P540D, P720D) (REQUIRED for START_RETRAINING_SCHEDULER)'
+        ),
+    ] = None,
+    retraining_frequency: Annotated[
+        Optional[str],
+        Field(
+            description='How often to retrain (P30D to P1Y) (REQUIRED for START_RETRAINING_SCHEDULER)'
+        ),
+    ] = None,
+    promotion: Annotated[
+        Optional[str],
+        Field(
+            description='Model promotion mode (SERVICE_MANAGED, CUSTOMER_MANAGED) (optional for START_RETRAINING_SCHEDULER, defaults to SERVICE_MANAGED)'
+        ),
+    ] = None,
+    retraining_start_date: Annotated[
+        Optional[int],
+        Field(
+            description='Unix epoch timestamp for when retraining should start (optional for START_RETRAINING_SCHEDULER)'
+        ),
+    ] = None,
+    client_token: Annotated[
+        Optional[str], Field(description='Optional unique identifier for idempotent requests')
+    ] = None,
+    resolve_to: Annotated[
+        Optional[Dict[str, Any]], Field(description='Optional resource containing assetId')
+    ] = None,
 ) -> Dict[str, Any]:
     """Execute a training action for anomaly detection models in AWS IoT SiteWise.
 
@@ -547,17 +667,58 @@ def execute_training_action(
 
 @tool_metadata(readonly=False)
 def execute_inference_action(
-    inference_action_definition_id: str,
-    inference_mode: str,
-    target_resource: Dict[str, Any],
-    region: str = 'us-east-1',
-    data_upload_frequency: Optional[str] = None,
-    data_delay_offset_in_minutes: Optional[int] = None,
-    target_model_version: Optional[int] = None,
-    weekly_operating_window: Optional[Dict[str, Any]] = None,
-    inference_time_zone: Optional[str] = None,
-    client_token: Optional[str] = None,
-    resolve_to: Optional[Dict[str, Any]] = None,
+    inference_action_definition_id: Annotated[
+        str, Field(description='The ID of the inference action definition (required)')
+    ],
+    inference_mode: Annotated[
+        str, Field(description='The inference mode - START or STOP (required)')
+    ],
+    target_resource: Annotated[
+        Dict[str, Any],
+        Field(
+            description='Resource containing computationModelId (required, computationModelId must be in UUID format)'
+        ),
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    data_upload_frequency: Annotated[
+        Optional[str],
+        Field(
+            description='Data upload frequency (PT5M, PT10M, PT15M, PT30M, PT1H, PT2H, PT3H, PT4H, PT5H, PT6H, PT7H, PT8H, PT9H, PT10H, PT11H, PT12H, PT1D) (REQUIRED for START mode)'
+        ),
+    ] = None,
+    data_delay_offset_in_minutes: Annotated[
+        Optional[int],
+        Field(
+            description='Delay offset in minutes (0-60) (optional for START mode only, not allowed for STOP mode)'
+        ),
+    ] = None,
+    target_model_version: Annotated[
+        Optional[int],
+        Field(
+            description='Model version to activate (positive integer) (optional for START mode only, not allowed for STOP mode)'
+        ),
+    ] = None,
+    weekly_operating_window: Annotated[
+        Optional[Dict[str, Any]],
+        Field(
+            description='Flexible scheduling window with day-to-time range mappings (optional for START mode). Dict with day names (monday-sunday) as keys and lists of time ranges as values. Time ranges in 24-hour format "HH:MM-HH:MM" (e.g., {"monday": ["10:00-11:00", "13:00-15:00"]})'
+        ),
+    ] = None,
+    inference_time_zone: Annotated[
+        Optional[str],
+        Field(
+            description='IANA timezone identifier for inference scheduling (optional for START mode). Uses the IANA Time Zone Database to align inference with local working hours. Examples: "America/Chicago", "Europe/London", "UTC", "GMT+05:30"'
+        ),
+    ] = None,
+    client_token: Annotated[
+        Optional[str], Field(description='Optional unique identifier for idempotent requests')
+    ] = None,
+    resolve_to: Annotated[
+        Optional[Dict[str, Any]],
+        Field(
+            description='Optional detailed resource this action resolves to. Must contain assetId if provided'
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Execute an inference action for anomaly detection models in AWS IoT SiteWise.
 
@@ -667,14 +828,32 @@ def execute_inference_action(
 
 @tool_metadata(readonly=True)
 def list_executions(
-    target_resource_id: str,
-    target_resource_type: str,
-    region: str = 'us-east-1',
-    action_type: Optional[str] = None,
-    max_results: Optional[int] = None,
-    next_token: Optional[str] = None,
-    resolve_to_resource_id: Optional[str] = None,
-    resolve_to_resource_type: Optional[str] = None,
+    target_resource_id: Annotated[
+        str,
+        Field(
+            description='The ID of the target resource to list executions for (required, must be in UUID format)'
+        ),
+    ],
+    target_resource_type: Annotated[
+        str, Field(description='The type of resource - ASSET or COMPUTATION_MODEL (required)')
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
+    action_type: Annotated[
+        Optional[str], Field(description='Optional type of action executed to filter results')
+    ] = None,
+    max_results: Annotated[
+        Optional[int], Field(description='Optional maximum number of results to return (1-250)')
+    ] = None,
+    next_token: Annotated[
+        Optional[str],
+        Field(description='Optional token for pagination to get the next set of results'),
+    ] = None,
+    resolve_to_resource_id: Annotated[
+        Optional[str], Field(description='Optional ID of the resolved resource')
+    ] = None,
+    resolve_to_resource_type: Annotated[
+        Optional[str], Field(description='Optional type of the resolved resource (ASSET)')
+    ] = None,
 ) -> Dict[str, Any]:
     """List executions for a specific target resource in AWS IoT SiteWise.
 
@@ -774,8 +953,10 @@ def list_executions(
 
 @tool_metadata(readonly=True)
 def describe_execution(
-    execution_id: str,
-    region: str = 'us-east-1',
+    execution_id: Annotated[
+        str, Field(description='The ID of the execution to describe (required)')
+    ],
+    region: Annotated[str, Field(description='AWS region (default: us-east-1)')] = 'us-east-1',
 ) -> Dict[str, Any]:
     """Describe an execution in AWS IoT SiteWise.
 

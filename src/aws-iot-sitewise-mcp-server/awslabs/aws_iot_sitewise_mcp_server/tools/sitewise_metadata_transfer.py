@@ -34,7 +34,7 @@ from awslabs.aws_iot_sitewise_mcp_server.validation import (
 from botocore.exceptions import ClientError
 from mcp.server.fastmcp.tools import Tool
 from pydantic import Field, ValidationError
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 
 # ---------------------------------------------------------------------------
@@ -44,7 +44,18 @@ from typing import Any, Dict, List, Optional
 
 @tool_metadata(readonly=True)
 def create_bulk_import_schema(
-    asset_models: Optional[List[dict]] = None, assets: Optional[List[dict]] = None
+    asset_models: Annotated[
+        Optional[List[dict]],
+        Field(
+            description='List of asset model definitions. Each must include: - assetModelName: string - assetModelExternalId: string (required for asset references) - assetModelProperties: list with name, externalId, dataType, type - assetModelHierarchies: list with name, externalId, childAssetModelExternalId'
+        ),
+    ] = None,
+    assets: Annotated[
+        Optional[List[dict]],
+        Field(
+            description='List of asset definitions. Each must include: - assetName: string - assetExternalId: string - assetModelExternalId: string (must match an asset model) - assetProperties: list with externalId (matching model property), alias - assetHierarchies: list with externalId (matching model hierarchy), childAssetExternalId'
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Construct and validate a bulk import schema.
 

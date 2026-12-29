@@ -17,14 +17,21 @@
 import datetime
 from awslabs.aws_iot_sitewise_mcp_server.tool_metadata import tool_metadata
 from mcp.server.fastmcp.tools import Tool
-from typing import Any, Dict, Union
+from pydantic import Field
+from typing import Annotated, Any, Dict, Union
 
 
 @tool_metadata(readonly=True)
 def convert_unix_timestamp(
-    timestamp: Union[int, str],
-    format_string: str = '%B %d, %Y at %H:%M:%S UTC',
-    timezone: str = 'UTC',
+    timestamp: Annotated[
+        Union[int, str], Field(description='Unix epoch timestamp (seconds since 1970-01-01)')
+    ],
+    format_string: Annotated[
+        str, Field(description='Python strftime format string for output formatting')
+    ] = '%B %d, %Y at %H:%M:%S UTC',
+    timezone: Annotated[
+        str, Field(description='Timezone for conversion (currently only supports UTC)')
+    ] = 'UTC',
 ) -> Dict[str, Any]:
     """Convert Unix epoch timestamp to human-readable format.
 
@@ -90,7 +97,12 @@ def convert_unix_timestamp(
 
 @tool_metadata(readonly=True)
 def convert_multiple_timestamps(
-    timestamps: Dict[str, Union[int, str]], format_string: str = '%B %d, %Y at %H:%M:%S UTC'
+    timestamps: Annotated[
+        Dict[str, Union[int, str]], Field(description='Dictionary of timestamp names and values')
+    ],
+    format_string: Annotated[
+        str, Field(description='Python strftime format string for output formatting')
+    ] = '%B %d, %Y at %H:%M:%S UTC',
 ) -> Dict[str, Any]:
     """Convert multiple Unix epoch timestamps to human-readable format.
 
@@ -138,9 +150,11 @@ def convert_multiple_timestamps(
 
 @tool_metadata(readonly=True)
 def create_timestamp_range(
-    start_timestamp: Union[int, str],
-    end_timestamp: Union[int, str],
-    format_string: str = '%B %d, %Y',
+    start_timestamp: Annotated[Union[int, str], Field(description='Start Unix epoch timestamp')],
+    end_timestamp: Annotated[Union[int, str], Field(description='End Unix epoch timestamp')],
+    format_string: Annotated[
+        str, Field(description='Python strftime format string for output formatting')
+    ] = '%B %d, %Y',
 ) -> Dict[str, Any]:
     """Create a formatted timestamp range from start and end timestamps.
 
