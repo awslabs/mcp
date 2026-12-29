@@ -162,7 +162,8 @@ async def test_call_aws_denied_when_policy_file_invalid(mock_interpret, tmp_path
     response_list = await call_aws('aws s3api delete-object --bucket b --key k', DummyCtx())
 
     assert len(response_list) == 1
-    assert 'Invalid security policy file' in response_list[0].error
+    error = response_list[0].error
+    assert error and 'Invalid security policy file' in error
     mock_interpret.assert_not_called()
 
 
