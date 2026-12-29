@@ -18,7 +18,8 @@ from botocore import xform_name
 from enum import Enum
 from loguru import logger
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Any, Dict, List, Optional, Set
 
 
 class PolicyDecision(Enum):
@@ -27,6 +28,20 @@ class PolicyDecision(Enum):
     DENY = 'deny'
     ELICIT = 'elicit'
     ALLOW = 'allow'
+
+
+class _PolicyLists(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    deny_list: List[str] = Field(default_factory=list, alias='denyList')
+    elicit_list: List[str] = Field(default_factory=list, alias='elicitList')
+
+
+class _PolicyFile(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    version: Any = None
+    policy: _PolicyLists
 
 
 def check_elicitation_support(ctx) -> bool:
@@ -57,7 +72,7 @@ class SecurityPolicy:
         """Load security policy from user directory."""
         policy_path = Path.home() / '.aws' / 'aws-api-mcp' / 'mcp-security-policy.json'
 
-        if not policy_path.exists():
+        if not policy_path.exists() and not policy_path.is_symlink():
             logger.warning(
                 'No security policy file found at {}, not applying any additional security policies',
                 policy_path,
@@ -65,24 +80,18 @@ class SecurityPolicy:
             return
 
         try:
-            # Read and parse the file
             with open(policy_path, 'r') as policy_file:
-                policy_data = json.load(policy_file)
-
-            policy = policy_data.get('policy', {})
-
-            # Load denylist
-            if 'denyList' in policy:
-                self.denylist = set(policy['denyList'])
-                logger.info('Loaded {} commands in denylist', len(self.denylist))
-
-            # Load elicit list (consent list)
-            if 'elicitList' in policy:
-                self.elicit_list = set(policy['elicitList'])
-                logger.info('Loaded {} commands in elicit list', len(self.elicit_list))
-
+                policy = _PolicyFile.model_validate_json(policy_file.read()).policy
         except Exception as e:
-            logger.error('Failed to load security policy from {}: {}', policy_path, e)
+            raise ValueError(f'Invalid security policy file at {policy_path}: {e}') from e
+
+        self.denylist = set(policy.deny_list)
+        self.elicit_list = set(policy.elicit_list)
+        logger.info(
+            'Loaded {} commands in denylist and {} in elicit list',
+            len(self.denylist),
+            len(self.elicit_list),
+        )
 
         self._load_customizations()
 
