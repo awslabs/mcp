@@ -291,6 +291,52 @@ class TestFilterTableRows:
         assert len(matches) == 1
         assert 'us-east-1' in matches[0]['Name']
 
+    def test_trailing_dotted_compound_matches(self):
+        """'m5.xlarge' matches the trailing part of 'ml.m5.xlarge' (#5193)."""
+        rows = [
+            {'Name': 'ml.m5.xlarge', 'Value': '500'},
+            {'Name': 'ml.c5.large', 'Value': '100'},
+        ]
+        matches = filter_table_rows(rows, 'm5.xlarge')
+        assert len(matches) == 1
+        assert matches[0]['Name'] == 'ml.m5.xlarge'
+
+    def test_trailing_hyphenated_compound_matches(self):
+        """'east-1' matches the trailing part of 'us-east-1' (#5193)."""
+        rows = [
+            {'Name': 'Region us-east-1', 'Value': '500'},
+            {'Name': 'Region eu-west-1', 'Value': '100'},
+        ]
+        matches = filter_table_rows(rows, 'east-1')
+        assert len(matches) == 1
+        assert 'us-east-1' in matches[0]['Name']
+
+    def test_trailing_compound_of_longer_identifier_matches(self):
+        """Every trailing compound matches, not just the last two parts."""
+        rows = [
+            {'Name': 's3.dualstack.us-east-1.amazonaws.com', 'Value': '500'},
+            {'Name': 's3.eu-west-1.amazonaws.com', 'Value': '100'},
+        ]
+        for query in (
+            'dualstack.us-east-1.amazonaws.com',
+            'us-east-1.amazonaws.com',
+        ):
+            matches = filter_table_rows(rows, query)
+            assert len(matches) == 1, query
+            assert 'dualstack' in matches[0]['Name']
+        # The shared trailing compound matches both rows.
+        assert len(filter_table_rows(rows, 'amazonaws.com')) == 2
+
+    def test_trailing_compound_does_not_match_other_rows(self):
+        """A trailing compound still requires its parts in order, joined."""
+        rows = [
+            {'Name': 'ml.m5.xlarge', 'Value': '500'},
+            {'Name': 'ml.xlarge.m5', 'Value': '100'},
+        ]
+        matches = filter_table_rows(rows, 'm5.xlarge')
+        assert len(matches) == 1
+        assert matches[0]['Name'] == 'ml.m5.xlarge'
+
     def test_nested_row_filtering(self):
         """Filtering works on nested rows (searches parent + child fields)."""
         rows = [
