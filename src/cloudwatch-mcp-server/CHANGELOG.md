@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- The index recommenders recommended `stats` and `parse` aliases as fields, and missed fields in filters with parentheses or `in`, in conditions written without spaces, in clauses followed by a new line, and after quoted values containing `#`, `--` or `/`. A `=~` regex filter was counted as an equality filter.
+- The index recommenders ignored `FieldsV2` in index policies and recommended indexes that already exist.
+- `recommend_indexes_account` applied account index policies to every log group regardless of `selectionCriteria`, and read only the first page of policies.
+- The README now lists `logs:DescribeQueries`, `logs:DescribeIndexPolicies` and `logs:DescribeAccountPolicies`, which the index recommenders need.
+
 ## [0.3.0] - 2026-09-15
 
 ### Security

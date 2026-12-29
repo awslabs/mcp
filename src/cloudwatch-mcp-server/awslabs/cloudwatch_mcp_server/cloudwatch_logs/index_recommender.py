@@ -23,6 +23,7 @@ Two tools:
 import asyncio
 import datetime
 import json
+import re
 from awslabs.cloudwatch_mcp_server.aws_common import get_aws_client
 from awslabs.cloudwatch_mcp_server.cloudwatch_logs.query_parser import (
     FieldUsage,
@@ -153,6 +154,38 @@ def _build_field_usage(
     return field_usage, unique_qs
 
 
+def _indexed_field_names(policy_document: Dict) -> List[str]:
+    """Return the fields of an index policy document; typed fields are under FieldsV2."""
+    return [*policy_document.get('Fields', []), *policy_document.get('FieldsV2', {})]
+
+
+MAX_ACCOUNT_POLICY_PAGES = 50  # far above the account quota for field index policies
+
+
+def _account_index_scopes(logs_client, warnings: List[str]) -> List[tuple[str, List[str]]]:
+    """Return (log group name prefix, fields) for each account-level field index policy."""
+    scopes: List[tuple[str, List[str]]] = []
+    kwargs = {'policyType': 'FIELD_INDEX_POLICY'}
+    for _ in range(MAX_ACCOUNT_POLICY_PAGES):
+        resp = logs_client.describe_account_policies(**kwargs)
+        for policy in resp.get('accountPolicies', []):
+            fields = _indexed_field_names(json.loads(policy.get('policyDocument', '{}')))
+            criteria = (policy.get('selectionCriteria') or '').strip()
+            prefix = re.fullmatch(r'LogGroupNamePrefix\s*=\s*"([^"]*)"', criteria)
+            if criteria and not prefix:
+                warnings.append(
+                    f'Account index policy {policy.get("policyName")} is scoped by {criteria}, '
+                    'which cannot be matched to a log group name; its fields '
+                    f'({", ".join(fields)}) are not counted as indexed.'
+                )
+                continue
+            scopes.append((prefix.group(1) if prefix else '', fields))
+        if not resp.get('nextToken'):
+            break
+        kwargs['nextToken'] = resp['nextToken']
+    return scopes
+
+
 # ---------------------------------------------------------------------------
 # Analysis pipelines
 # ---------------------------------------------------------------------------
@@ -184,7 +217,7 @@ async def _analyze_log_group(
         for policy in resp.get('indexPolicies', []):
             source = policy.get('source', 'UNKNOWN')
             doc = json.loads(policy.get('policyDocument', '{}'))
-            for f in doc.get('Fields', []):
+            for f in _indexed_field_names(doc):
                 indexed_fields[f] = source
     except Exception as e:
         logger.warning(f'Could not fetch index policies for {log_group_name}: {e}')
@@ -497,18 +530,20 @@ async def recommend_indexes_account(
     await ctx.info(f'Found queries across {len(by_lg)} log groups. Analyzing...')
 
     # Fetch account-level index policies once
-    account_indexed: Dict[str, str] = {}
+    account_scopes: List[tuple[str, List[str]]] = []
     try:
-        resp = logs_client.describe_account_policies(policyType='FIELD_INDEX_POLICY')
-        for policy in resp.get('accountPolicies', []):
-            doc = json.loads(policy.get('policyDocument', '{}'))
-            for f in doc.get('Fields', []):
-                account_indexed[f] = 'ACCOUNT'
+        account_scopes = _account_index_scopes(logs_client, warnings)
     except Exception as e:
         logger.warning(f'Could not fetch account-level index policies: {e}')
 
     results: List[IndexRecommenderResult] = []
     for lg_name, lg_queries in by_lg.items():
+        account_indexed = {
+            f: 'ACCOUNT'
+            for prefix, fields in account_scopes
+            if lg_name.startswith(prefix)
+            for f in fields
+        }
         result = await _analyze_log_group_lightweight(
             ctx,
             logs_client,

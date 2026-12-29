@@ -63,6 +63,8 @@ Alarm Recommendations - Suggests recommended alarm configurations for CloudWatch
 * `execute_cwl_insights_batch` - Runs a Logs Insights query across multiple log groups and regions in a single call, automatically chunking log groups (max 50 per query), throttling concurrency (max 7 per region), polling for completion, retrying failures, and splitting time ranges when hitting the 10,000-record or timeout limits. Returns one merged result set annotated with region, log group, and optional account labels. See [`execute_cwl_insights_batch` Examples](#execute_cwl_insights_batch-examples) below.
 * `get_logs_insight_query_results` - Retrieves the results of an executed CloudWatch insights query using the query ID. It is used after `execute_log_insights_query` has been called
 * `cancel_logs_insight_query` - Cancels in progress CloudWatch logs insights query
+* `recommend_indexes_loggroup` - Recommends field indexes for one log group from its Logs Insights query history
+* `recommend_indexes_account` - Finds the log groups in an account that would benefit from field indexes
 
 #### `execute_cwl_insights_batch` Examples
 
@@ -126,6 +128,9 @@ result = await execute_cwl_insights_batch(
 * `logs:StartQuery`
 * `logs:GetQueryResults`
 * `logs:StopQuery`
+* `logs:DescribeQueries`
+* `logs:DescribeIndexPolicies`
+* `logs:DescribeAccountPolicies`
 
 ## Installation
 
