@@ -48,6 +48,8 @@ from awslabs.timestream_for_influxdb_mcp_server.server import (
 )
 from datetime import datetime, timezone
 from influxdb_client.client.flux_table import FluxRecord
+from influxdb_client.client.influxdb_client import InfluxDBClient
+from influxdb_client.service.write_service import WriteService
 from unittest.mock import MagicMock, patch
 
 
@@ -2311,6 +2313,44 @@ class TestInfluxDBOperations:
 
         mock_write_api.write.assert_called_once()
         assert result['status'] == 'success'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'time_precision,time,sent_precision,sent_time',
+        [
+            ('s', 1735500000, 's', 1735500000),
+            ('ms', 1735500000250, 'ms', 1735500000250),
+            ('us', 1735500000250000, 'us', 1735500000250000),
+            ('ns', 1735500000250000000, 'ns', 1735500000250000000),
+            # A date string keeps its fraction of a second whatever time_precision is.
+            ('s', '2024-12-29T19:20:00.250Z', 'ns', 1735500000250000000),
+        ],
+    )
+    @patch('awslabs.timestream_for_influxdb_mcp_server.server.get_influxdb_client')
+    async def test_influxdb_write_points_sends_time_in_its_precision(
+        self, mock_get_client, time_precision, time, sent_precision, sent_time
+    ):
+        """Test that a unix timestamp reaches InfluxDB with the precision the caller gave."""
+        mock_get_client.return_value = InfluxDBClient(
+            url='https://influxdb-example.aws:8086', token='test-token', org='test-org'
+        )
+
+        with patch.object(WriteService, 'post_write') as mock_post_write:
+            result = await influxdb_write_points(
+                url='https://influxdb-example.aws:8086',
+                token='test-token',
+                bucket='test-bucket',
+                org='test-org',
+                points=[{'measurement': 'cpu', 'fields': {'load': 1.5}, 'time': time}],
+                time_precision=time_precision,
+                sync_mode='synchronous',
+                verify_ssl=True,
+            )
+
+        assert result['status'] == 'success'
+        request = mock_post_write.call_args.kwargs
+        assert request['body'] == f'cpu load=1.5 {sent_time}'.encode()
+        assert request['precision'] == sent_precision
 
     @pytest.mark.asyncio
     @patch('awslabs.timestream_for_influxdb_mcp_server.server.INFLUXDB_ALLOWED_URLS', '')
