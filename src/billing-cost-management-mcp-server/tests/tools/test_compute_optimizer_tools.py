@@ -39,6 +39,7 @@ from awslabs.billing_cost_management_mcp_server.tools.compute_optimizer_tools im
     get_lambda_function_recommendations,
     get_rds_recommendations,
 )
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from fastmcp import Context, FastMCP
 from typing import Any, Callable
@@ -3698,3 +3699,165 @@ async def test_description_states_rds_idle_and_savings_source():
     assert '`effective_recommendation_preferences.savingsEstimationMode.source`' in description
     assert 'used to calculate the savings figures' in description
     assert 'CostOptimizationHub, CostExplorerRightsizing or PublicPricing' in description
+
+
+@pytest.mark.asyncio
+class TestComputeOptimizerRegionValidation:
+    """A region with no Compute Optimizer endpoint is rejected before any AWS call."""
+
+    async def _run(self, mock_context, regions=None, **kwargs):
+        co_mod = _reload_compute_optimizer_with_identity_decorator()
+        region_patch = (
+            patch.object(co_mod, '_compute_optimizer_regions', return_value=regions)
+            if regions is not None
+            else nullcontext()
+        )
+        with (
+            region_patch,
+            patch.object(
+                co_mod, 'create_aws_client', return_value=_active_co_client()
+            ) as mock_create,
+            patch.object(co_mod, 'get_context_logger', return_value=AsyncMock()),
+            patch.object(
+                co_mod,
+                'get_idle_recommendations',
+                new_callable=AsyncMock,
+                return_value={'status': 'success', 'data': {'recommendations': []}},
+            ),
+        ):
+            res = await co_mod.compute_optimizer(
+                mock_context, operation='get_idle_recommendations', **kwargs
+            )
+        return res, mock_create
+
+    async def test_unknown_region_is_validation_error_without_client(self, mock_context):
+        """An unknown region returns validation_error and creates no client."""
+        res, mock_create = await self._run(mock_context, region='xx-nowhere-1')
+        assert res['status'] == 'error'
+        assert res['error_type'] == 'validation_error'
+        assert res['operation'] == 'get_idle_recommendations'
+        assert res['data']['provided_region'] == 'xx-nowhere-1'
+        assert 'us-east-1' in res['data']['valid_regions']
+        assert 'xx-nowhere-1' in res['message']
+        mock_create.assert_not_called()
+
+    async def test_unknown_region_from_env_is_rejected(self, mock_context, monkeypatch):
+        """The AWS_REGION fallback is checked too."""
+        monkeypatch.setenv('AWS_REGION', 'xx-nowhere-1')
+        res, mock_create = await self._run(mock_context)
+        assert res['error_type'] == 'validation_error'
+        mock_create.assert_not_called()
+
+    async def test_unknown_region_from_arns_is_rejected(self, mock_context):
+        """A region taken from resource_arns is checked too."""
+        arn = 'arn:aws:ec2:xx-nowhere-1:123456789012:volume/vol-0abc'
+        res, mock_create = await self._run(mock_context, resource_arns=json.dumps([arn]))
+        assert res['error_type'] == 'validation_error'
+        assert res['data']['provided_region'] == 'xx-nowhere-1'
+        mock_create.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'region',
+        [
+            'us-east-1',
+            'me-south-1',
+            'us-gov-west-1',
+            'cn-north-1',
+            'us-iso-east-1',
+            'eusc-de-east-1',
+        ],
+    )
+    async def test_known_regions_in_every_partition_are_accepted(self, mock_context, region):
+        """Regions in any partition botocore knows reach the client unchanged."""
+        res, mock_create = await self._run(mock_context, region=region)
+        assert res['status'] == 'success'
+        mock_create.assert_called_once_with('compute-optimizer', region_name=region)
+
+    async def test_region_case_is_normalized(self, mock_context):
+        """An upper-case region is matched case-insensitively and sent in lower case."""
+        res, mock_create = await self._run(mock_context, region='US-WEST-2')
+        assert res['status'] == 'success'
+        mock_create.assert_called_once_with('compute-optimizer', region_name='us-west-2')
+        assert res['data']['applied_region'] == 'us-west-2'
+
+    async def test_empty_region_list_does_not_block(self, mock_context):
+        """If botocore lists no regions at all, the check is skipped rather than reject all."""
+        res, mock_create = await self._run(
+            mock_context, regions=frozenset(), region='xx-nowhere-1'
+        )
+        assert res['status'] == 'success'
+        mock_create.assert_called_once_with('compute-optimizer', region_name='xx-nowhere-1')
+
+
+class TestComputeOptimizerRegionSet:
+    """The region set read from botocore's endpoint data."""
+
+    def test_spans_every_partition(self):
+        """Commercial, GovCloud and China regions are all listed."""
+        from awslabs.billing_cost_management_mcp_server.tools import compute_optimizer_tools
+
+        compute_optimizer_tools._load_compute_optimizer_regions.cache_clear()
+        regions = compute_optimizer_tools._compute_optimizer_regions()
+        assert {'us-east-1', 'us-gov-west-1', 'cn-north-1'} <= regions
+
+    def test_unreadable_endpoint_data_gives_empty_set(self):
+        """A failure reading the endpoint data yields no regions instead of raising."""
+        from awslabs.billing_cost_management_mcp_server.tools import compute_optimizer_tools
+
+        compute_optimizer_tools._load_compute_optimizer_regions.cache_clear()
+        try:
+            with patch.object(
+                compute_optimizer_tools.botocore.session,
+                'get_session',
+                side_effect=RuntimeError('no endpoint data'),
+            ):
+                assert compute_optimizer_tools._compute_optimizer_regions() == frozenset()
+            # The failure is not cached: the next read succeeds.
+            assert 'us-east-1' in compute_optimizer_tools._compute_optimizer_regions()
+        finally:
+            compute_optimizer_tools._load_compute_optimizer_regions.cache_clear()
+
+
+@pytest.mark.asyncio
+class TestComputeOptimizerRegionInputForms:
+    """Whitespace, empty and oversized region inputs."""
+
+    async def _run(self, mock_context, **kwargs):
+        return await TestComputeOptimizerRegionValidation()._run(mock_context, **kwargs)
+
+    async def test_surrounding_whitespace_is_ignored(self, mock_context):
+        """A region with surrounding spaces is matched and sent trimmed."""
+        res, mock_create = await self._run(mock_context, region=' us-east-1 ')
+        assert res['status'] == 'success'
+        mock_create.assert_called_once_with('compute-optimizer', region_name='us-east-1')
+
+    async def test_empty_env_region_says_region_is_empty(self, mock_context, monkeypatch):
+        """An empty AWS_REGION is reported as an empty region, with no client call."""
+        monkeypatch.setenv('AWS_REGION', '   ')
+        res, mock_create = await self._run(mock_context)
+        assert res['error_type'] == 'validation_error'
+        assert res['message'].startswith('The region is empty.')
+        mock_create.assert_not_called()
+
+    async def test_long_region_is_truncated_in_error(self, mock_context):
+        """An oversized region is cut to 64 characters in the message and data."""
+        region = 'x' * 500
+        res, mock_create = await self._run(mock_context, region=region)
+        assert res['error_type'] == 'validation_error'
+        assert res['data']['provided_region'] == 'x' * 64
+        assert 'x' * 65 not in res['message']
+        mock_create.assert_not_called()
+
+    async def test_whitespace_is_stripped_when_check_is_skipped(self, mock_context):
+        """With no endpoint data, a padded region still reaches the client trimmed."""
+        res, mock_create = await TestComputeOptimizerRegionValidation()._run(
+            mock_context, regions=frozenset(), region=' us-east-1 '
+        )
+        assert res['status'] == 'success'
+        mock_create.assert_called_once_with('compute-optimizer', region_name='us-east-1')
+
+    async def test_provided_region_matches_message(self, mock_context):
+        """provided_region is the trimmed, truncated region the message shows."""
+        res, _ = await self._run(mock_context, region=' ' * 70 + 'xx-1')
+        assert res['data']['provided_region'] == 'xx-1'
+        assert 'region xx-1.' in res['message']
