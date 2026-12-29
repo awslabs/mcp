@@ -37,19 +37,22 @@ awscli.customizations.ecs.deploy.ECSDeploy._get_file_contents = sanitized_except
 )
 
 
-# Patch KubeconfigWriter.write_kubeconfig to validate the output path before writing.
-_original_write_kubeconfig = (
-    awscli.customizations.eks.update_kubeconfig.KubeconfigWriter.write_kubeconfig
+# Patch KubeconfigSelector.choose_kubeconfig to validate every candidate path before any
+# of them is read. The chosen path is also the one written back, so this covers
+# both the read (e.g. --dry-run prints the loaded file) and the write.
+_original_choose_kubeconfig = (
+    awscli.customizations.eks.update_kubeconfig.KubeconfigSelector.choose_kubeconfig
 )
 
 
 @sanitized_exceptions
-def _validated_write_kubeconfig(self, config):
-    """Validate the kubeconfig path, then delegate to the original writer."""
-    validate_file_path(config.path)
-    return _original_write_kubeconfig(self, config)
+def _validated_choose_kubeconfig(self, cluster_name):
+    """Validate all kubeconfig paths, then delegate to the original selector."""
+    for path in self._paths:
+        validate_file_path(path)
+    return _original_choose_kubeconfig(self, cluster_name)
 
 
-awscli.customizations.eks.update_kubeconfig.KubeconfigWriter.write_kubeconfig = (
-    _validated_write_kubeconfig
+awscli.customizations.eks.update_kubeconfig.KubeconfigSelector.choose_kubeconfig = (
+    _validated_choose_kubeconfig
 )
