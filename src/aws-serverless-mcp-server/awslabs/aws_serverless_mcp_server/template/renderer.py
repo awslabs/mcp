@@ -20,8 +20,27 @@ Handles rendering of templates for CloudFormation/SAM deployments.
 import os
 from .registry import DeploymentTypes, get_template_for_deployment
 from awslabs.aws_serverless_mcp_server.models import DeployWebAppRequest
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader
 from loguru import logger
+
+
+def yaml_safe_finalize(value):
+    r"""Reject interpolated values that could alter the structure of the template.
+
+    Applied by Jinja2 to the result of every ``{{ ... }}`` expression. The templates
+    produce YAML, so HTML autoescaping does not apply and is disabled; instead,
+    any value containing a non-printable character is rejected. This covers every
+    line break YAML recognizes (including ``\r``, ``\x85``, ``\u2028`` and
+    ``\u2029``) and all other control characters. Input models validate fields
+    individually; this is a backstop for every interpolation, including ones added
+    to templates in the future.
+    """
+    if isinstance(value, str) and not value.isprintable():
+        raise ValueError(
+            'Template value contains a non-printable character (such as a line break), '
+            'which would alter the structure of the generated template'
+        )
+    return value
 
 
 def get_jinja_filters():
@@ -119,7 +138,8 @@ async def render_template(request: DeployWebAppRequest) -> str:
         # Create Jinja2 environment
         env = Environment(
             loader=FileSystemLoader(template_dir),
-            autoescape=select_autoescape(['html', 'xml']),
+            autoescape=False,  # nosec B701 - output is YAML; see yaml_safe_finalize
+            finalize=yaml_safe_finalize,
             trim_blocks=False,
             lstrip_blocks=False,
         )

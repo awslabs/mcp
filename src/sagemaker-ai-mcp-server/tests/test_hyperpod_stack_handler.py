@@ -28,13 +28,19 @@ from awslabs.sagemaker_ai_mcp_server.consts import (
 )
 from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.hyperpod_stack_handler import (
     HyperPodStackHandler,
+    _redact_param_values,
+    validate_template_params,
 )
 from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.models import (
     DeleteStackResponse,
     DeployStackResponse,
     DescribeStackResponse,
 )
+from awslabs.sagemaker_ai_mcp_server.server import create_server
+from botocore.exceptions import ClientError
+from mcp import Client
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -771,7 +777,7 @@ class TestHyperPodStackHandler:
         mock_ctx = MagicMock(spec=Context)
 
         # Test missing params_file for deploy operation
-        with pytest.raises(ValueError, match='params_file is required for deploy operation'):
+        with pytest.raises(ToolError, match='params_file is required for deploy operation'):
             await handler.manage_hyperpod_stacks(
                 ctx=mock_ctx,
                 operation='deploy',
@@ -1261,3 +1267,293 @@ class TestHyperPodStackHandler:
             )
             assert result.isError
             assert 'Failed to delete stack' in result.content[0].text
+
+
+CANARY = 'CANARY-FAKE-TOKEN'
+
+
+class TestValidateTemplateParams:
+    """Tests for validate_template_params."""
+
+    def test_valid_params_accepted(self):
+        params = [
+            {'ParameterKey': 'HyperPodClusterName', 'ParameterValue': 'test-cluster'},
+            {'ParameterKey': 'Stage', 'UsePreviousValue': True},
+        ]
+        assert validate_template_params(params) == params
+
+    def test_empty_list_accepted(self):
+        assert validate_template_params([]) == []
+
+    def test_key_only_param_accepted(self):
+        """CloudFormation does not require ParameterValue, and neither does the check."""
+        assert validate_template_params([{'ParameterKey': 'A'}]) == [{'ParameterKey': 'A'}]
+
+    @pytest.mark.parametrize(
+        'content, error',
+        [
+            (
+                {'startUrl': 'https://example.awsapps.com/start', 'accessToken': CANARY},
+                'must contain a JSON list',
+            ),
+            (CANARY, 'must contain a JSON list'),
+            ([CANARY], r'Parameters\[0\] must be an object'),
+            ([{'accessToken': CANARY}], r'Parameters\[0\] is missing ParameterKey'),
+            (
+                [
+                    {'ParameterKey': 'A', 'ParameterValue': 'x'},
+                    {'ParameterKey': 'B', 'ParameterValue': {'nested': CANARY}},
+                ],
+                r'Parameters\[1\]\.ParameterValue must be a string',
+            ),
+            (
+                [{'ParameterKey': 'A', 'ParameterValue': 'x', CANARY: 'y'}],
+                r'Parameters\[0\] has a key that is not one of: ParameterKey, ParameterValue',
+            ),
+            (
+                [{'ParameterKey': 'A', 'UsePreviousValue': CANARY}],
+                r'Parameters\[0\]\.UsePreviousValue must be a boolean',
+            ),
+            (
+                [{'ParameterKey': 1, 'ParameterValue': CANARY}],
+                r'Parameters\[0\]\.ParameterKey must be a string',
+            ),
+        ],
+    )
+    def test_invalid_params_rejected_with_location_without_echo(self, content, error):
+        with pytest.raises(ValueError, match=error) as exc_info:
+            validate_template_params(content)
+        assert CANARY not in str(exc_info.value)
+
+
+class TestDeployStackErrorRedaction:
+    """CloudFormation errors that quote a parameter value must not return it."""
+
+    @pytest.mark.asyncio
+    async def test_cloudformation_error_value_redacted(self):
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+        mock_cfn_client = MagicMock()
+        mock_cfn_client.create_stack.side_effect = ClientError(
+            {
+                'Error': {
+                    'Code': 'ValidationError',
+                    'Message': (
+                        f'Parameter validation failed: parameter value {CANARY} '
+                        'for parameter name VpcId does not exist'
+                    ),
+                }
+            },
+            'CreateStack',
+        )
+        with (
+            patch.object(AwsHelper, 'create_boto3_client', return_value=mock_cfn_client),
+            patch.object(handler, '_ensure_stack_ownership', side_effect=Exception('missing')),
+        ):
+            result = await handler._deploy_stack(
+                ctx=MagicMock(spec=Context),
+                template_params=[{'ParameterKey': 'VpcId', 'ParameterValue': CANARY}],
+                stack_name='repro',
+                region_name='us-east-1',
+                cluster_orchestrator='eks',
+            )
+        text = result.content[0].text
+        assert result.isError
+        assert CANARY not in text
+        assert 'parameter value *** for parameter name VpcId' in text
+
+
+class TestDeployParamsFileEncoding:
+    """params_file is read as UTF-8, with or without a BOM, on every OS."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bom', [b'', b'\xef\xbb\xbf'], ids=['no-bom', 'bom'])
+    async def test_utf8_params_file_read(self, tmp_path, bom):
+        params = [{'ParameterKey': 'HyperPodClusterName', 'ParameterValue': 'clúster-ü'}]
+        params_file = tmp_path / 'params.json'
+        params_file.write_bytes(bom + json.dumps(params, ensure_ascii=False).encode('utf-8'))
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            await handler.manage_hyperpod_stacks(
+                ctx=MagicMock(spec=Context),
+                operation='deploy',
+                stack_name='repro',
+                region_name='us-east-1',
+                params_file=str(params_file),
+            )
+        assert mock_deploy.call_args[1]['template_params'] == params
+
+
+class TestDeployParamsFileContentNotEchoed:
+    """A params_file that is not a parameters file must not reach boto3 or the tool result."""
+
+    @pytest.mark.asyncio
+    async def test_json_object_params_file_rejected_without_echo(self, tmp_path):
+        params_file = tmp_path / 'not-params.json'
+        params_file.write_text(json.dumps({'accessToken': CANARY}))
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            with pytest.raises(ToolError) as exc_info:
+                await handler.manage_hyperpod_stacks(
+                    ctx=MagicMock(spec=Context),
+                    operation='deploy',
+                    stack_name='repro',
+                    region_name='us-east-1',
+                    params_file=str(params_file),
+                )
+        mock_deploy.assert_not_called()
+        assert CANARY not in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_non_json_params_file_rejected_without_echo(self, tmp_path):
+        params_file = tmp_path / 'not-json.json'
+        params_file.write_text(f'[default]\naws_secret_access_key = {CANARY}\n')
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            with pytest.raises(ToolError) as exc_info:
+                await handler.manage_hyperpod_stacks(
+                    ctx=MagicMock(spec=Context),
+                    operation='deploy',
+                    stack_name='repro',
+                    region_name='us-east-1',
+                    params_file=str(params_file),
+                )
+        mock_deploy.assert_not_called()
+        assert CANARY not in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'content, error',
+        [
+            (b'{"a": "\\q' + CANARY.encode() + b'"}', r'not valid JSON \(line 1, column 8\)'),
+            (b'[\xff' + CANARY.encode() + b']', 'not UTF-8 text'),
+        ],
+        ids=['bad-escape', 'not-utf8'],
+    )
+    async def test_decode_errors_rejected_without_echo(self, tmp_path, content, error):
+        params_file = tmp_path / 'params.json'
+        params_file.write_bytes(content)
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            with pytest.raises(ToolError, match=error) as exc_info:
+                await handler.manage_hyperpod_stacks(
+                    ctx=MagicMock(spec=Context),
+                    operation='deploy',
+                    stack_name='repro',
+                    region_name='us-east-1',
+                    params_file=str(params_file),
+                )
+        mock_deploy.assert_not_called()
+        assert CANARY not in str(exc_info.value)
+        assert '\\xff' not in str(exc_info.value)
+
+
+class TestDeployBlockedParamsFile:
+    """A blocked params_file is refused by deploy itself, with a message the model sees."""
+
+    @pytest.mark.asyncio
+    async def test_blocked_filename_refused_through_deploy(self, tmp_path):
+        params_file = tmp_path / 'credentials'
+        params_file.write_text('[]')
+        handler = HyperPodStackHandler(MagicMock(), allow_write=True)
+
+        with patch.object(handler, '_deploy_stack') as mock_deploy:
+            with pytest.raises(ToolError, match='sensitive file'):
+                await handler.manage_hyperpod_stacks(
+                    ctx=MagicMock(spec=Context),
+                    operation='deploy',
+                    stack_name='repro',
+                    region_name='us-east-1',
+                    params_file=str(params_file),
+                )
+        mock_deploy.assert_not_called()
+
+
+class TestRefusalReachesClient:
+    """Refusal messages reach the MCP client, not only the server log."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'name, content, expected',
+        [
+            (
+                'params.json',
+                [{'ParameterKey': 'A', 'ParameterValue': 5}],
+                'Parameters[0].ParameterValue must be a string',
+            ),
+            ('credentials', [], 'Reading sensitive file is not allowed: credentials'),
+        ],
+    )
+    async def test_refusal_message_returned_to_client(self, tmp_path, name, content, expected):
+        params_file = tmp_path / name
+        params_file.write_text(json.dumps(content))
+        server = create_server()
+        HyperPodStackHandler(server, allow_write=True)
+
+        async with Client(server) as client:
+            result = await client.call_tool(
+                'manage_hyperpod_stacks',
+                {
+                    'operation': 'deploy',
+                    'region_name': 'us-east-1',
+                    'stack_name': 'repro',
+                    'params_file': str(params_file),
+                },
+            )
+        text = ' '.join(getattr(c, 'text', '') for c in result.content)
+        assert result.is_error
+        assert expected in text
+
+
+class TestRedactParamValues:
+    """Guard cases of _redact_param_values that would break the error path."""
+
+    def test_non_string_and_empty_values_skipped(self):
+        params = [
+            {'ParameterKey': 'A', 'UsePreviousValue': True},
+            {'ParameterKey': 'B', 'ParameterValue': ''},
+        ]
+        assert _redact_param_values('Failed: x', params) == 'Failed: x'
+
+    def test_longest_value_redacted_first(self):
+        params = [
+            {'ParameterKey': 'A', 'ParameterValue': 'sg-123'},
+            {'ParameterKey': 'B', 'ParameterValue': 'sg-1234'},
+        ]
+        assert _redact_param_values('value sg-1234 bad', params) == 'value *** bad'
+
+    def test_short_value_does_not_rewrite_other_words(self):
+        params = [{'ParameterKey': 'Orchestrator', 'ParameterValue': 'eks'}]
+        message = 'Stack [eks-cluster-stack] already exists; value eks invalid'
+        expected = 'Stack [eks-cluster-stack] already exists; value *** invalid'
+        assert _redact_param_values(message, params) == expected
+
+    def test_single_character_value_not_redacted(self):
+        params = [{'ParameterKey': 'A', 'ParameterValue': 'a'}]
+        message = 'ValidationError when calling the CreateStack operation'
+        assert _redact_param_values(message, params) == message
+
+    @pytest.mark.parametrize(
+        'message, expected',
+        [
+            ('Invalid value sg-1.', 'Invalid value ***.'),
+            ('Invalid value sg-1. Rollback requested.', 'Invalid value ***. Rollback requested.'),
+            ("value 'sg-1' rejected", "value '***' rejected"),
+            ('value sg-1, rejected', 'value ***, rejected'),
+            ('sg-1', '***'),
+            ('instance sg-1.example and sg-12', 'instance sg-1.example and sg-12'),
+            ('host a.sg-1 rejected', 'host a.sg-1 rejected'),
+        ],
+    )
+    def test_value_next_to_punctuation(self, message, expected):
+        params = [{'ParameterKey': 'SG', 'ParameterValue': 'sg-1'}]
+        assert _redact_param_values(message, params) == expected
+
+    def test_comma_delimited_element_redacted(self):
+        params = [{'ParameterKey': 'AvailabilityZoneIds', 'ParameterValue': 'use1-az1, use1-az9'}]
+        message = 'parameter value use1-az9 for parameter name AvailabilityZoneIds'
+        expected = 'parameter value *** for parameter name AvailabilityZoneIds'
+        assert _redact_param_values(message, params) == expected

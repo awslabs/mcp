@@ -23,7 +23,7 @@ from ..common.file_system_controls import (
 )
 from ..common.models import Credentials
 from awscli.arguments import CLIArgument
-from awscli.paramfile import URIArgumentHandler
+from awscli.paramfile import URIArgumentHandler, register_uri_param_handler
 from botocore.model import OperationModel
 from collections.abc import Set
 from loguru import logger
@@ -63,6 +63,9 @@ def get_awscli_driver(credentials: Credentials | None = None) -> awscli.clidrive
     """Create a AWS CLI driver to execute aws commands."""
     driver = awscli.clidriver.create_clidriver()
     session = driver.session
+    # awscli v1 registers a default load-cli-arg handler on session-initialized that
+    # fetches http(s):// argument values. Drop it so URL values are passed literally.
+    session.unregister('session-initialized', register_uri_param_handler)
     session.register('load-cli-arg', RESTRICTED_URI_HANDLER)
     session.register('process-cli-arg.*.*', _validate_streaming_blob_path)
 
