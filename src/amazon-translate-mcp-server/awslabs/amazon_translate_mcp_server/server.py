@@ -482,6 +482,7 @@ async def start_batch_translation(
             source_language_code=source_language,
             target_language_codes=target_languages,
             terminology_names=terminology_names or [],
+            parallel_data_names=parallel_data_names or [],
         )
 
         # Run synchronous method in thread pool

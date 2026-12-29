@@ -243,6 +243,31 @@ class TestServerToolsExecution:
         assert 'error' not in result
 
     @pytest.mark.asyncio
+    async def test_start_batch_translation_forwards_parallel_data_names(self):
+        """Test start_batch_translation passes parallel_data_names to the batch job."""
+        from unittest.mock import MagicMock
+
+        self.mock_services['batch'].start_batch_translation.return_value = 'job-123'
+
+        result = await server.start_batch_translation(
+            ctx=MagicMock(),
+            input_s3_uri='s3://bucket/input/',
+            output_s3_uri='s3://bucket/output/',
+            data_access_role_arn='arn:aws:iam::123456789012:role/TranslateRole',
+            job_name='test-job',
+            source_language='en',
+            target_languages=['es'],
+            terminology_names=['tech-terms'],
+            parallel_data_names=['support-replies'],
+            client_token=None,
+        )
+
+        assert result['job_id'] == 'job-123'
+        job_config = self.mock_services['batch'].start_batch_translation.call_args[0][2]
+        assert job_config.terminology_names == ['tech-terms']
+        assert job_config.parallel_data_names == ['support-replies']
+
+    @pytest.mark.asyncio
     async def test_get_translation_job_tool_success(self):
         """Test get_translation_job tool execution."""
         mock_job = TranslationJobStatus(
