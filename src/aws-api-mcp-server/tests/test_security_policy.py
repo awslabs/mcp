@@ -58,8 +58,8 @@ def test_security_policy_file_loading_success():
 
 
 def test_security_policy_file_loading_empty():
-    """Test successful policy loading empty file."""
-    mock_policy_data = '{}'
+    """Test successful policy loading with empty policy."""
+    mock_policy_data = '{"policy": {}}'
 
     with patch.object(Path, 'exists', return_value=True):
         with patch('builtins.open', mock_open(read_data=mock_policy_data)):
@@ -103,41 +103,71 @@ def test_security_policy_file_not_found():
         assert len(policy.customizations) == 0
 
 
-def test_security_policy_file_error_handling():
-    """Test error handling for policy and customization files."""
-    # Test JSON parse error in policy file (should be handled gracefully)
-    invalid_policy_json = (
-        '{"version":"1.0","policy":{"denyList": ["aws iam delete-user"'  # Missing closing bracket
-    )
-    valid_customization_json = '{"customizations": {}}'
+@pytest.mark.parametrize(
+    'policy_json',
+    [
+        '{"version":"1.0","policy":{"denyList": ["aws iam delete-user"',  # truncated
+        '',  # empty (e.g. half-saved)
+        '{"policy":{"denyList": "aws iam delete-user"}}',  # string instead of list
+        '{"policy":{"denyList": ["aws iam delete-user"], "elicitList": [1]}}',  # non-string entry
+        '{"policy":{"denylist": ["aws iam delete-user"]}}',  # misspelled key
+        '{"policy": null}',
+        '{}',
+        '{"polciy":{"denyList": ["aws iam delete-user"]}}',  # misspelled top-level key
+        '{"policy":{}, "denyList": ["aws iam delete-user"]}',  # rules outside `policy`
+    ],
+)
+def test_security_policy_invalid_file_fails_closed(policy_json):
+    """A policy file that exists but is invalid must raise, never fall back to an empty policy."""
 
     def mock_open_side_effect(file_path, *args, **kwargs):
         if 'mcp-security-policy.json' in str(file_path):
-            return mock_open(read_data=invalid_policy_json)()
-        elif 'aws_api_customization.json' in str(file_path):
-            return mock_open(read_data=valid_customization_json)()
-        return mock_open()()
+            return mock_open(read_data=policy_json)()
+        return mock_open(read_data='{"customizations": {}}')()
 
     with patch.object(Path, 'exists', return_value=True):
         with patch('builtins.open', side_effect=mock_open_side_effect):
-            policy = SecurityPolicy(create_mock_ctx())
-            assert len(policy.denylist) == 0
-            assert len(policy.elicit_list) == 0
+            with pytest.raises(ValueError, match='Invalid security policy file'):
+                SecurityPolicy(create_mock_ctx())
 
-    # Test IO error in policy file (should be handled gracefully)
-    def mock_open_io_error(file_path, *args, **kwargs):
-        if 'mcp-security-policy.json' in str(file_path):
-            raise IOError('File read error')
-        elif 'aws_api_customization.json' in str(file_path):
-            return mock_open(read_data=valid_customization_json)()
-        return mock_open()()
 
+def test_security_policy_unreadable_file_fails_closed():
+    """A policy file that exists but cannot be read must raise."""
     with patch.object(Path, 'exists', return_value=True):
-        with patch('builtins.open', side_effect=mock_open_io_error):
-            policy = SecurityPolicy(create_mock_ctx())
-            assert len(policy.denylist) == 0
-            assert len(policy.elicit_list) == 0
+        with patch('builtins.open', side_effect=PermissionError('denied')):
+            with pytest.raises(ValueError, match='Invalid security policy file'):
+                SecurityPolicy(create_mock_ctx())
 
+
+def test_security_policy_dangling_symlink_fails_closed(tmp_path, monkeypatch):
+    """A policy path that is a dangling symlink must raise, not be treated as missing."""
+    policy_dir = tmp_path / '.aws' / 'aws-api-mcp'
+    policy_dir.mkdir(parents=True)
+    (policy_dir / 'mcp-security-policy.json').symlink_to(tmp_path / 'missing.json')
+    monkeypatch.setenv('HOME', str(tmp_path))
+
+    with pytest.raises(ValueError, match='Invalid security policy file'):
+        SecurityPolicy(create_mock_ctx())
+
+
+@patch('awslabs.aws_api_mcp_server.server.interpret_command')
+@patch('awslabs.aws_api_mcp_server.server.READ_OPERATIONS_INDEX', MagicMock())
+async def test_call_aws_denied_when_policy_file_invalid(mock_interpret, tmp_path, monkeypatch):
+    """End to end: a broken policy file denies the call instead of executing it."""
+    policy_dir = tmp_path / '.aws' / 'aws-api-mcp'
+    policy_dir.mkdir(parents=True)
+    (policy_dir / 'mcp-security-policy.json').write_text('{"policy":{"denyList":[')
+    monkeypatch.setenv('HOME', str(tmp_path))
+
+    response_list = await call_aws('aws s3api delete-object --bucket b --key k', DummyCtx())
+
+    assert len(response_list) == 1
+    assert 'Invalid security policy file' in response_list[0].error
+    mock_interpret.assert_not_called()
+
+
+def test_customization_file_error_handling():
+    """Test error handling for the customization file."""
     # Test customization JSON parse error (should raise since we control this file)
     mock_policy_data = '{"version":"1.0","policy":{"denyList":[],"elicitList":[]}}'
     invalid_customization_json = '{"customizations": {'  # Invalid JSON
