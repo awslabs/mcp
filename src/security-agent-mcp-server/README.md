@@ -93,12 +93,23 @@ See [AWS documentation](https://docs.aws.amazon.com/securityagent/latest/usergui
 | `list_scans` | List tracked scans |
 | `stop_scan` | Cancel a running scan |
 
-`start_diff_scan` runs `git diff` and `git archive` in the scanned repository and needs git 2.38 or
-later. It refuses a repository whose own config (`.git/config` or files it includes) defines filter
-drivers or a promisor remote, because those can run programs during the scan. Tools such as
-`git lfs install --local` and git-crypt write repository filter drivers. Filter drivers in your global
-or system config, such as a standard Git LFS install, are allowed. For a refused repository, use
-`start_security_scan` instead.
+`start_diff_scan` runs `git diff` and `git archive` on the scanned repository and needs git 2.38 or
+later. It never uses the repository's own git config (`.git/config`, `config.worktree` or files they
+include), because settings there can run programs or read files outside the repository during the
+scan. Settings in your global or system config, such as a standard Git LFS install, still apply.
+Because of this:
+
+- Filter drivers set only in the repository's config (for example by `git lfs install --local` or
+  git-crypt) are not applied, and refs that need the repository's config, such as `@{upstream}`, don't
+  resolve.
+- Submodules are left out of the diff.
+- git is run by its full path from `PATH`, never from the scanned folder or a relative `PATH` entry.
+- The scan is refused when `core.worktree` or a `.git` file places the working tree or git directory
+  somewhere other than the scanned folder (linked worktrees and submodule checkouts are fine), when
+  `HEAD`, `refs` or anything under it, `packed-refs`, `shallow` or the index in the git directory is a
+  symbolic link, or
+  when the repository stores refs in the reftable format. For a refused repository, use
+  `start_security_scan` instead.
 
 ### Remediation
 
