@@ -421,6 +421,7 @@ class GlueDataCatalogHandler:
                     search_text=search_text,
                     max_results=max_results,
                     catalog_id=catalog_id,
+                    next_token=next_token,
                 )
             else:
                 error_message = f'Invalid operation: {operation}. Must be one of: create-table, delete-table, get-table, list-tables, update-table, search-tables'
