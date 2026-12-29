@@ -169,6 +169,7 @@ def create_aws_client(service_name: str, region_name: Optional[str] = None) -> A
         'billingconductor',  # AWS Billing Conductor
         'billing',  # AWS Billing
         'invoicing',  # AWS Invoicing
+        'payments',  # AWS Payments (read-only operations only)
         'savingsplans',  # AWS Savings Plans
     ]
 

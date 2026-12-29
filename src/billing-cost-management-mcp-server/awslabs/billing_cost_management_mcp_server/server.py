@@ -77,6 +77,7 @@ from awslabs.billing_cost_management_mcp_server.tools.invoice_units_tools import
     invoice_units_server,
 )
 from awslabs.billing_cost_management_mcp_server.tools.invoicing_tools import invoicing_server
+from awslabs.billing_cost_management_mcp_server.tools.payments_tools import payments_server
 from awslabs.billing_cost_management_mcp_server.tools.procurement_preferences_tools import (
     procurement_preferences_server,
 )
@@ -303,6 +304,7 @@ def setup():
     mcp.mount(cost_allocation_tags_server)
     mcp.mount(cost_category_server)
     mcp.mount(invoicing_server)
+    mcp.mount(payments_server)
     mcp.mount(invoice_units_server)
     mcp.mount(procurement_preferences_server)
     mcp.mount(credits_server)
