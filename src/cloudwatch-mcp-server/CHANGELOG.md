@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- `get_alarm_history` returned no history for composite alarms; it now asks `DescribeAlarmHistory` for both metric and composite alarms.
+- `get_alarm_history` with `include_component_alarms` missed components written as unquoted `OK()` or `INSUFFICIENT_DATA()`, returned a non-existent component for a quoted name containing `)`, and looked up ARN references by ARN instead of by name.
+- `get_active_alarms` and `get_alarm_history` reported a threshold of 0.0 or a period of 300 seconds for anomaly detection and metric math alarms. A missing threshold is now null, and metric, dimensions, statistic and period are read from the alarm's `Metrics` array.
+- `get_alarm_history` returned an empty statistic for percentile alarms; it now returns `ExtendedStatistic`.
+
 ## [0.3.0] - 2026-09-15
 
 ### Security

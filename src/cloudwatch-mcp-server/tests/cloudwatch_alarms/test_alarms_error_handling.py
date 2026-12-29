@@ -423,7 +423,7 @@ class TestEdgeCases:
             }
 
             result = alarms_tools._transform_metric_alarm(alarm_data)
-            assert result.threshold == 0.0  # Should default to 0
+            assert result.threshold is None
 
     def test_transform_composite_alarm_with_minimal_data(self):
         """Test composite alarm transformation with minimal data."""
