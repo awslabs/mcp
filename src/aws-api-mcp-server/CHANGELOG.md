@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional TLS for the `streamable-http` transport via `AWS_API_MCP_SSL_CERTFILE` and `AWS_API_MCP_SSL_KEYFILE`
 - `AUTH_AUDIENCE` and `AUTH_CLIENT_ID` configuration options for `AUTH_TYPE=oauth`, matched against the `aud` and `client_id`/`azp` claims of JWT tokens. Use `AUTH_CLIENT_ID` with providers whose access tokens carry no `aud` claim, such as Amazon Cognito. One of the two is required alongside `AUTH_ISSUER` and `AUTH_JWKS_URI`
+
+### Changed
+
+- The `streamable-http` transport now refuses to start when `AWS_API_MCP_HOST` is a non-loopback address and TLS is not configured. Configure `AWS_API_MCP_SSL_CERTFILE` and `AWS_API_MCP_SSL_KEYFILE`, or set `AWS_API_MCP_ALLOW_INSECURE_HTTP=true` when TLS is terminated in front of the server
 
 ### Fixed
 

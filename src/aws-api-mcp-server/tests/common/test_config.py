@@ -368,3 +368,94 @@ def test_get_working_directory_path_is_relative(mock_exists, mock_isdir, mock_is
         match=f'{AWS_API_MCP_WORKING_DIR_KEY} must be an absolute path to an existing directory',
     ):
         get_working_directory()
+
+
+def test_get_ssl_config_not_configured(monkeypatch):
+    """TLS is off by default."""
+    monkeypatch.delenv('AWS_API_MCP_SSL_CERTFILE', raising=False)
+    monkeypatch.delenv('AWS_API_MCP_SSL_KEYFILE', raising=False)
+    assert config_module.get_ssl_config() == {}
+
+
+def test_get_ssl_config_valid(monkeypatch, tmp_path):
+    """Cert and key files are passed through as uvicorn options."""
+    cert = tmp_path / 'cert.pem'
+    key = tmp_path / 'key.pem'
+    cert.write_text('cert')
+    key.write_text('key')
+    monkeypatch.setenv('AWS_API_MCP_TRANSPORT', 'streamable-http')
+    monkeypatch.setenv('AWS_API_MCP_SSL_CERTFILE', str(cert))
+    monkeypatch.setenv('AWS_API_MCP_SSL_KEYFILE', str(key))
+    assert config_module.get_ssl_config() == {
+        'ssl_certfile': str(cert),
+        'ssl_keyfile': str(key),
+    }
+
+
+@pytest.mark.parametrize('missing', ['AWS_API_MCP_SSL_CERTFILE', 'AWS_API_MCP_SSL_KEYFILE'])
+def test_get_ssl_config_requires_both_files(monkeypatch, tmp_path, missing):
+    """Setting only one of cert/key fails instead of silently serving plain HTTP."""
+    monkeypatch.setenv('AWS_API_MCP_TRANSPORT', 'streamable-http')
+    monkeypatch.setenv('AWS_API_MCP_SSL_CERTFILE', str(tmp_path / 'cert.pem'))
+    monkeypatch.setenv('AWS_API_MCP_SSL_KEYFILE', str(tmp_path / 'key.pem'))
+    monkeypatch.delenv(missing)
+    with pytest.raises(ValueError, match='must be set together'):
+        config_module.get_ssl_config()
+
+
+def test_get_ssl_config_requires_streamable_http(monkeypatch, tmp_path):
+    """TLS settings are rejected for the stdio transport."""
+    monkeypatch.setenv('AWS_API_MCP_TRANSPORT', 'stdio')
+    monkeypatch.setenv('AWS_API_MCP_SSL_CERTFILE', str(tmp_path / 'cert.pem'))
+    monkeypatch.setenv('AWS_API_MCP_SSL_KEYFILE', str(tmp_path / 'key.pem'))
+    with pytest.raises(ValueError, match='streamable-http'):
+        config_module.get_ssl_config()
+
+
+def test_get_ssl_config_missing_file(monkeypatch, tmp_path):
+    """Non-existent files fail at startup."""
+    monkeypatch.setenv('AWS_API_MCP_TRANSPORT', 'streamable-http')
+    monkeypatch.setenv('AWS_API_MCP_SSL_CERTFILE', str(tmp_path / 'cert.pem'))
+    monkeypatch.setenv('AWS_API_MCP_SSL_KEYFILE', str(tmp_path / 'key.pem'))
+    with pytest.raises(ValueError, match='existing file'):
+        config_module.get_ssl_config()
+
+
+@pytest.mark.parametrize(
+    'host,expected',
+    [
+        ('127.0.0.1', True),
+        ('localhost', True),
+        ('::1', True),
+        ('0.0.0.0', False),
+        ('10.0.0.5', False),
+    ],
+)
+def test_is_loopback_host(host, expected):
+    """Loopback detection for the bind address."""
+    assert config_module.is_loopback_host(host) is expected
+
+
+@pytest.mark.parametrize(
+    'transport,host,ssl_config,allow_insecure,fails',
+    [
+        ('streamable-http', '127.0.0.1', {}, False, False),
+        ('streamable-http', 'localhost', {}, False, False),
+        ('streamable-http', '0.0.0.0', {}, False, True),
+        ('streamable-http', '10.0.0.5', {}, False, True),
+        ('streamable-http', '0.0.0.0', {'ssl_certfile': 'c', 'ssl_keyfile': 'k'}, False, False),
+        ('streamable-http', '0.0.0.0', {}, True, False),
+        ('stdio', '0.0.0.0', {}, False, False),
+    ],
+)
+def test_validate_http_exposure(monkeypatch, transport, host, ssl_config, allow_insecure, fails):
+    """Plain HTTP is only served on non-loopback addresses when explicitly allowed."""
+    monkeypatch.setattr(config_module, 'TRANSPORT', transport)
+    monkeypatch.setattr(config_module, 'HOST', host)
+    monkeypatch.setattr(config_module, 'SSL_CONFIG', ssl_config)
+    monkeypatch.setattr(config_module, 'ALLOW_INSECURE_HTTP', allow_insecure)
+    if fails:
+        with pytest.raises(ValueError, match='AWS_API_MCP_ALLOW_INSECURE_HTTP'):
+            config_module.validate_http_exposure()
+    else:
+        config_module.validate_http_exposure()

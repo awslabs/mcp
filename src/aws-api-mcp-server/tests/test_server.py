@@ -931,6 +931,59 @@ def test_main_success_with_http_transport(
     )
 
 
+@patch('awslabs.aws_api_mcp_server.server.server')
+@patch('awslabs.aws_api_mcp_server.server.os.chdir')
+@patch('awslabs.aws_api_mcp_server.server.get_read_only_operations')
+@patch('awslabs.aws_api_mcp_server.server.DEFAULT_REGION', 'us-east-1')
+@patch('awslabs.aws_api_mcp_server.server.WORKING_DIRECTORY', '/tmp')
+@patch('awslabs.aws_api_mcp_server.server.TRANSPORT', 'streamable-http')
+@patch('awslabs.aws_api_mcp_server.server.HOST', '127.0.0.1')
+@patch('awslabs.aws_api_mcp_server.server.PORT', 8443)
+@patch('awslabs.aws_api_mcp_server.server.STATELESS_HTTP', False)
+@patch('awslabs.aws_api_mcp_server.server.ALLOWED_HOSTS', 'localhost')
+@patch('awslabs.aws_api_mcp_server.server.ALLOWED_ORIGINS', 'localhost')
+@patch(
+    'awslabs.aws_api_mcp_server.server.SSL_CONFIG',
+    {'ssl_certfile': '/certs/cert.pem', 'ssl_keyfile': '/certs/key.pem'},
+)
+def test_main_http_transport_with_tls(mock_get_read_only_operations, mock_chdir, mock_server):
+    """Test the TLS cert and key are handed to uvicorn when configured."""
+    mock_server.run = MagicMock()
+
+    main()
+
+    mock_server.run.assert_called_once_with(
+        transport='streamable-http',
+        host='127.0.0.1',
+        port=8443,
+        stateless_http=False,
+        allowed_hosts=['localhost'],
+        allowed_origins=['localhost'],
+        uvicorn_config={'ssl_certfile': '/certs/cert.pem', 'ssl_keyfile': '/certs/key.pem'},
+    )
+
+
+@patch('awslabs.aws_api_mcp_server.server.logger')
+@patch('awslabs.aws_api_mcp_server.server.server')
+@patch('awslabs.aws_api_mcp_server.server.os.chdir')
+@patch('awslabs.aws_api_mcp_server.server.get_read_only_operations')
+@patch('awslabs.aws_api_mcp_server.server.DEFAULT_REGION', 'us-east-1')
+@patch('awslabs.aws_api_mcp_server.server.WORKING_DIRECTORY', '/tmp')
+@patch('awslabs.aws_api_mcp_server.server.TRANSPORT', 'streamable-http')
+@patch('awslabs.aws_api_mcp_server.server.HOST', '0.0.0.0')
+@patch('awslabs.aws_api_mcp_server.server.SSL_CONFIG', {})
+def test_main_http_transport_warns_without_tls_on_non_loopback(
+    mock_get_read_only_operations, mock_chdir, mock_server, mock_logger
+):
+    """Test a clear-text warning is logged for non-loopback binds without TLS."""
+    mock_server.run = MagicMock()
+
+    main()
+
+    assert any('without TLS' in str(call.args[0]) for call in mock_logger.warning.call_args_list)
+    assert 'uvicorn_config' not in mock_server.run.call_args.kwargs
+
+
 @patch('awslabs.aws_api_mcp_server.server.os.chdir')
 @patch('awslabs.aws_api_mcp_server.server.get_read_only_operations')
 @patch('awslabs.aws_api_mcp_server.server.READ_OPERATIONS_ONLY_MODE', True)
@@ -1617,3 +1670,65 @@ async def test_call_aws_eks_update_kubeconfig_allows_kubeconfig_in_workdir(_mock
     assert result[0].error is None
     assert isinstance(result[0].response, AwsCliAliasResponse)
     assert 'arn:aws:eks:us-east-1:123456789012:cluster/abc' in (result[0].response.response or '')
+
+
+@pytest.mark.parametrize(
+    'host,ssl_config,allow_insecure',
+    [
+        ('0.0.0.0', {}, False),
+        ('10.0.0.5', {}, False),
+    ],
+)
+@patch('awslabs.aws_api_mcp_server.server.server')
+@patch('awslabs.aws_api_mcp_server.server.os.chdir')
+@patch('awslabs.aws_api_mcp_server.server.get_read_only_operations')
+@patch('awslabs.aws_api_mcp_server.server.DEFAULT_REGION', 'us-east-1')
+@patch('awslabs.aws_api_mcp_server.server.WORKING_DIRECTORY', '/tmp')
+@patch('awslabs.aws_api_mcp_server.server.TRANSPORT', 'streamable-http')
+def test_main_refuses_non_loopback_host_without_tls(
+    mock_get_read_only_operations, mock_chdir, mock_server, host, ssl_config, allow_insecure
+):
+    """Test main refuses to start on a non-loopback host without TLS or the opt-out."""
+    with (
+        patch('awslabs.aws_api_mcp_server.server.HOST', host),
+        patch('awslabs.aws_api_mcp_server.server.SSL_CONFIG', ssl_config),
+        patch('awslabs.aws_api_mcp_server.core.common.config.TRANSPORT', 'streamable-http'),
+        patch('awslabs.aws_api_mcp_server.core.common.config.HOST', host),
+        patch('awslabs.aws_api_mcp_server.core.common.config.SSL_CONFIG', ssl_config),
+        patch('awslabs.aws_api_mcp_server.core.common.config.ALLOW_INSECURE_HTTP', allow_insecure),
+    ):
+        with pytest.raises(ValueError, match='AWS_API_MCP_ALLOW_INSECURE_HTTP'):
+            main()
+
+    mock_server.run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'host,ssl_config,allow_insecure',
+    [
+        ('127.0.0.1', {}, False),
+        ('0.0.0.0', {'ssl_certfile': 'c', 'ssl_keyfile': 'k'}, False),
+        ('0.0.0.0', {}, True),
+    ],
+)
+@patch('awslabs.aws_api_mcp_server.server.server')
+@patch('awslabs.aws_api_mcp_server.server.os.chdir')
+@patch('awslabs.aws_api_mcp_server.server.get_read_only_operations')
+@patch('awslabs.aws_api_mcp_server.server.DEFAULT_REGION', 'us-east-1')
+@patch('awslabs.aws_api_mcp_server.server.WORKING_DIRECTORY', '/tmp')
+@patch('awslabs.aws_api_mcp_server.server.TRANSPORT', 'streamable-http')
+def test_main_starts_when_host_is_loopback_or_tls_or_opt_out(
+    mock_get_read_only_operations, mock_chdir, mock_server, host, ssl_config, allow_insecure
+):
+    """Test main starts on loopback, with TLS, or with the explicit opt-out."""
+    with (
+        patch('awslabs.aws_api_mcp_server.server.HOST', host),
+        patch('awslabs.aws_api_mcp_server.server.SSL_CONFIG', ssl_config),
+        patch('awslabs.aws_api_mcp_server.core.common.config.TRANSPORT', 'streamable-http'),
+        patch('awslabs.aws_api_mcp_server.core.common.config.HOST', host),
+        patch('awslabs.aws_api_mcp_server.core.common.config.SSL_CONFIG', ssl_config),
+        patch('awslabs.aws_api_mcp_server.core.common.config.ALLOW_INSECURE_HTTP', allow_insecure),
+    ):
+        main()
+
+    mock_server.run.assert_called_once()

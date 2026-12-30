@@ -37,12 +37,15 @@ from .core.common.config import (
     MAX_BATCH_COMMANDS,
     PORT,
     READ_OPERATIONS_ONLY_MODE,
+    SSL_CONFIG,
     STATELESS_HTTP,
     SUPPRESS_DEPRECATION_WARNING,
     TRANSPORT,
     WORKING_DIRECTORY,
     FileAccessMode,
     get_server_auth,
+    is_loopback_host,
+    validate_http_exposure,
 )
 from .core.common.errors import AwsApiMcpError, CommandValidationError
 from .core.common.helpers import get_requests_session, validate_aws_region
@@ -445,6 +448,8 @@ def main():
     validate_aws_region(DEFAULT_REGION)
     logger.info('AWS_REGION: {}', DEFAULT_REGION)
 
+    validate_http_exposure()
+
     try:
         READ_OPERATIONS_INDEX = get_read_only_operations()
     except Exception as e:
@@ -460,6 +465,17 @@ def main():
             transport=TRANSPORT,
         )
     else:  # streamable-http or other HTTP transports
+        extra_kwargs = {}
+        if SSL_CONFIG:
+            logger.info('TLS enabled for the streamable-http transport')
+            extra_kwargs['uvicorn_config'] = SSL_CONFIG
+        elif not is_loopback_host(HOST):
+            logger.warning(
+                'The streamable-http transport is bound to {} without TLS because '
+                'AWS_API_MCP_ALLOW_INSECURE_HTTP is set. Make sure TLS is terminated in front of '
+                'this server, otherwise traffic is sent in clear text.',
+                HOST,
+            )
         server.run(
             transport=TRANSPORT,
             host=HOST,
@@ -467,6 +483,7 @@ def main():
             stateless_http=STATELESS_HTTP,
             allowed_hosts=ALLOWED_HOSTS.split(','),
             allowed_origins=ALLOWED_ORIGINS.split(','),
+            **extra_kwargs,
         )
 
 
