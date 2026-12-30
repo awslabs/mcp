@@ -40,7 +40,8 @@ from awslabs.billing_cost_management_mcp_server.tools.compute_optimizer_tools im
     get_rds_recommendations,
 )
 from datetime import datetime, timedelta, timezone
-from fastmcp import Context, FastMCP
+from fastmcp import Client, Context, FastMCP
+from loguru import logger
 from typing import Any, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -3698,3 +3699,72 @@ async def test_description_states_rds_idle_and_savings_source():
     assert '`effective_recommendation_preferences.savingsEstimationMode.source`' in description
     assert 'used to calculate the savings figures' in description
     assert 'CostOptimizationHub, CostExplorerRightsizing or PublicPricing' in description
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'operation,method,logged_call',
+    [
+        (
+            'get_rds_recommendations',
+            'get_rds_database_recommendations',
+            "get_rds_database_recommendations with parameters: ['accountIds', 'filters', "
+            "'recommendationPreferences', 'resourceArns']",
+        ),
+        (
+            'get_ecs_service_recommendations',
+            'get_ecs_service_recommendations',
+            "get_ecs_service_recommendations with parameters: ['accountIds', 'filters', "
+            "'serviceArns']",
+        ),
+        (
+            'get_idle_recommendations',
+            'get_idle_recommendations',
+            "get_idle_recommendations with parameters: ['accountIds', 'filters', 'orderBy', "
+            "'resourceArns']",
+        ),
+    ],
+    ids=['rds', 'ecs', 'idle'],
+)
+async def test_request_log_names_parameters_without_values(operation, method, logged_call):
+    """The log names the call and its parameters; filter, account and ARN values stay out."""
+    co_client = _active_co_client()
+    getattr(co_client, method).return_value = {}
+    client_logs: list[str] = []
+    loguru_logs: list[str] = []
+
+    async def collect_client_log(message):
+        client_logs.append(message.data['msg'])
+
+    arguments = {
+        'operation': operation,
+        'filters': '[{"name": "tag:marker-key", "values": ["marker-value"]}]',
+        'account_ids': '["111122223333"]',
+        'resource_arns': '["arn:aws:marker:us-east-1:111122223333:marker-resource"]',
+    }
+    if operation == 'get_rds_recommendations':
+        arguments['cpu_vendor_architectures'] = '["AWS_ARM64"]'
+
+    sink_id = logger.add(
+        lambda message: loguru_logs.append(message.record['message']), level='TRACE'
+    )
+    try:
+        with patch(
+            'awslabs.billing_cost_management_mcp_server.tools.compute_optimizer_tools'
+            '.create_aws_client',
+            return_value=co_client,
+        ):
+            async with Client(compute_optimizer_server, log_handler=collect_client_log) as client:
+                await client.call_tool('compute-optimizer', arguments)
+    finally:
+        logger.remove(sink_id)
+
+    # The values reached AWS, so their absence from the logs is not a dropped argument.
+    sent = str(getattr(co_client, method).call_args)
+    for logs in (client_logs, loguru_logs):
+        text = '\n'.join(logs)
+        for value in ('marker-key', 'marker-value', '111122223333', 'marker-resource'):
+            assert value in sent
+            assert value not in text
+        assert 'AWS_ARM64' not in text
+        assert f'Calling {logged_call}' in logs

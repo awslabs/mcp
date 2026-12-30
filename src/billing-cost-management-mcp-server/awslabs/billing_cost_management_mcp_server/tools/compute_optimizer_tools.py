@@ -1484,8 +1484,9 @@ async def get_rds_recommendations(
     if error:
         return error
 
+    # Parameter names only: the values carry filters, tags, account IDs and ARNs.
     await ctx_logger.info(
-        f'Calling get_rds_database_recommendations with parameters: {request_params}'
+        f'Calling get_rds_database_recommendations with parameters: {sorted(request_params)}'
     )
     response, pagination, error = await _fetch_recommendations(
         ctx,
@@ -1602,8 +1603,9 @@ async def get_ecs_service_recommendations(
     if error:
         return error
 
+    # Parameter names only: the values carry filters, tags, account IDs and ARNs.
     await ctx_logger.info(
-        f'Calling get_ecs_service_recommendations with parameters: {request_params}'
+        f'Calling get_ecs_service_recommendations with parameters: {sorted(request_params)}'
     )
     response, pagination, error = await _fetch_recommendations(
         ctx,
@@ -1744,7 +1746,10 @@ async def get_idle_recommendations(
     if error:
         return error
 
-    await ctx_logger.info(f'Calling get_idle_recommendations with parameters: {request_params}')
+    # Parameter names only: the values carry filters, tags, account IDs and ARNs.
+    await ctx_logger.info(
+        f'Calling get_idle_recommendations with parameters: {sorted(request_params)}'
+    )
     response, pagination, error = await _fetch_recommendations(
         ctx,
         co_client,
