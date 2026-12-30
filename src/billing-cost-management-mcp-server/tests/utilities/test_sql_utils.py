@@ -369,7 +369,7 @@ class TestExecuteSessionSql:
 
         # Assert with detailed validation
         mock_context.info.assert_called_once()
-        assert 'Executing SQL query' in mock_context.info.call_args[0][0]
+        mock_context.info.assert_called_with('Executing SQL query')
 
         mock_cursor.execute.assert_called_with(query)
 

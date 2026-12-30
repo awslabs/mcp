@@ -1774,7 +1774,7 @@ async def execute_session_sql(
             await ctx.info(f'Created table {table_name} with {len(data)} rows')
 
         # Execute the main query
-        await ctx.info(f'Executing SQL query: {query[:100]}...')
+        await ctx.info('Executing SQL query')
 
         # Execute the query with validation
         validate_sql_query(query)
