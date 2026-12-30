@@ -15,14 +15,20 @@
 """Tests for review cluster executor."""
 
 import pytest
+import re
 import sqlglot
 from awslabs.redshift_mcp_server.clusters import resolve_cluster
 from awslabs.redshift_mcp_server.models import RedshiftCluster
-from awslabs.redshift_mcp_server.review.definitions import SIGNAL_EVALUATION_SQL, SIGNAL_UNITS
+from awslabs.redshift_mcp_server.review.definitions import (
+    RECOMMENDATIONS,
+    SIGNAL_EVALUATION_SQL,
+    SIGNAL_UNITS,
+)
 from awslabs.redshift_mcp_server.review.executor import review_cluster
 from helpers import _fake_cluster
 from mcp.server.mcpserver.exceptions import ToolError
 from sqlglot import exp
+from sqlglot.executor import execute
 from unittest.mock import AsyncMock
 
 
@@ -776,7 +782,7 @@ class TestSignalsEvaluatedCountsSignals:
         """Several definitions repeat one predicate under one label to attach more than one.
 
         Counted per returned row, those repeats inflate the number: the shipped definitions give
-        55 rows against 48 signals on a provisioned cluster, and 37 against 32 on a workgroup. A
+        58 rows against 51 signals on a provisioned cluster, and 37 against 32 on a workgroup. A
         caller comparing findings to it would read a cluster as healthier than it is.
         """
         execute_query_func = AsyncMock(
@@ -820,3 +826,125 @@ class TestSignalsEvaluatedCountsSignals:
 
         assert result.signals_evaluated == len(result.queries_executed)
         assert result.findings == []
+
+
+# ---------------------------------------------------------------------------
+# Signal definitions
+# ---------------------------------------------------------------------------
+
+
+def _signal_sql(query_name: str, node_type: str = 'ra3.xlplus') -> exp.Expression:
+    """Parse one shipped diagnostic query, rendered for node_type."""
+    sql = next(sql for name, _, sql in SIGNAL_EVALUATION_SQL if name == query_name)
+    return sqlglot.parse_one(sql.format(node_type=node_type), read='redshift')
+
+
+def test_every_recommendation_a_signal_returns_has_text():
+    """The review skips a recommendation id it has no text for, so the finding would lose it."""
+    returned = {
+        rec_id for _, _, sql in SIGNAL_EVALUATION_SQL for rec_id in re.findall(r"'(REC_\d+)'", sql)
+    }
+
+    assert returned
+    assert sorted(returned - set(RECOMMENDATIONS)) == []
+
+
+def test_top50_keeps_the_queries_of_users_svv_user_info_hides():
+    """SVV_USER_INFO shows a user who isn't a superuser only their own row, sys:monitor included.
+
+    Inner-joined to it, Top50QueriesByRunTime kept only the queries of the database user the
+    review connects as, so its signals described the review's own queries.
+    """
+    sides = [
+        join.side
+        for join in _signal_sql('Top50QueriesByRunTime').find_all(exp.Join)
+        if isinstance(join.this, exp.Table) and join.this.name.lower() == 'svv_user_info'
+    ]
+
+    assert sides == ['LEFT']
+
+
+# "Default slices per node" in the node type details table NodeDetails cites. DC2 and DS2 are no
+# longer listed there, so they have no default to compare with.
+_DEFAULT_SLICES_PER_NODE = {
+    'rg.large': 2,
+    'rg.xlarge': 2,
+    'rg.4xlarge': 8,
+    'rg.12xlarge': 16,
+    'ra3.large': 2,
+    'ra3.xlplus': 2,
+    'ra3.4xlarge': 4,
+    'ra3.16xlarge': 16,
+}
+
+
+def test_node_details_takes_the_default_slices_for_the_reported_node_type():
+    """The default comes from a CASE on the node type the Redshift API reported."""
+    case = next(
+        alias.this
+        for alias in _signal_sql('NodeDetails', 'rg.12xlarge').find_all(exp.Alias)
+        if alias.alias == 'default_slice_count'
+    )
+
+    assert isinstance(case, exp.Case)
+    assert case.this.name == 'rg.12xlarge'
+    defaults = {when.this.name: int(when.args['true'].name) for when in case.args['ifs']}
+    assert defaults == _DEFAULT_SLICES_PER_NODE
+    # No ELSE: any other node type gets NULL, which neither comparison with the default counts.
+    assert case.args.get('default') is None
+
+
+_HALF_OR_FEWER = 'have half or fewer of the default data slices for their node type'
+_ONE_AND_A_HALF = 'have at least 1.5 times the default data slices for their node type'
+_UNEVEN = 'have at least 25% fewer data slices than the node with the most'
+
+
+def _slice_layout_counts(node_type: str, data_slices_per_node: list[int]) -> dict[str, int]:
+    """Run each REC_031 branch of NodeDetails over one data row per node.
+
+    The data CTE reads STV tables, so sqlglot's executor runs each branch alone, over rows that
+    carry the default the CASE gives the node type.
+    """
+    data = [
+        {
+            'node': node,
+            'slice_count': slices,
+            'default_slice_count': _DEFAULT_SLICES_PER_NODE.get(node_type),
+        }
+        for node, slices in enumerate(data_slices_per_node)
+    ]
+    counts: dict[str, int] = {}
+    for branch in _signal_sql('NodeDetails', node_type).find_all(exp.Select):
+        projection = branch.expressions
+        if len(projection) == 3 and projection[1].name == 'REC_031':
+            result = execute(branch.copy(), dialect='redshift', tables={'data': data})
+            ((count, _, label),) = result.rows
+            counts[label] = count
+    return counts
+
+
+@pytest.mark.parametrize(
+    ('node_type', 'data_slices_per_node', 'flagged'),
+    [
+        # The default layout.
+        ('rg.4xlarge', [8, 8], {}),
+        # Half the default is flagged; just above half is not.
+        ('rg.4xlarge', [4, 4], {_HALF_OR_FEWER: 2}),
+        ('rg.4xlarge', [5, 5], {}),
+        # 1.5 times the default is flagged; just below is not.
+        ('rg.12xlarge', [24], {_ONE_AND_A_HALF: 1}),
+        ('rg.12xlarge', [23], {}),
+        # A node with 25% fewer than the node with the most is flagged; less of a gap is not.
+        ('rg.12xlarge', [16, 12], {_UNEVEN: 1}),
+        ('rg.12xlarge', [16, 13], {}),
+        # Without a documented default, only the nodes are compared with each other.
+        ('dc2.large', [2, 1], {_UNEVEN: 1}),
+        ('dc2.large', [1, 1], {}),
+    ],
+)
+def test_slice_layout_signals(node_type, data_slices_per_node, flagged):
+    """Each slice layout branch counts the nodes it describes, and only those."""
+    counts = _slice_layout_counts(node_type, data_slices_per_node)
+
+    assert set(counts) == {_HALF_OR_FEWER, _ONE_AND_A_HALF, _UNEVEN}
+    assert {label: count for label, count in counts.items() if count} == flagged

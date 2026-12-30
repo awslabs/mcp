@@ -337,6 +337,22 @@ See also:
 - https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-billing.html
 - https://aws.amazon.com/blogs/big-data/configure-monitoring-limits-and-alarms-in-amazon-redshift-serverless-to-keep-costs-predictable/
 """,
+    'REC_031': """\
+## Test a classic resize on a restored copy to see whether the default slice layout helps
+
+The cluster's data slices per node differ from the default for its node type, or differ between nodes. A cluster gets the default number of slices per node when it is created or resized with a classic resize. An elastic resize keeps the cluster's total number of slices, so after nodes are added or removed that way, each node can have more or fewer slices than the default, and nodes can differ from each other. A classic resize gives every node the default number again.
+
+Whether the current layout slows your workload depends on the workload, so measure it before you change production: restore a recent snapshot to a new cluster of the same node type and size, run your key queries on it and record their run time and disk spill, then classic-resize that copy and run the same queries again.
+
+Before a classic resize in production, note that it can't be cancelled, it doesn't keep system tables or open sessions, the cluster is unavailable for a few minutes when it starts, and queries can run more slowly while data is redistributed in the background. Schedule it for a period of light use.
+
+To see the layout, run: SELECT node, type, COUNT(*) FROM stv_slices GROUP BY 1, 2 ORDER BY 1, 2;
+
+See also:
+- https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-clusters.html#rs-node-type-info
+- https://docs.aws.amazon.com/redshift/latest/mgmt/resizing-cluster.html
+- https://repost.aws/knowledge-center/redshift-choose-cluster-size
+""",
 }
 
 
@@ -580,6 +596,13 @@ WITH data AS (
 SELECT '{node_type}'::text AS node_type,
        s.node,
        slice_count,
+       -- "Default slices per node" from the node type details table:
+       -- https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-clusters.html#rs-node-type-info
+       -- DC2 and DS2 are no longer listed there, so their layout is not compared (NULL).
+       CASE '{node_type}'
+         WHEN 'rg.large' THEN 2 WHEN 'rg.xlarge' THEN 2 WHEN 'rg.4xlarge' THEN 8 WHEN 'rg.12xlarge' THEN 16
+         WHEN 'ra3.large' THEN 2 WHEN 'ra3.xlplus' THEN 2 WHEN 'ra3.4xlarge' THEN 4 WHEN 'ra3.16xlarge' THEN 16
+       END AS default_slice_count,
        storage_utilization_pct,
        storage_capacity_gb,
        storage_used_gb
@@ -624,6 +647,24 @@ UNION ALL
 SELECT count(*), 'REC_008', 'has 10% data skew'
 FROM data
 WHERE storage_used_gb > 0 AND 100*abs(storage_used_gb - (select min(storage_used_gb) from data))/storage_used_gb >= 10 AND storage_used_gb - (select min(storage_used_gb) from data) >= 1
+UNION ALL
+-- Slice layout. An elastic resize keeps the cluster's total number of slices, so adding or
+-- removing nodes that way moves each node off the default; a classic resize restores it.
+-- slice_count counts data slices (stv_slices type 'D').
+-- Signal: have half or fewer of the default data slices for their node type
+SELECT count(*), 'REC_031', 'have half or fewer of the default data slices for their node type'
+FROM data
+WHERE slice_count * 2 <= default_slice_count
+UNION ALL
+-- Signal: have at least 1.5 times the default data slices for their node type
+SELECT count(*), 'REC_031', 'have at least 1.5 times the default data slices for their node type'
+FROM data
+WHERE slice_count * 2 >= default_slice_count * 3
+UNION ALL
+-- Signal: have at least 25% fewer data slices than the node with the most
+SELECT count(*), 'REC_031', 'have at least 25% fewer data slices than the node with the most'
+FROM data
+WHERE slice_count * 4 <= 3 * (select max(slice_count) from data)
 """,
     ),
     (
@@ -752,7 +793,9 @@ SELECT
   query_priority,
   compute_type
 FROM SYS_QUERY_HISTORY
-JOIN SVV_USER_INFO using (user_id)
+-- LEFT JOIN: SVV_USER_INFO shows a user who is not a superuser only their own row, and
+-- sys:monitor does not change that, so an inner join kept only the connecting user's queries.
+LEFT JOIN SVV_USER_INFO using (user_id)
 WHERE user_id > 1 and service_class_id >= 5 and query_type != 'DDL' and execution_time > 1000000
 QUALIFY ROW_NUMBER() OVER (PARTITION BY generic_query_hash ORDER BY execution_time DESC) = 1
 order by execution_time_sec desc
