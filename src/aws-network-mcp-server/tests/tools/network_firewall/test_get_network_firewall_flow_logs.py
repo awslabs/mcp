@@ -252,6 +252,32 @@ class TestGetNetworkFirewallFlowLogs:
                 firewall_name='test-firewall', region='us-east-1'
             )
 
+    @pytest.mark.parametrize('status', ['Cancelled', 'Unknown', None])
+    @patch.object(nfw_flow_module, 'get_account_id')
+    @patch.object(nfw_flow_module, 'get_aws_client')
+    async def test_query_terminal_status(
+        self,
+        mock_get_client,
+        mock_get_account_id,
+        mock_fw_client,
+        mock_logs_client,
+        logging_config_response,
+        status,
+    ):
+        """Test non-running terminal query statuses raise ToolError instead of looping."""
+        mock_get_account_id.return_value = '123456789012'
+        mock_get_client.side_effect = [mock_fw_client, mock_logs_client]
+        mock_fw_client.describe_logging_configuration.return_value = logging_config_response
+        mock_logs_client.start_query.return_value = {'queryId': 'query-123'}
+        mock_logs_client.get_query_results.return_value = (
+            {'status': status} if status is not None else {}
+        )
+
+        with pytest.raises(ToolError, match=f'Query status: {status}'):
+            await nfw_flow_module.get_firewall_flow_logs(
+                firewall_name='test-firewall', region='us-east-1'
+            )
+
     @patch.object(nfw_flow_module, 'get_account_id')
     @patch.object(nfw_flow_module, 'get_aws_client')
     async def test_no_results_found(

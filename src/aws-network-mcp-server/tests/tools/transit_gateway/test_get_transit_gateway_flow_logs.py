@@ -256,3 +256,45 @@ class TestGetTgwFlowLogs:
 
         with pytest.raises(ToolError, match='There was an error with the query'):
             await get_tgw_flow_logs('tgw-12345678')
+
+    @pytest.mark.parametrize('status', ['Cancelled', 'Unknown', None])
+    @patch(
+        'awslabs.aws_network_mcp_server.tools.transit_gateway.get_transit_gateway_flow_logs.get_aws_client'
+    )
+    async def test_query_terminal_status(self, mock_get_client, flow_logs_response, status):
+        """Test non-running terminal query statuses raise ToolError instead of looping."""
+        mock_ec2 = MagicMock()
+        mock_logs = MagicMock()
+        mock_get_client.side_effect = [mock_ec2, mock_logs]
+
+        mock_ec2.describe_flow_logs.return_value = flow_logs_response
+        mock_logs.start_query.return_value = {'queryId': 'query-123'}
+        mock_logs.get_query_results.return_value = {'status': status} if status is not None else {}
+
+        with pytest.raises(ToolError, match=f'Query status: {status}'):
+            await get_tgw_flow_logs('tgw-12345678')
+
+    @patch(
+        'awslabs.aws_network_mcp_server.tools.transit_gateway.get_transit_gateway_flow_logs.get_aws_client'
+    )
+    @patch('time.sleep')
+    async def test_query_scheduled_then_complete(
+        self, mock_sleep, mock_get_client, flow_logs_response, query_results
+    ):
+        """Test query polls while Scheduled and Running until Complete."""
+        mock_ec2 = MagicMock()
+        mock_logs = MagicMock()
+        mock_get_client.side_effect = [mock_ec2, mock_logs]
+
+        mock_ec2.describe_flow_logs.return_value = flow_logs_response
+        mock_logs.start_query.return_value = {'queryId': 'query-123'}
+        mock_logs.get_query_results.side_effect = [
+            {'status': 'Scheduled'},
+            {'status': 'Running'},
+            query_results,
+        ]
+
+        result = await get_tgw_flow_logs('tgw-12345678')
+
+        assert len(result) == 1
+        assert mock_sleep.call_count == 2

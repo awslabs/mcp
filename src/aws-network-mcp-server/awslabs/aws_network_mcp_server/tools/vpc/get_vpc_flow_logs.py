@@ -211,19 +211,20 @@ async def get_vpc_flow_logs(
 
         while True:
             query_response = logs_client.get_query_results(queryId=query_id)
-            if query_response['status'] == 'Complete':
+            status = query_response.get('status')
+            if status == 'Complete':
                 if query_response['results'] == []:
                     raise ToolError(
                         'No flow logs found for the VPC with given parameters. VALIDATE PARAMETERS BEFORE CONTINUING.'
                     )
                 else:
                     break
-            elif query_response['status'] == 'Failed' or query_response['status'] == 'Timeout':
-                raise ToolError(
-                    f'There was an error with the query. Query status: {query_response["status"]}. REQUIRED TO REMEDIATE BEFORE CONTINUING'
-                )
-            else:
+            elif status in ('Scheduled', 'Running'):
                 time.sleep(1)
+            else:
+                raise ToolError(
+                    f'There was an error with the query. Query status: {status}. REQUIRED TO REMEDIATE BEFORE CONTINUING'
+                )
 
         logs_result = []
         for result in query_response['results']:

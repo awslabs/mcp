@@ -155,6 +155,39 @@ class TestGetCloudwanLogs:
         with pytest.raises(ToolError, match='There was an error with the query'):
             await logs_module.get_cwan_logs()
 
+    @pytest.mark.parametrize('status', ['Cancelled', 'Unknown', None])
+    @patch.object(logs_module, 'get_aws_client')
+    @patch('time.sleep')
+    async def test_query_terminal_status(self, mock_sleep, mock_get_client, status):
+        """Test non-running terminal query statuses raise ToolError instead of looping."""
+        mock_logs = MagicMock()
+        mock_get_client.return_value = mock_logs
+
+        mock_logs.start_query.return_value = {'queryId': 'query-123'}
+        mock_logs.get_query_results.return_value = {'status': status} if status is not None else {}
+
+        with pytest.raises(ToolError, match=f'Query status: {status}'):
+            await logs_module.get_cwan_logs()
+
+    @patch.object(logs_module, 'get_aws_client')
+    @patch('time.sleep')
+    async def test_query_scheduled_then_complete(self, mock_sleep, mock_get_client, query_results):
+        """Test query polls while Scheduled and Running until Complete."""
+        mock_logs = MagicMock()
+        mock_get_client.return_value = mock_logs
+
+        mock_logs.start_query.return_value = {'queryId': 'query-123'}
+        mock_logs.get_query_results.side_effect = [
+            {'status': 'Scheduled'},
+            {'status': 'Running'},
+            query_results,
+        ]
+
+        result = await logs_module.get_cwan_logs()
+
+        assert len(result) > 0
+        assert mock_sleep.call_count == 2
+
     @patch.object(logs_module, 'get_aws_client')
     @patch('time.sleep')
     async def test_custom_time_period(self, mock_sleep, mock_get_client, query_results):
