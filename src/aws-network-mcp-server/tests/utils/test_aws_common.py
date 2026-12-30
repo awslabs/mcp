@@ -14,7 +14,11 @@
 """Test cases for the aws_common utils module."""
 
 import pytest
-from awslabs.aws_network_mcp_server.utils.aws_common import get_account_id, get_aws_client
+from awslabs.aws_network_mcp_server.utils.aws_common import (
+    get_account_id,
+    get_aws_client,
+    parse_entry_limit,
+)
 from unittest.mock import MagicMock, patch
 
 
@@ -172,3 +176,51 @@ class TestAwsCommon:
             get_account_id('invalid-profile')
 
         assert 'ProfileNotFound' in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        'raw_value,expected',
+        [
+            (None, 100),
+            ('', 100),
+            ('   ', 100),
+            ('1', 1),
+            ('50', 50),
+            (' 250 ', 250),
+            ('+75', 75),
+            ('10000', 10000),
+            (1, 1),
+            (500, 500),
+            (10000, 10000),
+        ],
+    )
+    def test_parse_entry_limit_valid(self, raw_value, expected):
+        """Test parse_entry_limit accepts valid strings, ints, and empty defaults."""
+        result = parse_entry_limit(raw_value)
+        assert type(result) is int
+        assert result == expected
+
+    @pytest.mark.parametrize(
+        'raw_value',
+        [
+            '0',
+            '-1',
+            '-50',
+            '10001',
+            'abc',
+            '50.5',
+            '1_000',
+            '+',
+            '-',
+            '١٠',
+            0,
+            -10,
+            10001,
+            True,
+            False,
+            50.0,
+        ],
+    )
+    def test_parse_entry_limit_invalid(self, raw_value):
+        """Test parse_entry_limit rejects out-of-range and non-integer inputs."""
+        with pytest.raises(ValueError, match='Invalid entry_limit'):
+            parse_entry_limit(raw_value)

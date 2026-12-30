@@ -209,8 +209,14 @@ class TestGetTgwFlowLogs:
 
         await get_tgw_flow_logs('tgw-12345678', entry_limit='50')
 
+        import botocore.session
+        from botocore.validate import validate_parameters
+
         call_args = mock_logs.start_query.call_args
-        assert call_args[1]['limit'] == '50'
+        assert type(call_args[1]['limit']) is int
+        assert call_args[1]['limit'] == 50
+        op = botocore.session.get_session().get_service_model('logs').operation_model('StartQuery')
+        validate_parameters(call_args[1], op.input_shape)
 
     @patch(
         'awslabs.aws_network_mcp_server.tools.transit_gateway.get_transit_gateway_flow_logs.get_aws_client'
@@ -256,3 +262,18 @@ class TestGetTgwFlowLogs:
 
         with pytest.raises(ToolError, match='There was an error with the query'):
             await get_tgw_flow_logs('tgw-12345678')
+
+    @patch(
+        'awslabs.aws_network_mcp_server.tools.transit_gateway.get_transit_gateway_flow_logs.get_aws_client'
+    )
+    async def test_invalid_entry_limit(self, mock_get_client, flow_logs_response):
+        """Test invalid entry_limit raises ToolError before querying CloudWatch Logs."""
+        mock_ec2 = MagicMock()
+        mock_logs = MagicMock()
+        mock_get_client.side_effect = [mock_ec2, mock_logs]
+        mock_ec2.describe_flow_logs.return_value = flow_logs_response
+
+        with pytest.raises(ToolError, match='Invalid entry_limit'):
+            await get_tgw_flow_logs('tgw-12345678', entry_limit='10001')
+
+        mock_logs.start_query.assert_not_called()
