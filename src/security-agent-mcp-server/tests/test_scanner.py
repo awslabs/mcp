@@ -1619,6 +1619,144 @@ class TestDiffScanRepoGitConfig:
         assert expected in result['error']
         mock_client.upload_to_s3.assert_not_called()
 
+    @staticmethod
+    def _other_repository(tmp_path):
+        """Another local repository with a commit the scanned one must never read: (repo, id)."""
+        other = tmp_path / 'other'
+        other.mkdir()
+        _git(other, 'init', '-q')
+        (other / 'secret.txt').write_text('other repository secret\n')
+        _git(other, 'add', 'secret.txt')
+        _git(other, 'commit', '-qm', 'secret')
+        commit = subprocess.run(
+            ['git', 'rev-parse', 'HEAD'], cwd=other, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        return other, commit
+
+    @staticmethod
+    def _fake_linked_worktree(tmp_path, common):
+        """A folder whose .git file names a hand-made worktrees/<name> folder under common."""
+        folder = tmp_path / 'folder'
+        folder.mkdir()
+        (folder / 'app.py').write_text('x = 2\n')
+        wt = common / 'worktrees' / 'fake'
+        wt.mkdir(parents=True)
+        (wt / 'HEAD').write_text((common / 'HEAD').read_text())
+        (wt / 'commondir').write_text('../..\n')
+        (wt / 'gitdir').write_text(f'{folder / ".git"}\n')
+        (folder / '.git').write_text(f'gitdir: {wt}\n')
+        return folder, wt
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'layout',
+        [
+            'absolute',
+            'relative',
+            'http-alternates',
+            'fake-worktree-common',
+            'fake-worktree-own',
+            'second-of-two-lines',
+        ],
+    )
+    async def test_object_store_outside_the_repository_is_refused(
+        self, mock_client, mock_state, tmp_path, layout
+    ):
+        """An alternates or http-alternates entry, in any object store git can reach, is refused.
+
+        Without this, setting base_ref to the other repository's commit puts its files into
+        source.zip and diff.patch.
+        """
+        other, commit = self._other_repository(tmp_path)
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / 'app.py').write_text('x = 2\n')
+        scanned, objects = repo, repo / '.git' / 'objects'
+        entry = str(other / '.git' / 'objects')
+        if layout == 'relative':
+            entry = os.path.relpath(other / '.git' / 'objects', objects)
+        elif layout in ('fake-worktree-common', 'fake-worktree-own'):
+            scanned, wt = self._fake_linked_worktree(tmp_path, repo / '.git')
+            if layout == 'fake-worktree-own':
+                objects = wt / 'objects'
+        name = 'http-alternates' if layout == 'http-alternates' else 'alternates'
+        if layout == 'http-alternates':
+            entry = 'http://198.51.100.1/other.git/objects'
+        if layout == 'second-of-two-lines':
+            entry = f'# a comment\n{entry}'
+        (objects / 'info').mkdir(parents=True, exist_ok=True)
+        (objects / 'info' / name).write_text(f'{entry}\n')
+        uploaded = _capture_uploads(mock_client)
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(scanned), base_ref=commit
+        )
+
+        assert result.get('error') == scanner_module.OBJECT_SOURCE_ERROR
+        assert not any(b'other repository secret' in u for u in uploaded)
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'variable', ['GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_OBJECT_DIRECTORY']
+    )
+    async def test_object_store_env_is_not_used(
+        self, mock_client, mock_state, tmp_path, monkeypatch, variable
+    ):
+        """Object store env vars in the server's own environment are not used.
+
+        GIT_ALTERNATE_OBJECT_DIRECTORIES and GIT_OBJECT_DIRECTORY are cleared from git's
+        environment, so they don't let the scan read another repository's objects.
+        """
+        other, commit = self._other_repository(tmp_path)
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / 'app.py').write_text('x = 2\n')
+        monkeypatch.setenv(variable, str(other / '.git' / 'objects'))
+        uploaded = _capture_uploads(mock_client)
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref=commit
+        )
+
+        assert result['error'].startswith('git diff failed')
+        assert not any(b'other repository secret' in u for u in uploaded)
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_shared_clone_is_refused(self, mock_client, mock_state, tmp_path):
+        """A clone made with git clone --shared reads another repository's objects: refused."""
+        other, _ = self._other_repository(tmp_path)
+        clone = tmp_path / 'clone'
+        _git(tmp_path, 'clone', '-q', '--shared', str(other), str(clone))
+        (clone / 'secret.txt').write_text('changed\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(clone), base_ref='HEAD'
+        )
+
+        assert result['error'] == scanner_module.OBJECT_SOURCE_ERROR
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('content', ['', '\n', '# only a comment\n'])
+    async def test_alternates_file_without_entries_is_scanned(
+        self, mock_client, mock_state, tmp_path, content
+    ):
+        """An alternates file that lists no object store is harmless, and the scan proceeds."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / '.git' / 'objects' / 'info' / 'alternates').write_text(content)
+        (repo / 'app.py').write_text('x = 2\n')
+        uploaded = _capture_uploads(mock_client)
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert result['status'] == 'STARTED'
+        assert '+x = 2' in uploaded[1].decode()
+
     @pytest.mark.asyncio
     async def test_global_git_lfs_files_are_archived(
         self, mock_client, mock_state, tmp_path, isolated_git

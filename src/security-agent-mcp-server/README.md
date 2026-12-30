@@ -110,7 +110,9 @@ LFS files are read from the repository's own LFS store. Because of this:
 - The scan is refused when `core.worktree`, a `.git` file or a `commondir` file places the working
   tree or git directory somewhere other than the scanned folder (linked worktrees and submodule
   checkouts are fine), when `HEAD`, `refs`, `objects`, `lfs` or anything under them, `packed-refs`,
-  `shallow` or the index is a symbolic link, or
+  `shallow` or the index is a symbolic link, when the object store lists other object stores in
+  `objects/info/alternates` or `objects/info/http-alternates` (as `git clone --shared` or
+  `--reference` creates; run `git repack -a -d` and remove the file to scan such a clone), or
   when the repository stores refs in the reftable format. For a refused repository, use
   `start_security_scan` instead.
 

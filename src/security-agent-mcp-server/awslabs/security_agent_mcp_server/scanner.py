@@ -126,6 +126,23 @@ LAYOUT_ERROR = (
     'start_diff_scan does not support. Use start_security_scan instead.'
 )
 
+# Files in an object store that name other object stores git reads objects from (see
+# gitrepository-layout(5), objects/info/alternates and objects/info/http-alternates). Git
+# follows alternates whether their paths are absolute or relative, and follows the
+# alternates of those stores in turn, so a repository with any would let the scan put
+# another repository's files into source.zip and diff.patch.
+OBJECT_SOURCE_FILES = ('alternates', 'http-alternates')
+
+# Read at most this much of an alternates file; a longer one is refused.
+MAX_ALTERNATES_BYTES = 64 * 1024
+
+OBJECT_SOURCE_ERROR = (
+    "This repository's object store lists other object stores (objects/info/alternates or "
+    'objects/info/http-alternates), as git clone --shared or --reference creates. '
+    'start_diff_scan reads objects only from the scanned repository. Run git repack -a -d '
+    'and remove the alternates file, or use start_security_scan instead.'
+)
+
 
 def _is_within(path: str, root: str) -> bool:
     """Whether path is root or inside it. Both must be absolute, resolved paths."""
@@ -220,6 +237,29 @@ def _check_tree(root: Path) -> None:
             _is_plain(Path(parent) / name, directory=True)
         for name in names:
             _is_plain(Path(parent) / name, directory=False)
+
+
+def _check_object_sources(objects: Path) -> None:
+    """Refuse an object store that lists other object stores.
+
+    Git skips empty lines and lines starting with '#' in an alternates file; any other line
+    names an object store, so it is refused, whatever its path or protocol.
+
+    Raises:
+        ValueError: if objects/info holds an alternates or http-alternates entry, or a
+            symbolic link or special file in their place.
+        OSError: if such a file can't be read.
+    """
+    for name in OBJECT_SOURCE_FILES:
+        path = objects / 'info' / name
+        if not _is_plain(path, directory=False):
+            continue
+        with open(path, 'rb') as f:
+            data = f.read(MAX_ALTERNATES_BYTES + 1)
+        if len(data) > MAX_ALTERNATES_BYTES or any(
+            line and not line.startswith(b'#') for line in data.split(b'\n')
+        ):
+            raise ValueError(OBJECT_SOURCE_ERROR)
 
 
 def _find_repository(abs_path: str) -> tuple[str, str, str, bool]:
@@ -481,6 +521,13 @@ class Scanner:
                 if not _is_plain(objects, directory=True):
                     raise ValueError(layout_error)
                 _check_tree(objects)
+                # Git reads objects only from GIT_OBJECT_DIRECTORY (set below) and the stores
+                # its alternates name. A linked worktree's own git directory holds no object
+                # store git uses, but one there is refused the same way, so no layout can
+                # carry an alternates file into a later git release that reads it.
+                _check_object_sources(objects)
+                if git_dir_path != common_path:
+                    _check_object_sources(git_dir_path / 'objects')
                 if _is_plain(lfs, directory=True):
                     _check_tree(lfs)
                 if _is_plain(refs, directory=True):
