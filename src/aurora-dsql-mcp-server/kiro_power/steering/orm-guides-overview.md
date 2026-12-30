@@ -40,6 +40,26 @@ transaction-size limit.
 
 `FOR UPDATE` and `FOR KEY SHARE` are supported. `FOR NO KEY UPDATE` and `FOR SHARE` are not supported.
 
+## Savepoints and Nested Transactions
+
+Aurora DSQL supports `SAVEPOINT`, `RELEASE SAVEPOINT`, and `ROLLBACK TO SAVEPOINT` — see
+[Savepoints](development-guide.md#savepoints). Framework APIs that send them work unchanged:
+SQLAlchemy `begin_nested()`, Rails `transaction(requires_new: true)` and transactional tests, and
+JDBC `setSavepoint` (Hibernate, Spring `PROPAGATION_NESTED`).
+
+Some DSQL adapters disable or suppress savepoints. Before relying on partial rollback, **MUST**
+check the installed adapter version's release notes. Without savepoint support:
+
+| Adapter  | Behavior                                                                                                                       |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Django   | `connection.features.uses_savepoints` is `False`; an exception in a nested `atomic()` marks the whole transaction for rollback |
+| EF Core  | Savepoint commands are suppressed and report success, so `RollbackToSavepoint` undoes nothing                                  |
+| Drizzle  | A nested `tx.transaction()` throws                                                                                             |
+| Tortoise | Nested `in_transaction()` or `atomic()` blocks fail                                                                            |
+
+Wrap OCC retry (`DsqlExecutionStrategy`, connector retry, `@Retryable`) around the outermost
+transaction; a nested block cannot recover from `40001`.
+
 ## Key Gotchas Per Framework
 
 ### Django
@@ -64,7 +84,7 @@ Requires .NET 8.0+, EF Core 9.0.7+, and `Amazon.AuroraDsql.Npgsql` 1.1.0+.
 | Auto-increment | `long` keys via `dsql.EnableIdentityColumns()` — `cacheSize: 1` for near-strict ordering, larger (default ≥ 65536) for throughput                                                                                                                  |
 | OCC retry      | `DsqlExecutionStrategy` auto-retries `SaveChangesAsync` in implicit transactions. Inside an explicit transaction it does NOT retry — use `ExecuteInTransactionAsync` and call `ChangeTracker.Clear()` first so retries don't replay stale entities |
 | FK constraints | Keep relationships and generated foreign keys. Cascades count toward DSQL transaction limits                                                                                                                                                       |
-| Isolation      | Requested isolation levels are ignored; `SET TRANSACTION ISOLATION LEVEL`, `SAVEPOINT`, and `LOCK TABLE` are filtered at the ADO.NET layer                                                                                                         |
+| Isolation      | Requested isolation levels are ignored; `SET TRANSACTION ISOLATION LEVEL`, `SAVEPOINT`, and `LOCK TABLE` are filtered at the ADO.NET layer — see [Savepoints and Nested Transactions](#savepoints-and-nested-transactions)                         |
 | Migrations     | dsql-lint rewrites EF Core DDL for DSQL (e.g. `CREATE INDEX` → `CREATE INDEX ASYNC`) and makes it idempotent so failed migrations re-run safely                                                                                                    |
 
 ### Hibernate

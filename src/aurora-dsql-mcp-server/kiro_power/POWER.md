@@ -27,7 +27,7 @@ This power includes the following steering files in [steering](./steering)
 
 - **development-guide**
   - ALWAYS load before implementing schema changes or database operations
-  - [Best Practices](steering/development-guide.md#best-practices), DDL rules, connection patterns, transaction limits, native foreign keys, security best practices
+  - [Best Practices](steering/development-guide.md#best-practices), DDL rules, connection patterns, transaction limits, savepoints, native foreign keys, security best practices
 - **input-validation**
   - ALWAYS load before building any SQL query with user-supplied values
   - Validator selection table, [`safe_query.build()`](steering/safe_query.py) required pattern, authorization rules
@@ -83,7 +83,7 @@ This power includes the following steering files in [steering](./steering)
 - **pg-migrations-multi-region**
   - Load for multi-region, active-active, or HA questions — architecture, geographic partitioning
 - **orm-guides-overview**
-  - Load when migrating an ORM or using ORM locking with DSQL — adapter names, locking, and gotchas for Django, Hibernate, Rails, SQLAlchemy
+  - Load when migrating an ORM or using ORM locking with DSQL — adapter names, locking, nested transactions (savepoints), and gotchas for Django, Hibernate, Rails, SQLAlchemy
 - **data-loading**
   - Load when planning or running bulk loads with `aurora-dsql-loader` — fresh-vs-warm partitions, resume/retry, `--on-conflict`, throughput diagnostics
 - **query-plan-interpretation**
@@ -256,7 +256,7 @@ Explains why the DSQL optimizer chose a particular plan. Triggered by slow queri
 
 ## Error Scenarios
 
-- **OCC serialization error (`SQLSTATE 40001`):** Retry the transaction. If persistent, check for hot-key contention — see [troubleshooting.md](steering/troubleshooting.md).
+- **OCC serialization error (`SQLSTATE 40001`):** Retry the whole transaction with backoff — `ROLLBACK TO SAVEPOINT` does not clear it — see [occ-retry-patterns.md](steering/occ-retry-patterns.md). If persistent, check for hot-key contention — see [troubleshooting.md](steering/troubleshooting.md).
 - **Foreign key violation (`SQLSTATE 23503`):** Correct the relationship or referential action; **MUST NOT** retry via the `40001` loop — see [troubleshooting.md](steering/troubleshooting.md).
 - **Transaction exceeds limits:** Split into batches under 3,000 rows — see [ddl-migrations-batched.md](steering/ddl-migrations-batched.md).
 - **Token expiration mid-operation:** Generate a fresh IAM token — see [auth-guide.md](steering/auth-guide.md).
