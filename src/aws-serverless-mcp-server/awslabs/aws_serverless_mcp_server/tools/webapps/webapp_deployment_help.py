@@ -58,11 +58,11 @@ class WebappDeploymentHelpTool:
                         without needing to follow AWS Lambda specific conventions. If you're building a fullstack application, ensure backend and frontend
                         are structured in separate directories.""",
                     '2. Build your application using the build command for your framework (e.g., `npm run build`, `python setup.py build`).',
-                    '3. Deploy your application using the deploy_web_app_tool.',
+                    '3. Deploy your application using deploy_webapp.',
                     '4. Check the deployment status using the deployment://{name} resource .',
-                    '5. Configure a custom domain using the configure_domain_tool (optional).',
-                    '6. Update your frontend using the update_frontend_tool (optional).',
-                    '7. Monitor your application using the sam_logs tool and get_metrics_tool.',
+                    '5. Configure a custom domain using configure_domain (optional).',
+                    '6. Update your frontend using update_webapp_frontend (optional).',
+                    '7. Monitor your application using sam_logs and get_metrics.',
                 ],
             }
             specific_help = {}
