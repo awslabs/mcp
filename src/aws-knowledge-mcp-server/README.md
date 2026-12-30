@@ -1,3 +1,5 @@
+> **⚠️ DEPRECATION NOTICE**: This server is deprecated and will no longer receive updates. Please migrate to the [AWS MCP Server](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html), part of the Agent Toolkit for AWS, which provides the same knowledge tools (`aws___search_documentation`, `aws___read_documentation`, `aws___list_regions`, `aws___get_regional_availability`, `aws___retrieve_skill`) alongside AWS API access through `run_script`. See the [migration guide](https://github.com/awslabs/mcp/blob/main/docs/migration-aws-knowledge.md) for a tool-by-tool mapping, including how to use the knowledge tools without AWS credentials.
+
 # AWS Knowledge MCP Server
 
 A fully managed remote MCP server that provides up-to-date documentation, code samples, agent skills, knowledge about the regional availability of AWS APIs and CloudFormation resources, and other official AWS content.

@@ -1,6 +1,8 @@
 ---
-title: AWS Knowledge MCPサーバー
+title: AWS Knowledge MCPサーバー（非推奨）
 ---
+
+> **⚠️ 非推奨のお知らせ**: このサーバーは非推奨となり、今後アップデートは提供されません。Agent Toolkit for AWS の一部である [AWS MCP サーバー](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html) への移行をお願いします。AWS MCP サーバーは同じナレッジツール（`aws___search_documentation`、`aws___read_documentation`、`aws___list_regions`、`aws___get_regional_availability`、`aws___retrieve_skill`）に加えて、`run_script` による AWS API へのアクセスを提供します。AWS 認証情報なしでナレッジツールを使う方法を含むツールの対応関係については [移行ガイド](https://github.com/awslabs/mcp/blob/main/docs/migration-aws-knowledge.md) を参照してください。
 
 最新のドキュメント、コードサンプル、エージェントスキル、AWS APIおよびCloudFormationリソースのリージョン別提供状況に関する知識、その他のAWS公式コンテンツを提供する、フルマネージドのリモートMCPサーバーです。
 
