@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `--log-dir` help text now lists the actual default directories.
 - **Breaking:** `query_database`, `import_csv_to_table`, `import_parquet_to_table` and `append_rows_to_table` no longer accept `uri`, `rest_signing_name` or `rest_sigv4_enabled`. The catalog endpoint and signing settings are resolved from `region` through the same boto3 path as the server's other S3 Tables calls, so `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`, `AWS_ENDPOINT_URL_S3TABLES` and their profile equivalents apply consistently. MCP clients that still send these fields continue to validate, and the fields are ignored. Direct Python callers must remove the keyword arguments.
 
+### Fixed
+
+- The README's feature list claimed that the server retrieves maintenance settings "for tables and buckets", and that it provides read-only access to resource policies. Neither is exposed as a tool. The only maintenance tools are `get_table_maintenance_config` and `get_maintenance_job_status`, both table level, and no registered tool reads or writes a table or table bucket policy. The maintenance entry now says table level only and names the job status tool, and the policy entry is removed.
+
 ### Added
 
 - Initial project setup, including core S3 Tables MCP server functionality, project structure, and essential dependencies.
