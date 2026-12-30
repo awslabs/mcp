@@ -748,9 +748,7 @@ class AthenaHandler:
             AthenaQueryExecution: Query execution ID and status
         """
         try:
-            await self.ctx.info(f'Executing Athena query on database {database_name}:')
-            await self.ctx.info(f'Query: {query}')
-            await self.ctx.info(f'Output location: {output_location}')
+            await self.ctx.info('Executing Athena query')
 
             # Start query execution
             response = self.athena_client.start_query_execution(
@@ -1157,7 +1155,7 @@ async def storage_lens_run_query(
     """
     try:
         # Log the request
-        await ctx.info(f'Running Storage Lens query: {query}')
+        await ctx.info('Running Storage Lens query')
 
         # Validate user-supplied query is a read-only SELECT
         validation_error = validate_query_is_readonly_select(query)

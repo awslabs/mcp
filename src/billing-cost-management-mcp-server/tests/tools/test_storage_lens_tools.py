@@ -44,7 +44,8 @@ from awslabs.billing_cost_management_mcp_server.tools.storage_lens_tools import 
 from awslabs.billing_cost_management_mcp_server.utilities.aws_service_base import handle_aws_error
 from awslabs.billing_cost_management_mcp_server.utilities.error_contract import add_retry_guidance
 from botocore.exceptions import ClientError
-from fastmcp import Context
+from fastmcp import Client, Context
+from loguru import logger
 from tests.tools.fixtures import CSV_MANIFEST, PARQUET_MANIFEST
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -224,9 +225,7 @@ async def test_storage_lens_run_query(mock_context):
         )
 
     # Verify function behavior
-    mock_context.info.assert_called_with(
-        "Running Storage Lens query: SELECT * FROM {table} WHERE metric_name = 'StorageBytes'"
-    )
+    mock_context.info.assert_called_with('Running Storage Lens query')
 
     # Verify the result contains the expected data
     assert result['status'] == 'success'
@@ -2825,3 +2824,56 @@ async def test_description_states_report_date_is_a_string():
     description = ' '.join((tool.description or '').split())
     assert 'report_date is a string in CSV and Parquet exports' in description
     assert 'CAST(report_date AS DATE)' in description
+
+
+@pytest.mark.asyncio
+async def test_query_text_is_not_logged():
+    """A query run through the tool is logged by operation name, never by its text."""
+    fake = _FakeAthena(instant_ddl=True)
+    client_logs: list[str] = []
+    loguru_logs: list[str] = []
+
+    async def collect_client_log(message):
+        client_logs.append(message.data['msg'])
+
+    s3_client = MagicMock()
+    s3_client.get_object.side_effect = lambda Bucket, Key: {
+        'Body': MagicMock(read=lambda: json.dumps(_MANIFESTS[Key]).encode('utf-8'))
+    }
+    sink_id = logger.add(loguru_logs.append, level='TRACE', format='{message}')
+    try:
+        with patch(
+            'awslabs.billing_cost_management_mcp_server.tools.storage_lens_tools.create_aws_client',
+            side_effect=lambda service: {'s3': s3_client, 'athena': fake}[service],
+        ):
+            async with Client(storage_lens_server, log_handler=collect_client_log) as client:
+                await client.call_tool(
+                    'storage-lens',
+                    {
+                        'query': "SELECT * FROM {table} WHERE bucket_name = 'marker-bucket'",
+                        'manifest_location': _DAY1_MANIFEST_URI,
+                        'output_location': 's3://amzn-s3-demo-bucket/results/',
+                    },
+                )
+    finally:
+        logger.remove(sink_id)
+
+    assert 'marker-bucket' in fake.statements[-1]
+    text = '\n'.join(client_logs + loguru_logs)
+    assert 'marker-bucket' not in text
+    assert 'SELECT' not in text
+    assert 'Running Storage Lens query' in client_logs
+    assert 'Executing Athena query' in client_logs
+
+
+@pytest.mark.asyncio
+async def test_execute_query_logs_operation_only(mock_context, athena_handler):
+    """The Athena start log carries no query, database name or output location."""
+    athena_handler.athena_client.start_query_execution.return_value = {'QueryExecutionId': 'q1'}
+
+    await athena_handler.execute_query(
+        "SELECT 'marker-query'", 'marker_database', 's3://marker-output/results/'
+    )
+
+    logged = [call.args[0] for call in mock_context.info.await_args_list]
+    assert logged == ['Executing Athena query', 'Query execution ID: q1']
