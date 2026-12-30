@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `query_database` now validates queries more strictly. A query must be a single `SELECT` statement (CTEs allowed) that reads tables in the catalog and uses only allowlisted scalar, aggregate and window functions. Functions that access files or URLs are not accepted.
+- `query_database` checks that the installed `sqlparse` and `daft` versions match the pinned versions (`sqlparse==0.6.0`, `daft==0.7.1`) and does not run queries otherwise. Other tools are unaffected.
+- **Breaking:** `query_database` no longer accepts some SQL: functions outside the allowlist, empty or comment-only queries, multiple statements, `TOP`, `DISTINCT ON`, `TABLE`, `SELECT AS STRUCT`/`SELECT AS VALUE`, `IS [NOT] DISTINCT FROM` (which Daft 0.7.1 does not support), and unquoted names spelled like a clause keyword. The error names the construct that is not allowed. Use `LIMIT` instead of `TOP`, and quote such names (for example `"top"` or `"table"`).
 - The log file is rotated to a single `.1` backup at 10 MB.
 - A failure to write the log prints a warning to stderr instead of exiting the server.
 - The `--log-dir` help text now lists the actual default directories.

@@ -134,6 +134,8 @@ Enables tools that create or modify resources in the user's AWS account. When th
 - Read operations (`list_table_buckets`, `list_namespaces`, `list_tables`) work normally
 - Write operations (`create_table_bucket`, `delete_table_bucket`, `append data`, etc.) are blocked and return a permission error
 
+`query_database` is read-only in both modes. It accepts a single `SELECT` statement (CTEs allowed) that reads tables in the catalog and uses only the scalar, aggregate and window functions on its allowlist (`ALLOWED_SQL_FUNCTIONS` in `database.py`). Functions that read or write files or URLs (for example `read_csv`, `read_parquet`, `url_download`), and file paths or URLs used as tables, are rejected. Some rarely used syntax is not accepted, including `TOP` (use `LIMIT`), `DISTINCT ON` and `TABLE`, and a name spelled like a clause keyword must be quoted. To append data, use `append_rows_to_table` or the import tools with `--allow-write`.
+
 This mode is particularly useful for:
 - Demonstration environments
 - Security-sensitive applications
@@ -251,6 +253,7 @@ When using this MCP server, consider:
 
 - The MCP server needs permissions to create and manage AWS S3 Tables resources
 - Resource creation is disabled by default, enable it by setting the `--allow-write` flag
+- `query_database` validates each query against an allowlist of SQL functions and syntax before running it, and refuses to run if the installed `sqlparse` or `daft` version differs from the pinned versions the validation was checked against. Keep the pinned versions when installing the server
 - Follow the principle of least privilege when setting up IAM permissions
 - Use separate AWS profiles for different environments (dev, test, prod)
 - The Iceberg REST catalog endpoint is derived from the `region` argument. To use a non-default endpoint, set `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT` or `AWS_ENDPOINT_URL_S3TABLES` in your environment or profile
