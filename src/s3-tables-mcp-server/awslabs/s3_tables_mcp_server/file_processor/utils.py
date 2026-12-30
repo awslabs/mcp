@@ -68,39 +68,54 @@ def convert_column_names_to_snake_case(schema: pa.Schema) -> pa.Schema:
 def convert_temporal_fields_in_table(
     pyarrow_table: pa.Table, target_schema: pa.Schema
 ) -> pa.Table:
-    """Convert string temporal fields in PyArrow table to appropriate temporal types.
+    """Match a PyArrow table to an existing table's schema, converting column types.
+
+    Columns are matched by name, so the file's column order does not matter, and a
+    nullable column the file leaves out is filled with nulls. String values such as
+    ISO 8601 dates and timestamps are parsed into the target temporal types.
+
+    Conversions must not change values: a value that does not fit the target type,
+    such as 1.9 for an integer column or 3000000000 for an int32 column, raises
+    ValueError naming the column instead of being truncated or wrapped around.
+    Temporal values may still lose sub-microsecond precision, since Iceberg
+    timestamps have microsecond precision.
 
     Args:
-        pyarrow_table: PyArrow table with string temporal values
-        target_schema: Target schema with temporal field types
+        pyarrow_table: PyArrow table read from the source file
+        target_schema: Arrow schema of the existing table
 
     Returns:
-        PyArrow table with converted temporal columns
+        PyArrow table with the target schema's columns, order and types
+
+    Raises:
+        ValueError: If the file has columns the table does not have, leaves out a
+            non-nullable column, or has values that cannot be converted unchanged
     """
-    # Use PyArrow's cast which can handle ISO 8601 formatted strings
-    # This is simpler and more robust than strptime for mixed formats
-    try:
-        # Try direct cast - PyArrow can parse ISO 8601 strings automatically
-        converted_table = pyarrow_table.cast(target_schema, safe=False)
-        return converted_table
-    except pa.ArrowInvalid:
-        # If direct cast fails, fall back to column-by-column conversion
-        arrays = []
-        for i, field in enumerate(target_schema):
-            col_name = field.name
-            col_data = pyarrow_table.column(col_name)
-            field_type = field.type
+    source_names = pyarrow_table.schema.names
+    unknown = [name for name in source_names if name not in target_schema.names]
+    if unknown:
+        raise ValueError(
+            f'Columns not in the table schema: {unknown}. Table columns: {target_schema.names}'
+        )
 
-            # Try to cast the column to the target type
-            try:
-                col_data = pc.cast(col_data, field_type, safe=False)
-            except pa.ArrowInvalid:
-                # If cast fails, keep original data
-                pass
+    arrays = []
+    for field in target_schema:
+        if field.name not in source_names:
+            if not field.nullable:
+                raise ValueError(f'Required column {field.name!r} is missing from the file')
+            arrays.append(pa.chunked_array([pa.nulls(pyarrow_table.num_rows, field.type)]))
+            continue
 
-            arrays.append(col_data)
+        column = pyarrow_table.column(field.name)
+        temporal = pa.types.is_temporal(column.type) and pa.types.is_temporal(field.type)
+        try:
+            arrays.append(pc.cast(column, field.type, safe=not temporal))
+        except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as e:
+            raise ValueError(
+                f'Cannot convert column {field.name!r} from {column.type} to {field.type}: {e}'
+            ) from e
 
-        return pa.Table.from_arrays(arrays, schema=target_schema)
+    return pa.Table.from_arrays(arrays, schema=target_schema)
 
 
 async def import_file_to_table(

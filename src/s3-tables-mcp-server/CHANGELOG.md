@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On macOS and Linux, the log file and its backup are mode 0600 and existing log files are narrowed to 0600. A log directory the server creates is mode 0700; existing directories keep their permissions. On Windows, the files inherit the log directory's ACL.
 - On macOS and Linux, the server does not follow a symlink at the log file path, and writes no log to a directory that is not owned by the current user or is writable by group or others.
 
+### Fixed
+
+- `import_csv_to_table` and `import_parquet_to_table` no longer change values that do not fit the table's column type. A value like `1.9` for an integer column or `3000000000` for an int32 column used to be stored as `1` or a wrapped-around number, with a success response. The import now fails with an error that names the column, and no rows are written. Timestamps are still converted to the table's microsecond precision.
+- Importing a file whose columns are in a different order than the table no longer fails with "Target schema's field names are not matching the table's field names". Columns are matched by name, and a nullable column the file leaves out is filled with nulls.
+
 ### Changed
 
 - The log file is rotated to a single `.1` backup at 10 MB.
