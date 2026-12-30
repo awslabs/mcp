@@ -14,12 +14,21 @@
 """Tests for the psycopg connector functionality."""
 
 import concurrent.futures
+import psycopg
 import pytest
 import threading
 import time
-from awslabs.postgres_mcp_server.connection.psycopg_pool_connection import PsycopgPoolConnection
-from datetime import datetime, timedelta
+from awslabs.postgres_mcp_server.connection.psycopg_pool_connection import (
+    _TEMPORAL_FALLBACK_TYPES,
+    PsycopgPoolConnection,
+    _configure_connection,
+    _register_temporal_fallback_loaders,
+)
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as dt_time
 from psycopg import OperationalError
+from psycopg.adapt import AdaptersMap, Transformer
+from psycopg.pq import Format
 from psycopg_pool import PoolTimeout
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1509,3 +1518,174 @@ class TestTLSRemediationHint:
                 await conn.initialize_pool()
 
         assert not any('--sslmode' in message for message in logged)
+
+
+class TestTemporalFallbackLoaders:
+    """Tests for PG wire out-of-range temporal fallback loaders."""
+
+    @pytest.mark.parametrize(
+        ('pg_type', 'wire_bytes', 'expected'),
+        [
+            ('date', b'2026-01-01', date(2026, 1, 1)),
+            ('date', b'infinity', 'infinity'),
+            ('date', b'-infinity', '-infinity'),
+            ('date', b'0044-03-15 BC', '0044-03-15 BC'),
+            ('date', b'10000-01-01', '10000-01-01'),
+            ('time', b'12:30:00', dt_time(12, 30, 0)),
+            ('time', b'24:00:00', '24:00:00'),
+            ('timetz', b'12:30:00+00', dt_time(12, 30, 0, tzinfo=timezone.utc)),
+            ('timetz', b'24:00:00+00', '24:00:00+00'),
+            ('timestamp', b'2026-01-01 12:00:00', datetime(2026, 1, 1, 12, 0, 0)),
+            ('timestamp', b'infinity', 'infinity'),
+            ('timestamp', b'-infinity', '-infinity'),
+            ('timestamp', b'0044-03-15 00:00:00 BC', '0044-03-15 00:00:00 BC'),
+            (
+                'timestamptz',
+                b'2026-01-01 12:00:00+00',
+                datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc),
+            ),
+            ('timestamptz', b'infinity', 'infinity'),
+            ('timestamptz', b'-infinity', '-infinity'),
+            ('interval', b'1 day 02:00:00', timedelta(days=1, hours=2)),
+            ('interval', b'100000000 years', '100000000 years'),
+        ],
+    )
+    def test_temporal_loaders_preserve_valid_and_fallback_on_data_error(
+        self, pg_type, wire_bytes, expected
+    ):
+        """Valid temporal values parse natively; out-of-range values return server text."""
+        adapters = AdaptersMap(psycopg.adapters)
+        _register_temporal_fallback_loaders(adapters)
+
+        transformer = Transformer(adapters)
+        loader = transformer.get_loader(adapters.types[pg_type].oid, Format.TEXT)
+
+        assert loader.load(wire_bytes) == expected
+
+    def test_temporal_array_loaders_preserve_mixed_elements(self):
+        """Arrays containing valid and out-of-range dates decode without DataError."""
+        adapters = AdaptersMap(psycopg.adapters)
+        _register_temporal_fallback_loaders(adapters)
+
+        transformer = Transformer(adapters)
+        arr_loader = transformer.get_loader(adapters.types['date'].array_oid, Format.TEXT)
+
+        assert arr_loader.load(b'{2026-01-01,infinity,-infinity}') == [
+            date(2026, 1, 1),
+            'infinity',
+            '-infinity',
+        ]
+
+    def test_register_is_idempotent_and_skips_missing_types(self):
+        """Repeated registration does not double-wrap loaders and tolerates missing OIDs."""
+        adapters = AdaptersMap(psycopg.adapters)
+        _register_temporal_fallback_loaders(adapters)
+        first_wrapped = {
+            t: adapters.get_loader(adapters.types[t].oid, Format.TEXT)
+            for t in _TEMPORAL_FALLBACK_TYPES
+        }
+
+        _register_temporal_fallback_loaders(adapters)
+        second_wrapped = {
+            t: adapters.get_loader(adapters.types[t].oid, Format.TEXT)
+            for t in _TEMPORAL_FALLBACK_TYPES
+        }
+        assert second_wrapped == first_wrapped
+
+        empty_adapters = AdaptersMap()
+        _register_temporal_fallback_loaders(empty_adapters)
+
+    @pytest.mark.asyncio
+    async def test_configure_connection_registers_adapters_on_connection(self):
+        """_configure_connection installs fallback loaders on the connection's adapters."""
+        adapters = AdaptersMap(psycopg.adapters)
+        mock_conn = MagicMock()
+        mock_conn.adapters = adapters
+
+        await _configure_connection(mock_conn)
+
+        for pg_type in _TEMPORAL_FALLBACK_TYPES:
+            cls = adapters.get_loader(adapters.types[pg_type].oid, Format.TEXT)
+            assert getattr(cls, '_is_temporal_fallback', False) is True
+
+    @pytest.mark.asyncio
+    async def test_initialize_pool_passes_configure_callback(self):
+        """initialize_pool passes _configure_connection to AsyncConnectionPool."""
+        with (
+            patch(
+                'awslabs.postgres_mcp_server.connection.psycopg_pool_connection.AsyncConnectionPool'
+            ) as mock_pool_class,
+            patch.object(PsycopgPoolConnection, '_get_credentials_from_secret') as mock_get_creds,
+        ):
+            mock_pool = AsyncMock()
+            mock_pool_class.return_value = mock_pool
+            mock_get_creds.return_value = ('db_user', 'db_password')
+
+            conn = PsycopgPoolConnection(
+                host='localhost',
+                port=5432,
+                database='test_db',
+                readonly=False,
+                secret_arn='arn:secret',
+                db_user='',
+                is_iam_auth=False,
+                region='us-east-1',
+                is_test=True,
+            )
+
+            await conn.initialize_pool()
+
+            assert mock_pool_class.call_args.kwargs['configure'] is _configure_connection
+
+    @pytest.mark.asyncio
+    async def test_execute_query_handles_decoded_infinity_alongside_valid_dates(self):
+        """Decoded string fallback values serialize as stringValue in execute_query."""
+        adapters = AdaptersMap(psycopg.adapters)
+        _register_temporal_fallback_loaders(adapters)
+        transformer = Transformer(adapters)
+        loader = transformer.get_loader(adapters.types['timestamptz'].oid, Format.TEXT)
+
+        row_infinity = (1, loader.load(b'infinity'))
+        row_valid = (2, loader.load(b'2026-01-01 00:00:00+00'))
+
+        mock_cursor = AsyncMock()
+        mock_cursor.description = [('id',), ('valid_until',)]
+        mock_cursor.fetchall.return_value = [row_infinity, row_valid]
+
+        mock_cursor_cm = AsyncMock()
+        mock_cursor_cm.__aenter__.return_value = mock_cursor
+
+        mock_tx_cm = AsyncMock()
+        mock_tx_cm.__aenter__.return_value = None
+
+        mock_conn = AsyncMock()
+        mock_conn.cursor = MagicMock(return_value=mock_cursor_cm)
+        mock_conn.transaction = MagicMock(return_value=mock_tx_cm)
+
+        mock_pool_conn_cm = AsyncMock()
+        mock_pool_conn_cm.__aenter__.return_value = mock_conn
+
+        mock_pool = MagicMock()
+        mock_pool.connection = MagicMock(return_value=mock_pool_conn_cm)
+        mock_pool.close = AsyncMock()
+
+        conn = PsycopgPoolConnection(
+            host='localhost',
+            port=5432,
+            database='test_db',
+            readonly=True,
+            secret_arn='arn:secret',
+            db_user='test_user',
+            is_iam_auth=False,
+            region='us-east-1',
+            is_test=True,
+        )
+        conn.pool = mock_pool
+        conn.created_time = datetime.now()
+
+        result = await conn.execute_query('SELECT id, valid_until FROM t')
+
+        assert result['records'] == [
+            [{'longValue': 1}, {'stringValue': 'infinity'}],
+            [{'longValue': 2}, {'stringValue': '2026-01-01 00:00:00+00:00'}],
+        ]
