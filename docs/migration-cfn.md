@@ -117,7 +117,7 @@ The IAC server provides capabilities the CFN server did not have:
 | `validate_cloudformation_template` | Validate templates with cfn-lint (syntax, schema, properties) |
 | `check_cloudformation_template_compliance` | Check templates against security rules with cfn-guard |
 | `troubleshoot_cloudformation_deployment` | Diagnose stack failures with CloudTrail integration |
-| `get_cloudformation_pre_deploy_validation_instructions` | Pre-deployment validation guidance |
+| `get_cfn_pre_deploy_validation` | Pre-deployment validation guidance |
 | `search_cdk_documentation` | Search CDK docs, APIs, and patterns |
 | `search_cloudformation_documentation` | Search CloudFormation resource types and docs |
 | `search_cdk_samples_and_constructs` | Find CDK code examples and constructs |

@@ -102,7 +102,7 @@ Analyzes failed CloudFormation stacks and provides resolution guidance.
 #### search_cloudformation_documentation
 Searches AWS CloudFormation documentation knowledge bases and returns relevant best practices.
 
-#### get_cloudformation_pre_deploy_validation_instructions
+#### get_cfn_pre_deploy_validation
 Returns instructions for CloudFormation's pre-deployment validation feature that validates templates during change set creation.
 
 **Parameters:**
