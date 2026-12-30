@@ -185,6 +185,22 @@ class TestGetVpcFlowLogs:
         with pytest.raises(ToolError, match='There was an error with the query'):
             await vpc_flow_module.get_vpc_flow_logs(vpc_id='vpc-12345', region='us-east-1')
 
+    @pytest.mark.parametrize('status', ['Cancelled', 'Unknown', None])
+    @patch.object(vpc_flow_module, 'get_aws_client')
+    async def test_query_terminal_status(
+        self, mock_get_client, mock_ec2_client, mock_logs_client, flow_logs_response, status
+    ):
+        """Test non-running terminal query statuses raise ToolError instead of looping."""
+        mock_get_client.side_effect = [mock_ec2_client, mock_logs_client]
+        mock_ec2_client.describe_flow_logs.return_value = flow_logs_response
+        mock_logs_client.start_query.return_value = {'queryId': 'query-123'}
+        mock_logs_client.get_query_results.return_value = (
+            {'status': status} if status is not None else {}
+        )
+
+        with pytest.raises(ToolError, match=f'Query status: {status}'):
+            await vpc_flow_module.get_vpc_flow_logs(vpc_id='vpc-12345', region='us-east-1')
+
     @patch.object(vpc_flow_module, 'get_aws_client')
     async def test_no_results_found(
         self, mock_get_client, mock_ec2_client, mock_logs_client, flow_logs_response
