@@ -177,6 +177,36 @@ class TestGetNetworkFirewallFlowLogs:
         assert "dstaddr = '10.0.2.10'" in query_string
         assert 'srcport = 443' in query_string
         assert 'dstport = 80' in query_string
+        assert type(call_args[1]['limit']) is int
+        assert call_args[1]['limit'] == 50
+
+        import botocore.session
+        from botocore.validate import validate_parameters
+
+        op = botocore.session.get_session().get_service_model('logs').operation_model('StartQuery')
+        validate_parameters(call_args[1], op.input_shape)
+
+    @patch.object(nfw_flow_module, 'get_account_id')
+    @patch.object(nfw_flow_module, 'get_aws_client')
+    async def test_invalid_entry_limit(
+        self,
+        mock_get_client,
+        mock_get_account_id,
+        mock_fw_client,
+        mock_logs_client,
+        logging_config_response,
+    ):
+        """Test invalid entry_limit raises ToolError before querying CloudWatch Logs."""
+        mock_get_account_id.return_value = '123456789012'
+        mock_get_client.side_effect = [mock_fw_client, mock_logs_client]
+        mock_fw_client.describe_logging_configuration.return_value = logging_config_response
+
+        with pytest.raises(ToolError, match='Invalid entry_limit'):
+            await nfw_flow_module.get_firewall_flow_logs(
+                firewall_name='test-firewall', region='us-east-1', entry_limit='abc'
+            )
+
+        mock_logs_client.start_query.assert_not_called()
 
     @patch.object(nfw_flow_module, 'get_account_id')
     @patch.object(nfw_flow_module, 'get_aws_client')

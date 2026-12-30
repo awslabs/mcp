@@ -42,3 +42,42 @@ def get_account_id(profile_name: str | None = None) -> str:
         return session.client('sts').get_caller_identity()['Account']
     else:
         return client('sts').get_caller_identity()['Account']
+
+
+DEFAULT_FLOW_LOG_ENTRY_LIMIT = 100
+MIN_LOGS_QUERY_LIMIT = 1
+MAX_LOGS_QUERY_LIMIT = 10000
+
+
+def parse_entry_limit(entry_limit: str | int | None) -> int:
+    """Parse and validate a CloudWatch Logs Insights query entry limit."""
+    if entry_limit is None:
+        return DEFAULT_FLOW_LOG_ENTRY_LIMIT
+
+    if isinstance(entry_limit, bool) or not isinstance(entry_limit, (str, int)):
+        raise ValueError(
+            f'Invalid entry_limit {entry_limit!r}: must be an integer between '
+            f'{MIN_LOGS_QUERY_LIMIT} and {MAX_LOGS_QUERY_LIMIT}.'
+        )
+
+    if isinstance(entry_limit, str):
+        stripped = entry_limit.strip()
+        if not stripped:
+            return DEFAULT_FLOW_LOG_ENTRY_LIMIT
+        if not stripped.isascii() or not (
+            stripped.isdigit() or (stripped[0] in '+-' and stripped[1:].isdigit())
+        ):
+            raise ValueError(
+                f'Invalid entry_limit {entry_limit!r}: must be an integer between '
+                f'{MIN_LOGS_QUERY_LIMIT} and {MAX_LOGS_QUERY_LIMIT}.'
+            )
+        limit = int(stripped)
+    else:
+        limit = entry_limit
+
+    if not MIN_LOGS_QUERY_LIMIT <= limit <= MAX_LOGS_QUERY_LIMIT:
+        raise ValueError(
+            f'Invalid entry_limit {entry_limit!r}: must be an integer between '
+            f'{MIN_LOGS_QUERY_LIMIT} and {MAX_LOGS_QUERY_LIMIT}.'
+        )
+    return limit

@@ -144,6 +144,29 @@ class TestGetVpcFlowLogs:
         assert 'srcport = 443' in query_string
         assert "dstport = '80'" in query_string
         assert "interface_id = 'eni-12345'" in query_string
+        assert type(call_args[1]['limit']) is int
+        assert call_args[1]['limit'] == 50
+
+        import botocore.session
+        from botocore.validate import validate_parameters
+
+        op = botocore.session.get_session().get_service_model('logs').operation_model('StartQuery')
+        validate_parameters(call_args[1], op.input_shape)
+
+    @patch.object(vpc_flow_module, 'get_aws_client')
+    async def test_invalid_entry_limit(
+        self, mock_get_client, mock_ec2_client, mock_logs_client, flow_logs_response
+    ):
+        """Test invalid entry_limit raises ToolError before querying CloudWatch Logs."""
+        mock_get_client.side_effect = [mock_ec2_client, mock_logs_client]
+        mock_ec2_client.describe_flow_logs.return_value = flow_logs_response
+
+        with pytest.raises(ToolError, match='Invalid entry_limit'):
+            await vpc_flow_module.get_vpc_flow_logs(
+                vpc_id='vpc-12345', region='us-east-1', entry_limit='0'
+            )
+
+        mock_logs_client.start_query.assert_not_called()
 
     @patch.object(vpc_flow_module, 'get_aws_client')
     async def test_custom_time_range(

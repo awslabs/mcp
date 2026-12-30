@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import time
-from awslabs.aws_network_mcp_server.utils.aws_common import get_aws_client
+from awslabs.aws_network_mcp_server.utils.aws_common import get_aws_client, parse_entry_limit
 from datetime import datetime, timedelta, timezone
 from fastmcp.exceptions import ToolError
 from pydantic import Field
@@ -204,7 +204,7 @@ async def get_vpc_flow_logs(
             startTime=int(start_time_dt.timestamp()),
             endTime=int(end_time.timestamp()),
             queryString=query_string + filter + sort_string,
-            limit=entry_limit if entry_limit else 100,
+            limit=parse_entry_limit(entry_limit),
         )
 
         query_id = response['queryId']
