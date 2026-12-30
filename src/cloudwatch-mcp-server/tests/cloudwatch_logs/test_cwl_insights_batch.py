@@ -15,9 +15,13 @@
 """Tests for the multi-region Logs Insights query tool."""
 
 import asyncio
+import math
 import pytest
+import time
 from awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch import (
     _CONCURRENCY_PER_REGION,
+    _MAX_CONCURRENCY_PER_REGION,
+    _MAX_INTERVAL,
     MAX_RECHUNK_DEPTH,
     MultiRegionQueryResult,
     _annotate_rows,
@@ -31,6 +35,7 @@ from awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch import (
     execute_cwl_insights_batch,
 )
 from botocore.exceptions import ClientError
+from pydantic import TypeAdapter, ValidationError
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -103,10 +108,112 @@ class TestChunkList:
 class TestRegionContext:
     """Tests for _RegionContext rate-limiting."""
 
-    async def test_semaphore_limits_concurrency(self):
-        """Semaphore should limit concurrent access."""
+    async def test_acquire_limits_concurrency_default(self):
+        """acquire() should default to _CONCURRENCY_PER_REGION max concurrent slots."""
         rc = _RegionContext()
-        assert rc.semaphore._value == _CONCURRENCY_PER_REGION
+        in_flight = 0
+        max_in_flight = 0
+
+        async def worker():
+            nonlocal in_flight, max_in_flight
+            async with rc.acquire():
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                await asyncio.sleep(0.01)
+                in_flight -= 1
+
+        await asyncio.gather(*(worker() for _ in range(12)))
+        assert max_in_flight == _CONCURRENCY_PER_REGION
+
+    async def test_acquire_coordinates_mixed_limits_and_cleanup(self):
+        """acquire() honors raised limits and narrows to the strictest active limit."""
+        rc = _RegionContext()
+        in_flight = 0
+        max_in_flight = 0
+
+        async def raised_worker():
+            nonlocal in_flight, max_in_flight
+            async with rc.acquire(10):
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                await asyncio.sleep(0.01)
+                in_flight -= 1
+
+        await asyncio.gather(*(raised_worker() for _ in range(12)))
+        assert max_in_flight == 10
+
+        # Strict limit active concurrently restricts raised callers to min(2, 10) == 2
+        strict_entered = asyncio.Event()
+        release_strict = asyncio.Event()
+
+        async def strict_holder():
+            nonlocal in_flight
+            async with rc.acquire(2):
+                in_flight += 1
+                strict_entered.set()
+                await release_strict.wait()
+                in_flight -= 1
+
+        holder_task = asyncio.create_task(strict_holder())
+        await strict_entered.wait()
+
+        observed_with_strict = 0
+
+        async def limited_raised_worker():
+            nonlocal in_flight, observed_with_strict
+            async with rc.acquire(10):
+                in_flight += 1
+                observed_with_strict = max(observed_with_strict, in_flight)
+                await asyncio.sleep(0.01)
+                in_flight -= 1
+
+        workers = asyncio.gather(*(limited_raised_worker() for _ in range(4)))
+        await asyncio.sleep(0.03)
+        assert observed_with_strict == 2
+        release_strict.set()
+        await holder_task
+        await workers
+        assert rc._active_slots == 0
+        assert rc._active_limits == {}
+
+    async def test_acquire_cancelled_waiter_wakes_other_waiters(self):
+        """Cancelling a stricter waiting task must unblock looser waiters immediately."""
+        rc = _RegionContext()
+        holder_ready = asyncio.Event()
+        release_holders = asyncio.Event()
+
+        async def holder():
+            async with rc.acquire(10):
+                holder_ready.set()
+                await release_holders.wait()
+
+        holders = [asyncio.create_task(holder()), asyncio.create_task(holder())]
+        await holder_ready.wait()
+        await asyncio.sleep(0.01)
+
+        strict_waiter = asyncio.create_task(rc.acquire(2).__aenter__())
+        await asyncio.sleep(0.01)
+
+        looser_entered = asyncio.Event()
+
+        async def looser_waiter():
+            async with rc.acquire(10):
+                looser_entered.set()
+
+        looser_task = asyncio.create_task(looser_waiter())
+        await asyncio.sleep(0.01)
+        assert not looser_entered.is_set()
+
+        # Cancel strict waiter (min rises from 2 -> 10 while 2 slots occupied)
+        strict_waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await strict_waiter
+
+        await asyncio.wait_for(looser_entered.wait(), timeout=1.0)
+        release_holders.set()
+        await asyncio.gather(*holders, looser_task)
+        assert rc._active_slots == 0
+        assert rc._active_limits == {}
 
     async def test_pace_start_query_enforces_interval(self):
         """Successive pace_start_query calls should be spaced apart."""
@@ -121,6 +228,18 @@ class TestRegionContext:
             await rc.pace_start_query()
             t1 = asyncio.get_event_loop().time()
             assert t1 - t0 >= 0.1
+
+    async def test_pace_start_query_explicit_override_preserves_last_start(self):
+        """Explicit start_query_interval overrides module default and preserves _last_start."""
+        rc = _RegionContext()
+        await rc.pace_start_query(0.0)
+        assert rc._last_start is not None
+        first_ts = rc._last_start
+        t0 = asyncio.get_running_loop().time()
+        await rc.pace_start_query(0.15)
+        t1 = asyncio.get_running_loop().time()
+        assert t1 - t0 >= 0.08
+        assert rc._last_start >= first_ts
 
 
 @pytest.mark.asyncio
@@ -560,6 +679,165 @@ class TestMultiRegionQuery:
         assert max_concurrent <= _CONCURRENCY_PER_REGION
         assert result.summary.successful_chunks == 15
 
+    async def test_custom_concurrency_per_region_raises_and_lowers_limit(self, ctx):
+        """concurrency_per_region tunes concurrent in-flight queries per region."""
+
+        def make_tracking_client():
+            state = {'current': 0, 'max': 0, 'idx': 0}
+            client = MagicMock()
+            client.stop_query.return_value = {}
+
+            def mock_start(**kwargs):
+                state['idx'] += 1
+                state['current'] += 1
+                state['max'] = max(state['max'], state['current'])
+                return {'queryId': f'q-{state["idx"]}'}
+
+            def mock_get_results(**kwargs):
+                state['current'] -= 1
+                return {
+                    'status': 'Complete',
+                    'results': [[{'field': '@m', 'value': 'ok'}]],
+                    'statistics': {},
+                }
+
+            client.start_query.side_effect = mock_start
+            client.get_query_results.side_effect = mock_get_results
+            return client, state
+
+        groups = [f'/g{i}' for i in range(15)]
+
+        raised_client, raised_state = make_tracking_client()
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=raised_client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.MAX_LOG_GROUPS_PER_QUERY',
+                1,
+            ),
+        ):
+            _region_contexts.clear()
+            await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=groups,
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @m',
+                max_timeout=10,
+                concurrency_per_region=12,
+                poll_interval=0.005,
+                start_query_interval=0,
+            )
+        assert _CONCURRENCY_PER_REGION < raised_state['max'] <= 12
+
+        tight_client, tight_state = make_tracking_client()
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=tight_client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.MAX_LOG_GROUPS_PER_QUERY',
+                1,
+            ),
+        ):
+            await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=groups,
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @m',
+                max_timeout=10,
+                concurrency_per_region=2,
+                poll_interval=0.005,
+                start_query_interval=0,
+            )
+        assert tight_state['max'] <= 2
+
+    async def test_poll_interval_forwarded_through_rechunk(self, ctx):
+        """poll_interval is respected on initial polling and recursive re-chunk splits."""
+        client = MagicMock()
+        client.start_query.side_effect = [{'queryId': 'q1'}, {'queryId': 'q2'}, {'queryId': 'q3'}]
+        client.stop_query.return_value = {}
+        client.get_query_results.side_effect = [
+            {'status': 'Timeout', 'results': [], 'statistics': {}},
+            {'status': 'Complete', 'results': [[{'field': '@m', 'value': 'a'}]], 'statistics': {}},
+            {'status': 'Complete', 'results': [[{'field': '@m', 'value': 'b'}]], 'statistics': {}},
+        ]
+
+        recorded_sleeps = []
+        real_sleep = asyncio.sleep
+
+        async def track_sleep(delay):
+            recorded_sleeps.append(delay)
+            await real_sleep(0)
+
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.asyncio.sleep',
+                side_effect=track_sleep,
+            ),
+        ):
+            result = await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g1'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @m',
+                poll_interval=0.125,
+                start_query_interval=0,
+            )
+
+        assert result.summary.re_chunked == 1
+        assert result.summary.successful_chunks == 2
+        assert recorded_sleeps.count(0.125) == 3
+
+    async def test_start_query_interval_paces_start_calls(self, ctx):
+        """start_query_interval enforces spacing between StartQuery calls."""
+        client = _make_logs_client(['msg'])
+        start_times = []
+
+        def record_start(**kwargs):
+            start_times.append(time.monotonic())
+            return {'queryId': f'q-{len(start_times)}'}
+
+        client.start_query.side_effect = record_start
+
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+                return_value=client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.MAX_LOG_GROUPS_PER_QUERY',
+                1,
+            ),
+        ):
+            _region_contexts.clear()
+            result = await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g1', '/g2'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @m',
+                poll_interval=0.005,
+                start_query_interval=0.12,
+            )
+
+        assert result.summary.successful_chunks == 2
+        assert len(start_times) == 2
+        assert start_times[1] - start_times[0] >= 0.08
+
 
 class TestConvertTime:
     """Tests for _convert_time helper."""
@@ -692,6 +970,79 @@ class TestValidation:
                 query_string='fields @message',
                 limit=-5,
             )
+
+    @pytest.mark.parametrize(
+        'bad_concurrency', [0, -1, _MAX_CONCURRENCY_PER_REGION + 1, True, 1.5]
+    )
+    async def test_invalid_concurrency_per_region(self, ctx, bad_concurrency):
+        """Invalid concurrency_per_region values raise ValueError."""
+        with pytest.raises(ValueError, match='concurrency_per_region'):
+            await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g1'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @message',
+                concurrency_per_region=bad_concurrency,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.parametrize(
+        'bad_poll',
+        [0, 0.0, -0.5, _MAX_INTERVAL + 0.1, math.nan, math.inf, True, '5'],
+    )
+    async def test_invalid_poll_interval(self, ctx, bad_poll):
+        """Invalid poll_interval values raise ValueError."""
+        with pytest.raises(ValueError, match='poll_interval'):
+            await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g1'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @message',
+                poll_interval=bad_poll,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.parametrize(
+        'bad_start_interval',
+        [-0.1, _MAX_INTERVAL + 0.1, math.nan, -math.inf, False, '0.7'],
+    )
+    async def test_invalid_start_query_interval(self, ctx, bad_start_interval):
+        """Invalid start_query_interval values raise ValueError."""
+        with pytest.raises(ValueError, match='start_query_interval'):
+            await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/g1'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string='fields @message',
+                start_query_interval=bad_start_interval,  # type: ignore[arg-type]
+            )
+
+    async def test_pydantic_schema_bounds_on_throttle_params(self):
+        """Tool parameter annotations enforce strict Pydantic bounds for MCP schemas."""
+        hints = execute_cwl_insights_batch.__annotations__
+        c_adapter = TypeAdapter(hints['concurrency_per_region'])
+        p_adapter = TypeAdapter(hints['poll_interval'])
+        s_adapter = TypeAdapter(hints['start_query_interval'])
+
+        assert c_adapter.validate_python(1) == 1
+        assert (
+            c_adapter.validate_python(_MAX_CONCURRENCY_PER_REGION) == _MAX_CONCURRENCY_PER_REGION
+        )
+        assert p_adapter.validate_python(2) == 2.0
+        assert s_adapter.validate_python(0) == 0.0
+
+        with pytest.raises(ValidationError):
+            c_adapter.validate_python(True)
+        with pytest.raises(ValidationError):
+            c_adapter.validate_python(_MAX_CONCURRENCY_PER_REGION + 1)
+        with pytest.raises(ValidationError):
+            p_adapter.validate_python(0)
+        with pytest.raises(ValidationError):
+            s_adapter.validate_python(-0.1)
 
     async def test_non_retryable_client_error(self, ctx):
         """AccessDeniedException should fail fast without retry."""

@@ -60,7 +60,7 @@ Alarm Recommendations - Suggests recommended alarm configurations for CloudWatch
 * `describe_log_groups` - Finds metadata about CloudWatch log groups
 * `analyze_log_group` - Analyzes CloudWatch logs for anomalies, message patterns, and error patterns
 * `execute_log_insights_query` - Executes CloudWatch Logs insights query on CloudWatch log group(s) with specified time range and query syntax, returns a unique ID used to retrieve results
-* `execute_cwl_insights_batch` - Runs a Logs Insights query across multiple log groups and regions in a single call, automatically chunking log groups (max 50 per query), throttling concurrency (max 7 per region), polling for completion, retrying failures, and splitting time ranges when hitting the 10,000-record or timeout limits. Returns one merged result set annotated with region, log group, and optional account labels. See [`execute_cwl_insights_batch` Examples](#execute_cwl_insights_batch-examples) below.
+* `execute_cwl_insights_batch` - Runs a Logs Insights query across multiple log groups and regions in a single call, automatically chunking log groups (max 50 per query), throttling concurrency (defaults to 7 per region, tunable via optional `concurrency_per_region`, `poll_interval`, and `start_query_interval` for raised service quotas), polling for completion, retrying failures, and splitting time ranges when hitting the 10,000-record or timeout limits. Returns one merged result set annotated with region, log group, and optional account labels. See [`execute_cwl_insights_batch` Examples](#execute_cwl_insights_batch-examples) below.
 * `get_logs_insight_query_results` - Retrieves the results of an executed CloudWatch insights query using the query ID. It is used after `execute_log_insights_query` has been called
 * `cancel_logs_insight_query` - Cancels in progress CloudWatch logs insights query
 
@@ -105,6 +105,7 @@ result = await execute_cwl_insights_batch(
 - Use `limit` parameter or `| limit N` in query to control result size
 - Narrow time ranges for faster queries
 - The tool automatically splits time ranges if hitting 10,000-record limit
+- For accounts with raised Logs Insights service quotas, optionally set `concurrency_per_region` (1–100, default 7), `poll_interval` (>0–60s, default 5s), and `start_query_interval` (0–60s, default 0.7s)
 - Monitor `summary.warnings` for optimization suggestions
 
 **Common errors and solutions:**

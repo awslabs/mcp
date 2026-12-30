@@ -16,14 +16,16 @@
 
 import asyncio
 import datetime
+import math
 from awslabs.cloudwatch_mcp_server.aws_common import get_aws_client
 from awslabs.cloudwatch_mcp_server.common import remove_null_values
 from botocore.exceptions import ClientError
+from contextlib import asynccontextmanager
 from loguru import logger
 from mcp.server.mcpserver import Context
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictFloat, StrictInt
 from timeit import default_timer as timer
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, AsyncIterator, Dict, List, Optional
 
 
 # ---------------------------------------------------------------------------
@@ -46,17 +48,16 @@ LARGE_RESULT_WARNING_THRESHOLD = 100_000  # warn when result set exceeds this
 #   - 6 TPS for StartQuery (default)
 #   - 6 TPS for GetQueryResults (default)
 #
-# TODO: Consider exposing these as optional parameters so users with
-# raised service quotas can tune concurrency without forking.
-#
 # 25 % targets:
 #   concurrent queries : 30 × 0.25 = 7.5  → 7
 #   StartQuery TPS     :  6 × 0.25 = 1.5  → pace ≥ 0.67 s  (we use 0.7 s → 1.4/s)
 #   GetQueryResults TPS:  6 × 0.25 = 1.5  → 7 queries / 5 s poll = 1.4/s
 # ---------------------------------------------------------------------------
 _CONCURRENCY_PER_REGION = 7
+_MAX_CONCURRENCY_PER_REGION = 100
 _POLL_INTERVAL = 5  # seconds between GetQueryResults calls per query
 _START_QUERY_INTERVAL = 0.7  # seconds between StartQuery calls per region
+_MAX_INTERVAL = 60.0
 
 
 # ---------------------------------------------------------------------------
@@ -87,20 +88,55 @@ class MultiRegionQueryResult(BaseModel):
 # Per-region rate-limiting context
 # ---------------------------------------------------------------------------
 class _RegionContext:
-    """Holds the semaphore and rate-limit state for one region."""
+    """Coordinates per-region concurrency limits and StartQuery rate-limit state."""
 
     def __init__(self):
-        self.semaphore = asyncio.Semaphore(_CONCURRENCY_PER_REGION)
-        self._last_start = 0.0
+        self._cond = asyncio.Condition()
+        self._active_slots = 0
+        self._active_limits: Dict[int, int] = {}
+        self._last_start: Optional[float] = None
         self._lock = asyncio.Lock()
 
-    async def pace_start_query(self) -> None:
-        """Ensure at least _START_QUERY_INTERVAL between StartQuery calls."""
+    def _decrement_limit(self, limit: int) -> None:
+        count = self._active_limits[limit] - 1
+        if count == 0:
+            del self._active_limits[limit]
+        else:
+            self._active_limits[limit] = count
+
+    @asynccontextmanager
+    async def acquire(self, concurrency_limit: Optional[int] = None) -> AsyncIterator[None]:
+        """Acquire one execution slot bounded by the strictest active limit."""
+        limit = _CONCURRENCY_PER_REGION if concurrency_limit is None else concurrency_limit
+        async with self._cond:
+            self._active_limits[limit] = self._active_limits.get(limit, 0) + 1
+            acquired = False
+            try:
+                while self._active_slots >= min(self._active_limits):
+                    await self._cond.wait()
+                self._active_slots += 1
+                acquired = True
+            finally:
+                if not acquired:
+                    self._decrement_limit(limit)
+                    self._cond.notify_all()
+        try:
+            yield
+        finally:
+            async with self._cond:
+                self._active_slots -= 1
+                self._decrement_limit(limit)
+                self._cond.notify_all()
+
+    async def pace_start_query(self, start_query_interval: Optional[float] = None) -> None:
+        """Ensure at least *start_query_interval* seconds between StartQuery calls."""
+        interval = _START_QUERY_INTERVAL if start_query_interval is None else start_query_interval
         async with self._lock:
-            now = asyncio.get_running_loop().time()
-            wait = self._last_start + _START_QUERY_INTERVAL - now
-            if wait > 0:
-                await asyncio.sleep(wait)
+            if interval > 0 and self._last_start is not None:
+                now = asyncio.get_running_loop().time()
+                wait = self._last_start + interval - now
+                if wait > 0:
+                    await asyncio.sleep(wait)
             self._last_start = asyncio.get_running_loop().time()
 
 
@@ -144,6 +180,54 @@ def _convert_time(time_str: str) -> int:
         ) from e
 
 
+def _resolve_interval(
+    name: str,
+    value: Optional[float],
+    default: float,
+    *,
+    allow_zero: bool,
+) -> float:
+    """Validate an optional polling/pacing interval override."""
+    if value is None:
+        return float(default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f'{name} must be a finite number, got {value!r}')
+    lower_ok = value >= 0 if allow_zero else value > 0
+    if not lower_ok or value > _MAX_INTERVAL:
+        comparator = '>=' if allow_zero else '>'
+        raise ValueError(f'{name} must be {comparator} 0 and <= {_MAX_INTERVAL}, got {value}')
+    return float(value)
+
+
+def _resolve_throttle_settings(
+    concurrency_per_region: Optional[int],
+    poll_interval: Optional[float],
+    start_query_interval: Optional[float],
+) -> tuple[int, float, float]:
+    """Validate optional throttle overrides and resolve module defaults."""
+    if concurrency_per_region is None:
+        resolved_concurrency = _CONCURRENCY_PER_REGION
+    else:
+        if isinstance(concurrency_per_region, bool) or not isinstance(concurrency_per_region, int):
+            raise ValueError(
+                f'concurrency_per_region must be an integer, got {concurrency_per_region!r}'
+            )
+        if concurrency_per_region < 1 or concurrency_per_region > _MAX_CONCURRENCY_PER_REGION:
+            raise ValueError(
+                f'concurrency_per_region must be between 1 and {_MAX_CONCURRENCY_PER_REGION}, '
+                f'got {concurrency_per_region}'
+            )
+        resolved_concurrency = concurrency_per_region
+
+    resolved_poll = _resolve_interval(
+        'poll_interval', poll_interval, float(_POLL_INTERVAL), allow_zero=False
+    )
+    resolved_start = _resolve_interval(
+        'start_query_interval', start_query_interval, float(_START_QUERY_INTERVAL), allow_zero=True
+    )
+    return resolved_concurrency, resolved_poll, resolved_start
+
+
 async def _start_and_poll(
     region_ctx: _RegionContext,
     logs_client,
@@ -153,18 +237,23 @@ async def _start_and_poll(
     query_string: str,
     limit: Optional[int],
     max_timeout: int,
+    concurrency_per_region: Optional[int] = None,
+    poll_interval: Optional[float] = None,
+    start_query_interval: Optional[float] = None,
 ) -> Dict:
     """Start a single Insights query and poll until terminal state.
 
-    Acquires the region semaphore for the full lifetime of the query
-    (start → poll → complete) so that at most _CONCURRENCY_PER_REGION
-    queries are in-flight per region at any time.  This keeps both
-    concurrent-query count and GetQueryResults TPS within limits.
+    Acquires a region execution slot for the full lifetime of the query
+    (start → poll → complete) so that at most *concurrency_per_region*
+    (defaulting to _CONCURRENCY_PER_REGION) queries are in-flight per region
+    at any time. This keeps both concurrent-query count and GetQueryResults TPS
+    within limits.
 
     Returns a dict with keys: status, results, statistics, query_id.
     """
-    async with region_ctx.semaphore:
-        await region_ctx.pace_start_query()
+    sleep_interval = _POLL_INTERVAL if poll_interval is None else poll_interval
+    async with region_ctx.acquire(concurrency_per_region):
+        await region_ctx.pace_start_query(start_query_interval)
 
         kwargs = remove_null_values(
             {
@@ -183,7 +272,7 @@ async def _start_and_poll(
         try:
             poll_start = timer()
             while timer() - poll_start < max_timeout:
-                await asyncio.sleep(_POLL_INTERVAL)
+                await asyncio.sleep(sleep_interval)
                 resp = await loop.run_in_executor(
                     None, lambda: logs_client.get_query_results(queryId=query_id)
                 )
@@ -273,6 +362,9 @@ async def _run_chunk(
     region: str,
     account: Optional[str],
     rechunk_depth: int = 0,
+    concurrency_per_region: Optional[int] = None,
+    poll_interval: Optional[float] = None,
+    start_query_interval: Optional[float] = None,
 ) -> List[Dict]:
     """Execute one chunk with retry and adaptive re-chunking.
 
@@ -291,6 +383,9 @@ async def _run_chunk(
                 query_string,
                 limit,
                 max_timeout,
+                concurrency_per_region=concurrency_per_region,
+                poll_interval=poll_interval,
+                start_query_interval=start_query_interval,
             )
         except ClientError as exc:
             error_code = exc.response.get('Error', {}).get('Code', 'Unknown')
@@ -383,6 +478,9 @@ async def _run_chunk(
                 region,
                 account,
                 rechunk_depth + 1,
+                concurrency_per_region=concurrency_per_region,
+                poll_interval=poll_interval,
+                start_query_interval=start_query_interval,
             )
             second_half = await _run_chunk(
                 region_ctx,
@@ -397,6 +495,9 @@ async def _run_chunk(
                 region,
                 account,
                 rechunk_depth + 1,
+                concurrency_per_region=concurrency_per_region,
+                poll_interval=poll_interval,
+                start_query_interval=start_query_interval,
             )
             return first_half + second_half
 
@@ -497,13 +598,51 @@ async def execute_cwl_insights_batch(
             ),
         ),
     ] = None,
+    concurrency_per_region: Annotated[
+        StrictInt | None,
+        Field(
+            ge=1,
+            le=_MAX_CONCURRENCY_PER_REGION,
+            description=(
+                'Optional max concurrent Logs Insights queries per region (1-100). '
+                f'Defaults to {_CONCURRENCY_PER_REGION} (25% of the default 30-query quota). '
+                'Increase only if your account has a raised concurrent-queries quota.'
+            ),
+        ),
+    ] = None,
+    poll_interval: Annotated[
+        StrictFloat | None,
+        Field(
+            gt=0.0,
+            le=_MAX_INTERVAL,
+            allow_inf_nan=False,
+            description=(
+                'Optional seconds between GetQueryResults poll attempts per query (>0 to 60). '
+                f'Defaults to {_POLL_INTERVAL}s.'
+            ),
+        ),
+    ] = None,
+    start_query_interval: Annotated[
+        StrictFloat | None,
+        Field(
+            ge=0.0,
+            le=_MAX_INTERVAL,
+            allow_inf_nan=False,
+            description=(
+                'Optional minimum seconds between StartQuery calls in the same region (0-60). '
+                f'Defaults to {_START_QUERY_INTERVAL}s. '
+                'Set lower only if your account has a raised StartQuery TPS quota.'
+            ),
+        ),
+    ] = None,
 ) -> MultiRegionQueryResult:
     """Run a CloudWatch Logs Insights query across multiple log groups, accounts, and regions.
 
     Automatically chunks log groups (max 50 per StartQuery), throttles concurrency
-    to 25% of account limits, retries transient failures, and splits time ranges
-    on 10k-record or timeout hits (up to 4 levels). Results are annotated with
-    _region, _logGroups, and optionally _account metadata.
+    to 25% of account limits by default (tunable via concurrency_per_region,
+    poll_interval, and start_query_interval), retries transient failures, and
+    splits time ranges on 10k-record or timeout hits (up to 4 levels). Results
+    are annotated with _region, _logGroups, and optionally _account metadata.
 
     For simple single-region queries on a few log groups, use execute_log_insights_query instead.
 
@@ -522,6 +661,12 @@ async def execute_cwl_insights_batch(
 
     if limit is not None and limit <= 0:
         raise ValueError(f'limit must be positive, got {limit}')
+
+    resolved_concurrency, resolved_poll, resolved_start = _resolve_throttle_settings(
+        concurrency_per_region,
+        poll_interval,
+        start_query_interval,
+    )
 
     # Convert and validate time range
     try:
@@ -567,6 +712,9 @@ async def execute_cwl_insights_batch(
                     summary,
                     region,
                     account_label,
+                    concurrency_per_region=resolved_concurrency,
+                    poll_interval=resolved_poll,
+                    start_query_interval=resolved_start,
                 )
             )
 
