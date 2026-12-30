@@ -152,6 +152,9 @@ class TestDefaultFileAccessBehavior:
             # CloudFormation custom file path arguments outside WORKING_DIRECTORY
             'aws cloudformation package --template-file /tmp/template.yaml --s3-bucket my-bucket',
             f'aws cloudformation package --template-file {WORKING_DIRECTORY}/template.yaml --s3-bucket my-bucket --output-template-file /tmp/packaged.yaml',
+            # Remote-looking prefixes are ordinary relative path components on POSIX
+            f'aws cloudformation package --template-file {WORKING_DIRECTORY}/template.yaml --s3-bucket my-bucket --output-template-file arn:/../../packaged.yaml',
+            f'aws cloudformation package --template-file {WORKING_DIRECTORY}/template.yaml --s3-bucket my-bucket --output-template-file https://../../packaged.yaml',
             'aws cloudformation deploy --template-file /tmp/template.json --stack-name my-stack',
             # CloudFront custom file path arguments outside WORKING_DIRECTORY
             'aws cloudfront sign --url https://example.com --private-key /tmp/private-key.pem --key-pair-id APKAEXAMPLE --date-less-than 2025-12-31',
@@ -164,6 +167,9 @@ class TestDefaultFileAccessBehavior:
             'aws gamelift get-game-session-log --game-session-id gsess-123 --save-as /tmp/log.txt',
             # Deploy custom file path arguments outside WORKING_DIRECTORY
             'aws deploy push --application-name my-app --s3-location s3://my-bucket/app.zip --source /tmp/app',
+            # ServiceCatalog custom file path arguments outside WORKING_DIRECTORY
+            'aws servicecatalog generate product --file-path /tmp/template.yaml --bucket-name my-bucket --product-name p --product-owner o --product-type CLOUD_FORMATION_TEMPLATE --provisioning-artifact-name n --provisioning-artifact-description d --provisioning-artifact-type CLOUD_FORMATION_TEMPLATE',
+            'aws servicecatalog generate provisioning-artifact --file-path /tmp/template.yaml --bucket-name my-bucket --product-id prod-123 --provisioning-artifact-name n --provisioning-artifact-description d --provisioning-artifact-type CLOUD_FORMATION_TEMPLATE',
             # EMR custom blob arguments outside WORKING_DIRECTORY
             'aws emr create-cluster --name my-cluster --release-label emr-5.30.0 --configurations file:///tmp/config.json --instance-type m5.xlarge --instance-count 3',
             'aws emr create-cluster --name my-cluster --release-label emr-5.30.0 --configurations InstanceCount=3,InstanceGroupType=MASTER --instance-fleets file:///tmp/fleets.json',

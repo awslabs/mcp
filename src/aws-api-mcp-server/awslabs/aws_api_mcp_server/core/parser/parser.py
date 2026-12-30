@@ -67,7 +67,7 @@ from collections.abc import Generator
 from difflib import SequenceMatcher
 from jmespath.exceptions import ParseError
 from typing import Any, NamedTuple, cast
-from urllib.parse import urlparse
+from urllib3.util import parse_url
 
 
 ARN_PATTERN = re.compile(
@@ -417,21 +417,35 @@ def _handle_service_command(
         raise MissingOperationError()
 
     service = service_command.name
-    command_table = service_command._get_command_table()
+    operation_table = service_command._get_command_table()
 
     operation = remaining[0]
-    operation_command = command_table.get(operation)
+    operation_command = operation_table.get(operation)
     if not operation_command:
         # This command is not supported for this service
         raise InvalidServiceOperationError(service, operation)
     if not hasattr(operation_command, '_operation_model'):
         return _handle_awscli_customization(global_args, remaining, service_command.name)
+    # The CLI can name the same service or API operation several ways: hidden aliases kept for
+    # old names (`runtime.sagemaker`, `get-o-tel-enrichment`) and split operations
+    # (`rds add-option-to-option-group` is ModifyOptionGroup)
+    service_names = [
+        name
+        for name, cmd in command_table.items()
+        if getattr(cmd, '_service_name', None) == service_command._service_name
+    ]
+    operation_names = [
+        name
+        for name, cmd in operation_table.items()
+        if getattr(cmd, '_operation_model', None) is operation_command._operation_model
+    ]
     command_metadata = CommandMetadata(
         service_sdk_name=service_command.service_model.service_name,
         service_full_sdk_name=_service_full_name(service_command.service_model),
         operation_sdk_name=operation_command._operation_model.name,
         has_streaming_output=operation_command._operation_model.has_streaming_output,
         service_cli_name=service,
+        cli_names=frozenset(f'aws {s} {o}' for s in service_names for o in operation_names),
     )
     _validate_global_args(service, global_args)
     region = getattr(global_args, 'region', None)
@@ -580,10 +594,11 @@ def _validate_customization_arguments(
 
     if contains_subcommand(operation_command, remaining):
         subcommand_name = remaining[1]
-        subcommand = operation_command.subcommand_table.get(subcommand_name)
-
-        if not subcommand:
+        # Only the command's own subcommands: awscli also adds subcommands by command name,
+        # so every command named `deploy` gets CodeDeploy's (`aws cloudformation deploy push`)
+        if subcommand_name not in {sub['name'] for sub in operation_command.SUBCOMMANDS}:
             raise InvalidServiceOperationError(service, f'{operation} {subcommand_name}')
+        subcommand = operation_command.subcommand_table[subcommand_name]
 
         # Update the operation name to include the subcommand
         full_operation = f'{operation} {subcommand_name}'
@@ -841,12 +856,11 @@ def _validate_endpoint(endpoint: str | None):
         return
 
     try:
-        url = urlparse(endpoint if '://' in endpoint else f'http://{endpoint}')
-        url.port  # will throw an exception if the port is not a number
+        url = parse_url(endpoint if '://' in endpoint else f'http://{endpoint}')
     except Exception as e:
         raise ValueError(f'Invalid endpoint or port: {endpoint}') from e
 
-    hostname = url.hostname
+    hostname = (url.host or '').strip('[]')
     if not hostname:
         raise ValueError(f'Could not find hostname {endpoint}')
 
@@ -880,8 +894,10 @@ def _construct_command(
     default_region_override: str | None = None,
 ) -> IRCommand:
     _validate_outfile(command_metadata, parsed_args)
-    endpoint_url = getattr(global_args, 'endpoint_url', None)
-    _validate_endpoint(endpoint_url)
+    _validate_endpoint(getattr(global_args, 'endpoint_url', None))
+    # awscli customizations (dlm/emr create-default-role(s), emr-containers update-role-trust-policy)
+    # send signed IAM requests to this endpoint
+    _validate_endpoint(parameters.get('--iam-endpoint'))
 
     explicitly_passed_arguments = list(parameters.values()) + (
         parsed_args.given_args if parsed_args else []

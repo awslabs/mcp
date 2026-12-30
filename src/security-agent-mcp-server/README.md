@@ -1,7 +1,7 @@
 # AWS Security Agent MCP Server
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
 An AWS Labs Model Context Protocol (MCP) server for **AWS Security Agent** — automated security scanning and penetration testing.
 
@@ -18,7 +18,7 @@ This MCP server provides full access to the AWS Security Agent service, enabling
 ## Prerequisites
 
 1. [uv](https://docs.astral.sh/uv/getting-started/installation/) installed
-2. Python 3.10+ (`uv python install 3.10`)
+2. Python 3.11+ (`uv python install 3.11`)
 3. AWS credentials configured (via `aws configure`, SSO, or environment variables)
 
 ## Installation
@@ -87,10 +87,18 @@ See [AWS documentation](https://docs.aws.amazon.com/securityagent/latest/usergui
 | Tool | Description |
 |------|-------------|
 | `start_security_scan` | Zip code, upload to S3, create review, start scan. Returns scan_id. |
+| `start_diff_scan` | Scan only the changes between `base_ref` and the working tree, with the full repository as context. Returns scan_id. |
 | `get_scan_status` | Poll scan progress |
 | `get_scan_findings` | Get findings from completed scan |
 | `list_scans` | List tracked scans |
 | `stop_scan` | Cancel a running scan |
+
+`start_diff_scan` runs `git diff` and `git archive` in the scanned repository and needs git 2.38 or
+later. It refuses a repository whose own config (`.git/config` or files it includes) defines filter
+drivers or a promisor remote, because those can run programs during the scan. Tools such as
+`git lfs install --local` and git-crypt write repository filter drivers. Filter drivers in your global
+or system config, such as a standard Git LFS install, are allowed. For a refused repository, use
+`start_security_scan` instead.
 
 ### Remediation
 

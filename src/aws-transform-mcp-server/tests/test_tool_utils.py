@@ -28,6 +28,7 @@ from awslabs.aws_transform_mcp_server.tool_utils import (
     SUBMIT,
     download_s3_content,
     error_result,
+    extract_job_status,
     failure_result,
     format_connector_summary,
     format_job_response,
@@ -369,6 +370,29 @@ class TestFormatJobResponse:
         }
         result = format_job_response(response)
         assert result == {'jobId': 'j-3', 'jobName': 'direct-job'}
+
+
+class TestExtractJobStatus:
+    def test_reads_status_details_from_get_job_response(self):
+        response = {'job': {'jobId': 'j-1', 'statusDetails': {'status': 'STARTING'}}}
+        assert extract_job_status(response) == 'STARTING'
+
+    def test_reads_status_details_from_job_info(self):
+        assert extract_job_status({'statusDetails': {'status': 'EXECUTING'}}) == 'EXECUTING'
+        assert extract_job_status({'jobInfo': {'statusDetails': {'status': 'FAILED'}}}) == (
+            'FAILED'
+        )
+
+    def test_ignores_top_level_status(self):
+        """JobInfo has no top-level status member; only statusDetails.status counts."""
+        assert extract_job_status({'job': {'jobId': 'j-1', 'status': 'EXECUTING'}}) == ''
+
+    def test_missing_or_malformed_returns_empty(self):
+        assert extract_job_status(None) == ''
+        assert extract_job_status('job') == ''
+        assert extract_job_status({'job': 'not-a-dict'}) == ''
+        assert extract_job_status({'job': {'statusDetails': 'RUNNING'}}) == ''
+        assert extract_job_status({'job': {'statusDetails': {}}}) == ''
 
 
 class TestFormatTaskSummary:

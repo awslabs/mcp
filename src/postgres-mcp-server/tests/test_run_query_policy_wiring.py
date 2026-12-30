@@ -91,7 +91,6 @@ async def test_approved_read_reaches_the_connection_unchanged(sql):
             ctx=DummyCtx(),
             connection_method=ConnectionMethod.RDS_API,
             cluster_identifier='c',
-            db_endpoint='e',
             database='d',
         )
 
@@ -113,7 +112,6 @@ async def test_rejected_statement_never_reaches_the_connection(sql):
             ctx=DummyCtx(),
             connection_method=ConnectionMethod.RDS_API,
             cluster_identifier='c',
-            db_endpoint='e',
             database='d',
         )
 
@@ -133,7 +131,6 @@ async def test_write_mode_forwards_a_write_unchanged():
             ctx=DummyCtx(),
             connection_method=ConnectionMethod.RDS_API,
             cluster_identifier='c',
-            db_endpoint='e',
             database='d',
         )
 
@@ -152,7 +149,6 @@ async def test_dangerous_statement_is_stopped_even_in_write_mode():
             ctx=DummyCtx(),
             connection_method=ConnectionMethod.RDS_API,
             cluster_identifier='c',
-            db_endpoint='e',
             database='d',
         )
 
@@ -328,7 +324,6 @@ async def _verdicts(corpus, readonly):
                 ctx=DummyCtx(),
                 connection_method=ConnectionMethod.RDS_API,
                 cluster_identifier='c',
-                db_endpoint='e',
                 database='d',
             )
             out.append((sql, str(rows[0]['error']) if _rejected(rows) else None))
@@ -397,7 +392,6 @@ async def test_no_matrix_statement_reaches_the_database_when_rejected():
                     ctx=DummyCtx(),
                     connection_method=ConnectionMethod.RDS_API,
                     cluster_identifier='c',
-                    db_endpoint='e',
                     database='d',
                 )
         connection.execute_query.assert_not_awaited()

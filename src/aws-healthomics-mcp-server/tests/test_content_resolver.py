@@ -18,6 +18,7 @@ import base64
 import io
 import os
 import pytest
+import tempfile
 import zipfile
 from awslabs.aws_healthomics_mcp_server.utils.content_resolver import (
     ContentInputType,
@@ -26,6 +27,10 @@ from awslabs.aws_healthomics_mcp_server.utils.content_resolver import (
     detect_content_input_type,
     resolve_bundle_content,
     resolve_single_content,
+)
+from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
+    looks_like_local_path,
+    looks_like_relative_file_path,
 )
 from awslabs.aws_healthomics_mcp_server.utils.path_utils import (
     validate_local_path,
@@ -40,6 +45,22 @@ from unittest.mock import MagicMock, patch
 # ---------------------------------------------------------------------------
 # Strategies
 # ---------------------------------------------------------------------------
+
+
+def _stays_inline(content: str) -> bool:
+    """Return whether generated text is plain inline content for the resolver.
+
+    Over stdio, a value that is an existing path, an S3 URI or plainly looks like
+    a local path (``/0``, ``main.wdl``) is classified LOCAL_FILE or S3_URI, so a
+    property about inline content must skip it.
+    """
+    return (
+        not content.startswith('s3://')
+        and not os.path.exists(content)
+        and not looks_like_local_path(content)
+        and not looks_like_relative_file_path(content)
+    )
+
 
 # Strategy for valid S3 bucket names (3-63 lowercase alphanum chars, start/end alphanum)
 _s3_bucket_char = st.sampled_from('abcdefghijklmnopqrstuvwxyz0123456789-.')
@@ -109,8 +130,10 @@ class TestContentInputTypeDetection:
 
         **Validates: Requirements Content Input Type Detection**
         """
-        # Filter out strings that happen to be existing paths
-        assume(not os.path.exists(content))
+        # Filter out strings that happen to be existing paths, and strings that
+        # plainly look like a local path (those are LOCAL_FILE over stdio so a
+        # missing or disallowed path gets a clear error).
+        assume(_stays_inline(content))
         result = detect_content_input_type(content)
         assert result == ContentInputType.INLINE_CONTENT
 
@@ -463,7 +486,7 @@ class TestInlineContentPassthrough:
         **Validates: Requirements Backward Compatibility,
         Lint Workflow Definition, Package Workflow**
         """
-        assume(not os.path.exists(content))
+        assume(_stays_inline(content))
 
         resolved = await resolve_single_content(content, mode='text')
         assert resolved.content == content
@@ -729,9 +752,9 @@ class TestAdditionalFilesIndividualResolution:
                 fpath.write_text(content, encoding='utf-8')
                 input_dict[fname] = str(fpath)
             else:
-                # Use inline content directly — skip if it looks like an existing path
-                # or S3 URI, since the resolver would classify it differently
-                assume(not os.path.exists(content) and not content.startswith('s3://'))
+                # Use inline content directly; skip values the resolver reads as
+                # a path or an S3 URI instead (for example "/0").
+                assume(_stays_inline(content))
                 input_dict[fname] = content
 
         # Resolve each value individually, same as package_workflow does
@@ -1198,8 +1221,9 @@ class TestCoverageGaps:
             _read_local_directory,
         )
 
+        missing = os.path.join(tempfile.gettempdir(), 'nonexistent', 'path', 'does-not-exist')
         with pytest.raises(FileNotFoundError, match='File not found'):
-            _read_local_directory('/nonexistent/path/that/does/not/exist', None)
+            _read_local_directory(missing, None)
 
     @patch('awslabs.aws_healthomics_mcp_server.utils.aws_utils.get_aws_session')
     def test_s3_prefix_skips_directory_marker(self, mock_get_session: MagicMock) -> None:
@@ -1414,3 +1438,19 @@ class TestCoverageGaps:
 
         with pytest.raises(ValueError, match='Path is not a regular file'):
             _read_local_file(str(dir_path), 'binary', None)
+
+
+@pytest.mark.parametrize('value', ['/0', '//0', 'main.wdl'])
+@pytest.mark.asyncio
+async def test_path_looking_inline_values_are_not_packaged_as_text(value: str) -> None:
+    """Pinned case from a seed-3 failure: "/0" is a path attempt, not inline text.
+
+    The property tests above skip such values with ``_stays_inline``; this checks
+    the skip is needed and that the resolver refuses the value instead of
+    returning it as content.
+    """
+    assert not _stays_inline(value)
+    assert detect_content_input_type(value) == ContentInputType.LOCAL_FILE
+    # Refused (outside the allowed folders) or not found; never returned as text.
+    with pytest.raises((ValueError, FileNotFoundError)):
+        await resolve_single_content(value, mode='text')

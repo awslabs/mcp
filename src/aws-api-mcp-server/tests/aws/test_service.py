@@ -1,4 +1,5 @@
 import json
+import os
 import pytest
 from ..history_handler import history
 from awslabs.aws_api_mcp_server.core.aws.driver import translate_cli_to_ir
@@ -595,7 +596,7 @@ def test_interpret_command_creates_output_file_for_streaming_operations(
 
     # Replace placeholder with actual working directory
     actual_command = command.format(working_dir=WORKING_DIRECTORY)
-    actual_outfile = expected_outfile.format(working_dir=WORKING_DIRECTORY)
+    actual_outfile = os.path.realpath(expected_outfile.format(working_dir=WORKING_DIRECTORY))
 
     with patch_boto3():
         mock_open_side_effect, mock_files = create_file_open_mock(actual_outfile)

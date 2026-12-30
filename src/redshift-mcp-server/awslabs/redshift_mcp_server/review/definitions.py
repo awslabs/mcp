@@ -14,6 +14,13 @@
 
 """Definition of evaluation signals and recommendations."""
 
+from awslabs.redshift_mcp_server.consts import (
+    CLUSTER_TYPE_EXPRESS,
+    CLUSTER_TYPE_PROVISIONED,
+    CLUSTER_TYPE_SERVERLESS,
+)
+
+
 RECOMMENDATIONS: dict[str, str] = {
     'REC_001': """\
 ## For additional performance, migrate to RG instances
@@ -351,6 +358,21 @@ SIGNAL_UNITS: dict[str, str] = {
 }
 
 
+# Scope tags a target of each compute type selects from SIGNAL_EVALUATION_SQL. 'all' means
+# every compute type that has diagnostics, not every compute type: those signals read cluster
+# system views, which answer permission denied on Express, so Express carries its own tag
+# rather than joining 'all' - which keeps the system-view signals with the types whose views
+# they read.
+CLUSTER_TYPE_SIGNAL_SCOPES: dict[str, frozenset[str]] = {
+    CLUSTER_TYPE_PROVISIONED: frozenset({'all', 'provisioned'}),
+    CLUSTER_TYPE_SERVERLESS: frozenset({'all', 'serverless'}),
+    CLUSTER_TYPE_EXPRESS: frozenset({'express'}),
+}
+
+# An unrecognized type takes the provisioned arm, as it does today.
+DEFAULT_SIGNAL_SCOPES = frozenset({'all', 'provisioned'})
+
+
 # Queries are rendered with str.format(node_type=...) before they run: a {node_type}
 # field takes the cluster's node type from the Redshift DescribeClusters API, and any
 # other brace must be escaped as {{ or }}.
@@ -643,7 +665,10 @@ where "schema" NOT LIKE 'pg!_%' ESCAPE '!' and "schema" <> 'information_schema' 
 -- Signal: large tables without a sort key
 SELECT count(*), 'REC_007', 'large tables without a sort key'
 FROM data
-WHERE tbl_rows > 5000000 and sortkey1 NOT LIKE 'AUTO(SORTKEY%' AND (sortkey1 = '')
+-- No sort key is NULL in sortkey1, not the empty string, and NULL fails a NOT LIKE guard
+-- too, so testing for NULL is both the fix and all the guard this branch needs: a NULL
+-- sortkey1 cannot be AUTO(SORTKEY).
+WHERE tbl_rows > 5000000 AND sortkey1 IS NULL
 UNION ALL
 -- Signal: large tables with skew
 SELECT count(*), 'REC_008', 'large tables with skew'
@@ -688,12 +713,17 @@ UNION ALL
 -- Signal: tables with low column compression
 SELECT count(*), 'REC_004', 'tables with low column compression'
 FROM data
-WHERE ((column_count - encoded_column_count) - (case when sortkey1_enc = 'none' or sortkey1_enc = '' then 1 else 0 end)) AND tbl_rows > 5000000 AND (encoded_column_pct < 80)
+-- Compared, because Redshift reads a bare count as true whenever it is nonzero.
+WHERE ((column_count - encoded_column_count) - (case when sortkey1_enc = 'none' or sortkey1_enc = '' then 1 else 0 end)) > 0 AND tbl_rows > 5000000 AND (encoded_column_pct < 80)
 UNION ALL
--- Signal: large tables distributed by date or datetime
-SELECT count(*), 'REC_008', 'large tables distributed by date or datetime'
+-- Signal: large tables distributed by a column named like a date
+-- The label says "named like" because that is all this tests. diststyle holds KEY(<column
+-- name>), not a type, so this matches on the name and cannot tell a real timestamp key from
+-- an integer surrogate called dateid. The AUTO% guard matches the three diststyle branches
+-- above, which a KEY chosen by Redshift should not be reported against.
+SELECT count(*), 'REC_008', 'large tables distributed by a column named like a date'
 FROM data
-WHERE tbl_rows > 5000000 AND (diststyle like '%KEY%date%' or diststyle like '%KEY%dt%' or diststyle like '%KEY%timestamp%' or diststyle like '%KEY%datetime%')
+WHERE tbl_rows > 5000000 AND diststyle not like 'AUTO%' AND (diststyle like '%KEY%date%' or diststyle like '%KEY%dt%' or diststyle like '%KEY%timestamp%' or diststyle like '%KEY%datetime%')
 """,
     ),
     (
@@ -1068,6 +1098,16 @@ FROM stats
 WHERE sample_minutes >= 60
   AND base_rpu BETWEEN 8 AND 512
   AND peak_rpu >= base_rpu * 2
+""",
+    ),
+    (
+        'ExpressAvailability',
+        'express',
+        """\
+-- ExpressAvailability
+-- No finding branch. The NULL recommendation id makes the executor's
+-- `count > 0 and rec_id` test false, so this row raises nothing (4.3).
+SELECT 1 AS row_count, NULL AS recommendation_id, 'Express availability' AS signal_name
 """,
     ),
 ]

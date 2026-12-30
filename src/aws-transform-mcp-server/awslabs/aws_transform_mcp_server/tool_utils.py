@@ -81,6 +81,26 @@ def format_job_response(response: object) -> object:
     return {k: job[k] for k in _JOB_FIELDS if k in job}
 
 
+def extract_job_status(response: object) -> str:
+    """Return the job status from a GetJob response, or '' if it has none.
+
+    GetJob returns ``{"job": JobInfo}``, and JobInfo carries the status at
+    ``statusDetails.status``. JobInfo has no top-level ``status`` member, so
+    reading ``job["status"]`` always yields nothing.
+    """
+    if not isinstance(response, dict):
+        return ''
+    job = response.get('job', response.get('jobInfo', response))
+    if not isinstance(job, dict):
+        return ''
+    details = job.get('statusDetails')
+    if isinstance(details, dict):
+        status = details.get('status')
+        if isinstance(status, str):
+            return status
+    return ''
+
+
 _TASK_LIST_FIELDS = (
     'taskId',
     'title',
@@ -256,7 +276,10 @@ async def download_s3_content(
     function returns ``{"savedTo": ..., "sizeBytes": ...}``.  Otherwise the
     content is returned as ``{"content": ...}``.
     """
-    from awslabs.aws_transform_mcp_server.file_validation import validate_write_path
+    from awslabs.aws_transform_mcp_server.file_validation import (
+        nofollow_opener,
+        validate_write_path,
+    )
 
     async with httpx.AsyncClient(timeout=ARTIFACT_DOWNLOAD_TIMEOUT) as client:
         response = await client.get(s3_url, follow_redirects=True)
@@ -271,7 +294,7 @@ async def download_s3_content(
                     os.path.dirname(save_path), os.path.basename(save_path)
                 )
             os.makedirs(os.path.dirname(full_path), exist_ok=True)
-            with open(full_path, 'wb') as fh:
+            with open(full_path, 'wb', opener=nofollow_opener) as fh:
                 fh.write(response.content)
             return {'savedTo': full_path, 'sizeBytes': len(response.content)}
 

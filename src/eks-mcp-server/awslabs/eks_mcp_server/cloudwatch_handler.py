@@ -125,7 +125,7 @@ class CloudWatchHandler:
         ),
         filter_pattern: Optional[str] = Field(
             None,
-            description='Additional CloudWatch Logs filter pattern to apply. Uses CloudWatch Logs Insights syntax (e.g., "ERROR", "field=value"). IMPORTANT: Use this to narrow down results for specific issues.',
+            description='A full CloudWatch Logs Insights command added to the query, e.g. \'filter @message like /(?i)error/\' or \'filter status >= 500\'. It must start with a command such as "filter"; plain text such as "ERROR" is not a valid command. Matching is case-sensitive unless a /regex/ starts with (?i). Syntax: https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_QuerySyntax-Filter.html',
         ),
         fields: Optional[str] = Field(
             None,
@@ -153,7 +153,7 @@ class CloudWatchHandler:
 
         ## Usage Tips
         - Start with a small time range (15-30 minutes) and expand if needed
-        - Use filter_pattern to narrow down results (e.g., "ERROR", "exception")
+        - Use filter_pattern with a full command to narrow down results (e.g., 'filter @message like /(?i)error/', 'filter status >= 500')
         - For JSON logs, the tool automatically parses nested structures
         - Combine with get_k8s_events for comprehensive troubleshooting
         - Use resource_type="cluster" when querying cluster-level logs to avoid filtering by cluster name twice
@@ -168,12 +168,13 @@ class CloudWatchHandler:
             start_time: Start time in ISO format (overrides minutes)
             end_time: End time in ISO format (defaults to now)
             limit: Maximum number of log entries to return
-            filter_pattern: Additional CloudWatch Logs filter pattern
+            filter_pattern: A full CloudWatch Logs Insights command, e.g. 'filter status >= 500'
             fields: Custom fields to include in the query results
 
         Returns:
             CloudWatchLogsResponse with log entries and resource information
         """
+        query = ''
         try:
             # Check if sensitive data access is allowed
             if not self.allow_sensitive_data_access:
@@ -213,7 +214,7 @@ class CloudWatchHandler:
                 query += f"\n| filter @message like '{resource_name}'"
 
             # Add additional filter pattern if provided
-            if filter_pattern:
+            if isinstance(filter_pattern, str) and filter_pattern:
                 query += f'\n| {filter_pattern}'
 
             # Add sorting and limit
@@ -290,6 +291,9 @@ class CloudWatchHandler:
         except Exception as e:
             resource_name_str = f' {resource_name}' if resource_name is not None else ''
             error_message = f'Failed to get logs for {resource_type}{resource_name_str}: {str(e)}'
+            if query:
+                # The agent cannot see the query it caused; show it so it can fix its input.
+                error_message += f'\nQuery sent to CloudWatch Logs Insights:\n{query.strip()}'
             log_with_request_id(ctx, LogLevel.ERROR, error_message)
 
             return CallToolResult(

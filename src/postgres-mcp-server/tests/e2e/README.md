@@ -156,8 +156,12 @@ provisioning adds roughly 7–8 minutes to the run.
    a `DROP TABLE` that is expected to be rejected, and a manual cleanup.
 3. **Phase 3 — security / invariant suites** (per cluster):
    - `endpoint_validation` — caller-supplied `db_endpoint` must match a real
-     cluster endpoint.
-   - `secret_arn_validation` — Secrets Manager ARN resolution / override priority.
+     cluster endpoint (checked without opening a pool), and `RDS_API` refuses
+     any `db_endpoint`.
+   - `secret_arn_validation` — `--secret_arn` pins: a pinned secret drives each
+     method; an unpinned serverless cluster is refused, while an unpinned express
+     cluster falls back to its master user over IAM; a bogus pinned ARN fails; the
+     pin wins over a tampered `MasterUserSecret`.
    - `query_enforcement` — drives `run_query` under **both** `--allow_write_query`
      settings (toggled in-process) and asserts: read queries allowed in both
      modes; mutating keywords blocked in read-only mode and allowed past the
@@ -177,7 +181,8 @@ provisioning adds roughly 7–8 minutes to the run.
    - `privilege_enforcement` — drives the least-privilege guardrail
      (`--privilege_check`) by toggling `server.privilege_check_policy` and the
      resolved secret in-process. It asserts the **master user** (an
-     `rds_superuser` member, selected by clearing the secret pin) is **rejected
+     `rds_superuser` member, selected by pinning the master secret, or by leaving
+     an express cluster unpinned) is **rejected
      under `enforce`** and **allowed under `warn`/`off`**, and that the
      provisioned **least-privilege role** (selected by pinning its secret) is
      **allowed under `enforce`**.
@@ -190,11 +195,12 @@ provisioning adds roughly 7–8 minutes to the run.
    functional and security suites authenticate as that role under `enforce` —
    mirroring the recommended production setup. The role/secret are torn down at
    the end of the run. `secret_arn_validation` still runs as master under `off`
-   (it exercises the master-secret fallback), and the serverless cluster
+   (it pins the master secret, an unpinned target and bogus ARNs), and the serverless cluster
    (opt-in) still connects as master under `off` — extending the least-privilege
    model to serverless is a follow-up.
    - `startup_secret_arn_validation` — server startup probe rejects an unreadable
-     `--secret_arn`.
+     pinned `--secret_arn` (exit 1), accepts a readable one, and rejects a bare ARN
+     without a target (exit 2).
 
 Every planned case appears in the final summary as PASS / FAIL / SKIP. A
 suite-level exception is recorded as a failure for that suite only and does not

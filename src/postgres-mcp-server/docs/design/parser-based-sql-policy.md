@@ -264,8 +264,33 @@ role is the authoritative control (§5.6).
 | DoS | `pg_sleep`, `pg_sleep_for`, `pg_sleep_until`, `pg_terminate_backend`, `pg_cancel_backend`, advisory-lock acquisition/try-lock family | bare name ∈ `DANGEROUS_FUNCTIONS` |
 | Side channel / server control | `pg_notify`, `pg_reload_conf`, `pg_rotate_logfile` | bare name ∈ `DANGEROUS_FUNCTIONS` |
 | SSRF / exfil / invoke (Aurora) | `aws_lambda.invoke`, `aws_s3.query_export_to_s3`, `aws_s3.table_import_from_s3` *(Tier 3 — Aurora-native equivalents of the reported dblink→exfil/SSRF class)* | schema-qualified pair ∈ `DANGEROUS_QUALIFIED_FUNCTIONS` |
+| Dynamic SQL-string execution | `query_to_xml`, `query_to_xmlschema`, `query_to_xml_and_xmlschema`, `ts_stat`, `ts_rewrite` *(core)*; `crosstab`, `connectby` *(contrib `tablefunc`)*; `xpath_table` *(contrib `xml2`, runs read-write)* | bare name ∈ `DANGEROUS_FUNCTIONS` |
 | Disable RLS / triggers | `SET`/named `RESET`/`set_config` of `row_security` or `session_replication_role`; bulk `RESET ALL` / `DISCARD ALL` | decoded GUC name ∈ `SECURITY_SENSITIVE_GUCS`, `VariableSetKind.VAR_RESET_ALL`, or `DiscardMode.DISCARD_ALL` |
 | Unprovable GUC target *(conservative extension of D, not a threat in itself)* | `set_config()` whose first argument is not a resolvable string literal — a concatenation, a bound parameter, a column, or a nested call (`set_config('row_' \|\| 'security', 'off', false)`, `set_config($1, 'off', false)`) | `FuncCall` `set_config` with a first argument that is not an `A_Const` string |
+
+**Dynamic SQL-string executors (the `query_to_xml` class).** A function that
+takes a SQL statement as a `text` argument and runs it through SPI is a hole in
+any node-based check: the inner statement is an opaque `A_Const` string in the
+parse tree, never a `FuncCall`/statement node, so neither pass sees the call it
+will execute. `query_to_xml('SELECT pg_read_file(''/etc/passwd'')', …)` therefore
+passed the guard in both modes even though `pg_read_file` is denylisted, and the
+wrapper executed the inner call on evaluation. The core members are
+`query_to_xml`/`query_to_xmlschema`/`query_to_xml_and_xmlschema`, `ts_stat`, and
+`ts_rewrite(tsquery, text)`; `crosstab`/`connectby` (contrib `tablefunc`) and
+`xpath_table` (contrib `xml2`) are the same class when installed, and
+`xpath_table` is worse because it runs its assembled query in a read-write SPI
+context. These are enumerated from the PostgreSQL source (every SPI call site that
+runs a caller-supplied string), not from argument-name guessing. Excluded on
+inspection: `table_to_xml`/`schema_to_xml`/`database_to_xml` take a relation or
+schema name (`quote_identifier`-escaped, privilege-bounded dump, not arbitrary
+SQL), and `cursor_to_xml`/`cursor_to_xmlschema` take a `refcursor` whose
+`DECLARE` is already rejected. This is still a denylist, so it inherits §5.6's
+limit — an unlisted or user-defined executor is not blocked and remains owned by
+the least-privilege role. Accepted over-blocks from bare-name matching: the safe
+`ts_rewrite(tsquery, tsquery, tsquery)` overload (syntax cannot distinguish it
+from the text-arg form) and any user function sharing one of these names; the
+query-form XML exporters are refused while `table_to_xml`/`schema_to_xml` keep
+working.
 
 **Matching model (two forms).** `pg_*` built-ins live in `pg_catalog` and have
 distinctive names, so they are matched by **bare last element**

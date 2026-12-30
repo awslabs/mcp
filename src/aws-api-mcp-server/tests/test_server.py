@@ -2,6 +2,7 @@ import awslabs.aws_api_mcp_server.server as server_module
 import os
 import pytest
 import requests
+from awslabs.aws_api_mcp_server.core.common.auth import ClientIdJWTVerifier
 from awslabs.aws_api_mcp_server.core.common.config import FileAccessMode, get_server_auth
 from awslabs.aws_api_mcp_server.core.common.errors import AwsApiMcpError
 from awslabs.aws_api_mcp_server.core.common.help_command import generate_help_document
@@ -184,6 +185,36 @@ async def test_suggest_aws_commands_exception(mock_get_session):
     assert 'Failed to execute tool due to internal error' in str(exc_info.value)
     mock_response.raise_for_status.assert_called_once()
     mock_session.post.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    'cli_command',
+    [
+        'aws s3 ls ; echo hi',
+        'aws s3 ls | cat',
+        'aws s3 ls &',
+        'aws s3 ls > out.txt',
+        'aws s3 ls >> out.txt',
+        'aws s3 ls 2> err.txt',
+        'aws s3 ls && echo hi',
+    ],
+)
+@patch('awslabs.aws_api_mcp_server.server.execute_awscli_customization')
+@patch('awslabs.aws_api_mcp_server.server.interpret_command')
+async def test_call_aws_helper_rejects_bare_operator_tokens(
+    mock_interpret, mock_execute, cli_command
+):
+    """Commands containing bare operator tokens fail in the real parser and never execute."""
+    with pytest.raises(AwsApiMcpError, match='prohibited operators'):
+        await call_aws_helper(
+            cli_command=cli_command,
+            ctx=DummyCtx(),  # type: ignore[arg-type]
+            max_results=None,
+            credentials=None,
+        )
+
+    mock_interpret.assert_not_called()
+    mock_execute.assert_not_called()
 
 
 @patch('awslabs.aws_api_mcp_server.server.execute_awscli_customization')
@@ -1416,6 +1447,23 @@ def test_get_server_auth_oauth_missing_both():
 @patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_TYPE', 'oauth')
 @patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_ISSUER', 'https://issuer.example.com')
 @patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_JWKS_URI', 'https://example.com/jwks')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_AUDIENCE', None)
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_CLIENT_ID', None)
+def test_get_server_auth_oauth_missing_audience_and_client_id():
+    """Test get_server_auth raises ValueError when no expected recipient is configured."""
+    with pytest.raises(
+        ValueError,
+        match='AUTH_TYPE="oauth" requires one of the following environment variables to be set: AUTH_AUDIENCE, or AUTH_CLIENT_ID',
+    ):
+        get_server_auth()
+
+
+@patch('awslabs.aws_api_mcp_server.core.common.config.TRANSPORT', 'streamable-http')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_TYPE', 'oauth')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_ISSUER', 'https://issuer.example.com')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_JWKS_URI', 'https://example.com/jwks')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_AUDIENCE', 'my-mcp-server')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_CLIENT_ID', None)
 def test_get_server_auth_oauth_valid():
     """Test get_server_auth with valid oauth configuration."""
     auth_provider = get_server_auth()
@@ -1425,6 +1473,23 @@ def test_get_server_auth_oauth_valid():
     # Verify the JWTVerifier is configured correctly
     assert auth_provider.issuer == 'https://issuer.example.com'
     assert auth_provider.jwks_uri == 'https://example.com/jwks'
+    assert auth_provider.audience == 'my-mcp-server'
+
+
+@patch('awslabs.aws_api_mcp_server.core.common.config.TRANSPORT', 'streamable-http')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_TYPE', 'oauth')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_ISSUER', 'https://issuer.example.com')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_JWKS_URI', 'https://example.com/jwks')
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_AUDIENCE', None)
+@patch('awslabs.aws_api_mcp_server.core.common.config.AUTH_CLIENT_ID', 'my-client-id')
+def test_get_server_auth_oauth_client_id():
+    """Test get_server_auth validates the client ID claim when AUTH_CLIENT_ID is set."""
+    auth_provider = get_server_auth()
+
+    assert isinstance(auth_provider, ClientIdJWTVerifier)
+    assert auth_provider.client_id == 'my-client-id'
+    assert auth_provider.issuer == 'https://issuer.example.com'
+    assert auth_provider.audience is None
 
 
 @patch('awslabs.aws_api_mcp_server.server.call_aws_helper')
@@ -1501,9 +1566,10 @@ async def test_call_aws_ecs_deploy_error_sanitization():
         }
     },
 )
-async def test_call_aws_eks_update_kubeconfig_validates_kubeconfig_path(_mock_api):
-    """Test that eks update-kubeconfig validates the kubeconfig path via the awscli_patch."""
-    cli_command = 'aws eks update-kubeconfig --name abc --region us-east-1'
+@pytest.mark.parametrize('extra_args', ['', ' --dry-run'])
+async def test_call_aws_eks_update_kubeconfig_validates_kubeconfig_path(_mock_api, extra_args):
+    """Test that eks update-kubeconfig validates the default kubeconfig path before reading it."""
+    cli_command = f'aws eks update-kubeconfig --name abc --region us-east-1{extra_args}'
 
     result = await call_aws(cli_command, DummyCtx())
 
@@ -1516,16 +1582,38 @@ async def test_call_aws_eks_update_kubeconfig_validates_kubeconfig_path(_mock_ap
 
 @patch(
     'awslabs.aws_api_mcp_server.core.common.file_system_controls.FILE_ACCESS_MODE',
-    FileAccessMode.NO_ACCESS,
+    FileAccessMode.WORKDIR,
 )
-def test_validated_write_kubeconfig_raises_when_no_access():
-    """Test that _validated_write_kubeconfig raises when file access is disabled."""
-    from awslabs.aws_api_mcp_server.core.common.awscli_patch import _validated_write_kubeconfig
-    from awslabs.aws_api_mcp_server.core.common.errors import LocalFileAccessDisabledError
+@patch(
+    'awslabs.aws_api_mcp_server.core.parser.parser.FILE_ACCESS_MODE',
+    FileAccessMode.WORKDIR,
+)
+@patch('awslabs.aws_api_mcp_server.server.DEFAULT_REGION', 'us-east-1')
+@patch(
+    'botocore.client.BaseClient._make_api_call',
+    return_value={
+        'cluster': {
+            'name': 'abc',
+            'status': 'ACTIVE',
+            'arn': 'arn:aws:eks:us-east-1:123456789012:cluster/abc',
+            'endpoint': 'https://ABC.gr7.us-east-1.eks.amazonaws.com',
+            'certificateAuthority': {'data': 'dGVzdA=='},
+        }
+    },
+)
+async def test_call_aws_eks_update_kubeconfig_allows_kubeconfig_in_workdir(_mock_api, tmp_path):
+    """Test that eks update-kubeconfig runs when the kubeconfig path is inside the working directory."""
+    cli_command = (
+        'aws eks update-kubeconfig --name abc --region us-east-1 --dry-run '
+        f'--kubeconfig {tmp_path}/kubeconfig'
+    )
 
-    mock_self = MagicMock()
-    mock_config = MagicMock()
-    mock_config.path = '/home/user/.kube/config'
+    with patch(
+        'awslabs.aws_api_mcp_server.core.common.file_system_controls.WORKING_DIRECTORY',
+        str(tmp_path),
+    ):
+        result = await call_aws(cli_command, DummyCtx())
 
-    with pytest.raises(LocalFileAccessDisabledError):
-        _validated_write_kubeconfig(mock_self, mock_config)
+    assert result[0].error is None
+    assert isinstance(result[0].response, AwsCliAliasResponse)
+    assert 'arn:aws:eks:us-east-1:123456789012:cluster/abc' in (result[0].response.response or '')

@@ -165,3 +165,13 @@ S3_URL_FIELD = Field(
 Pydantic field for S3 URL validation.
 Required field that must be a valid S3 URI.
 """
+
+LOG_FILE_NAME = 'mcp-server-awslabs.s3-tables-mcp-server.log'
+"""
+Name of the tool-call log file written in the server log directory.
+"""
+
+MAX_LOG_FILE_BYTES = 10 * 1024 * 1024
+"""
+Size in bytes at which the tool-call log file is rotated to a single backup.
+"""
