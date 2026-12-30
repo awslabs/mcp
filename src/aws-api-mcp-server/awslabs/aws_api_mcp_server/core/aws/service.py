@@ -117,7 +117,9 @@ def check_security_policy(
     operation_name = ir.command_metadata.operation_sdk_name
     is_read_only = is_operation_read_only(ir, read_only_operations)
 
-    return policy.determine_policy_effect(service_name, operation_name, is_read_only)
+    return policy.determine_policy_effect(
+        service_name, operation_name, is_read_only, ir.command_metadata.cli_names
+    )
 
 
 def validate(ir: IRTranslation) -> ProgramValidationResponse:
