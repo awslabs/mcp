@@ -268,40 +268,15 @@ async def test_get_access_analyzer_findings_error(
     mock_ctx, mock_boto3_session, mock_accessanalyzer_client
 ):
     """Test the get_access_analyzer_findings function when an error occurs."""
-    # Set up mock_boto3_session to return mock_accessanalyzer_client
-    mock_boto3_session.client.return_value = mock_accessanalyzer_client
+    mock_accessanalyzer_client.list_findings.side_effect = Exception("API Error")
 
-    # Mock check_access_analyzer to return enabled
-    with mock.patch(
-        "awslabs.well_architected_security_mcp_server.util.security_services.check_access_analyzer"
-    ) as mock_check:
-        mock_check.return_value = {
-            "enabled": True,
-            "analyzers": [
-                {
-                    "arn": "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/account-analyzer",
-                    "name": "account-analyzer",
-                    "status": "ACTIVE",
-                }
-            ],
-        }
+    result = await get_access_analyzer_findings("us-east-1", mock_boto3_session, mock_ctx)
 
-        # Mock list_findings to raise an exception
-        mock_accessanalyzer_client.list_findings = mock.MagicMock(
-            side_effect=Exception("API Error")
-        )
-
-        # Call the function
-        result = await get_access_analyzer_findings("us-east-1", mock_boto3_session, mock_ctx)
-
-        # Verify the result
-        assert result["enabled"] is True
-        assert "error" in result
-        assert "API Error" in result["error"]
-        assert len(result["findings"]) == 0
-        assert "message" in result
-        assert "Error getting IAM Access Analyzer findings" in result["message"]
-        mock_ctx.error.assert_called_once()
+    assert result["enabled"] is True
+    assert "API Error" in result["error"]
+    assert len(result["findings"]) == 0
+    assert "Error getting IAM Access Analyzer findings" in result["message"]
+    mock_ctx.error.assert_called_once()
 
 
 @pytest.mark.asyncio

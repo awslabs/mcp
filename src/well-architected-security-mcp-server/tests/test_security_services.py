@@ -843,48 +843,26 @@ async def test_get_access_analyzer_findings_success(
     mock_ctx, mock_boto3_session, mock_accessanalyzer_client
 ):
     """Test the get_access_analyzer_findings function when Access Analyzer is enabled."""
-    # Set up mock_boto3_session to return mock_accessanalyzer_client
-    mock_boto3_session.client.return_value = mock_accessanalyzer_client
+    result = await get_access_analyzer_findings("us-east-1", mock_boto3_session, mock_ctx)
 
-    # Mock check_access_analyzer to return enabled
-    with mock.patch(
-        "awslabs.well_architected_security_mcp_server.util.security_services.check_access_analyzer"
-    ) as mock_check:
-        mock_check.return_value = {
-            "enabled": True,
-            "analyzers": [
-                {
-                    "arn": "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/account-analyzer",
-                    "name": "account-analyzer",
-                    "status": "ACTIVE",
-                }
-            ],
-        }
-
-        result = await get_access_analyzer_findings("us-east-1", mock_boto3_session, mock_ctx)
-
-        assert result["enabled"] is True
-        assert len(result["findings"]) == 1
-        assert "summary" in result
-        assert "message" in result
-        assert "Retrieved 1 IAM Access Analyzer findings" in result["message"]
+    assert result["enabled"] is True
+    assert len(result["findings"]) == 1
+    assert result["summary"]["resource_type_counts"] == {"AWS::S3::Bucket": 1}
+    assert "Retrieved 1 external IAM Access Analyzer findings" in result["message"]
 
 
 @pytest.mark.asyncio
-async def test_get_access_analyzer_findings_not_enabled(mock_ctx, mock_boto3_session):
+async def test_get_access_analyzer_findings_not_enabled(
+    mock_ctx, mock_boto3_session, mock_accessanalyzer_client
+):
     """Test the get_access_analyzer_findings function when Access Analyzer is not enabled."""
-    # Mock check_access_analyzer to return not enabled
-    with mock.patch(
-        "awslabs.well_architected_security_mcp_server.util.security_services.check_access_analyzer"
-    ) as mock_check:
-        mock_check.return_value = {"enabled": False}
+    mock_accessanalyzer_client.list_analyzers.return_value = {"analyzers": []}
 
-        result = await get_access_analyzer_findings("us-east-1", mock_boto3_session, mock_ctx)
+    result = await get_access_analyzer_findings("us-east-1", mock_boto3_session, mock_ctx)
 
-        assert result["enabled"] is False
-        assert len(result["findings"]) == 0
-        assert "message" in result
-        assert "IAM Access Analyzer is not enabled" in result["message"]
+    assert result["enabled"] is False
+    assert len(result["findings"]) == 0
+    assert "IAM Access Analyzer is not enabled" in result["message"]
 
 
 @pytest.mark.asyncio

@@ -14,13 +14,19 @@
 
 """Tests for the get_security_findings function in server.py."""
 
+import asyncio
+import json
 from unittest import mock
 
 import pytest
+from mcp import ClientSession
+from mcp.shared.memory import create_client_server_memory_streams
+from mcp.types import TextContent
 
 from awslabs.well_architected_security_mcp_server.server import (
     context_storage,
     get_security_findings,
+    mcp,
 )
 
 
@@ -670,3 +676,47 @@ async def test_get_security_findings_updates_context_when_service_disabled(
                 ]
                 is False
             )
+
+
+@pytest.mark.asyncio
+async def test_security_findings_limit_validation_is_service_specific(
+    mock_boto3_session, mock_support_client
+):
+    """Paged services reject invalid budgets, without changing Trusted Advisor's legacy cap."""
+    lowlevel = mcp._lowlevel_server
+    async with create_client_server_memory_streams() as (client_streams, server_streams):
+        task = asyncio.create_task(
+            lowlevel.run(*server_streams, lowlevel.create_initialization_options())
+        )
+        try:
+            with mock.patch("boto3.Session", return_value=mock_boto3_session) as ctor:
+                async with ClientSession(*client_streams) as client:
+                    await client.initialize()
+                    args = {"region": "us-east-1", "check_enabled": False, "severity_filter": None}
+                    for service in (
+                        "guardduty",
+                        "securityhub",
+                        "inspector",
+                        "accessanalyzer",
+                        "macie",
+                    ):
+                        for invalid in (0, -1):
+                            reply = await client.call_tool(
+                                "GetSecurityFindings",
+                                {**args, "service": service, "max_findings": invalid},
+                            )
+                            assert reply.is_error
+                    ctor.assert_not_called()
+                    reply = await client.call_tool(
+                        "GetSecurityFindings",
+                        {**args, "service": "trustedadvisor", "max_findings": 0},
+                    )
+                    assert not reply.is_error
+                    assert isinstance(reply.content[0], TextContent)
+                    result = json.loads(reply.content[0].text)
+                    assert result["enabled"] and result["findings"] == []
+                    assert result["summary"]["total_count"] == 0
+                    mock_support_client.describe_trusted_advisor_check_result.assert_not_called()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

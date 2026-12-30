@@ -346,7 +346,13 @@ async def get_security_findings(
     - service: The security service findings were retrieved from
     - enabled: Whether the service is enabled in the specified region
     - findings: List of findings from the service (if service is enabled)
-    - summary: Summary statistics about the findings (if service is enabled)
+    - summary: Statistics for the findings returned, not the account-wide total.
+    - max_findings must be at least 1 for paged services.
+    - truncated: For GuardDuty, Security Hub, Inspector, external IAM Access Analyzer,
+      and Macie, true if retrieval stopped at max_findings with work remaining.
+    - next_token: Native AWS token when the last page has one. For Access Analyzer,
+      next_analyzer_arn identifies its scope, or the next unqueried analyzer when there
+      is no token. These are service-level continuations, not inputs to this tool.
     - message: Status message or error information
 
     ## AWS permissions required
@@ -373,6 +379,10 @@ async def get_security_findings(
                 f"Unsupported security service: {service}. "
                 + "Supported services are: guardduty, securityhub, inspector, accessanalyzer, trustedadvisor, macie"
             )
+
+        # Trusted Advisor retains its existing unpaged limit behavior.
+        if service_name != "trustedadvisor" and max_findings < 1:
+            raise ValueError("max_findings must be at least 1")
 
         # Get context key for security services data
         context_key = f"security_services_{region}"
@@ -470,7 +480,9 @@ async def get_security_findings(
             )
         elif service_name == "accessanalyzer":
             print(f"Retrieving IAM Access Analyzer findings from {region}...")
-            result = await get_access_analyzer_findings(region, session, ctx)
+            result = await get_access_analyzer_findings(
+                region, session, ctx, max_findings=max_findings
+            )
         elif service_name == "trustedadvisor":
             print("Retrieving Trusted Advisor security checks with Error/Warning status...")
             # For Trusted Advisor, we'll focus on security category checks
@@ -792,7 +804,10 @@ Review the results to see which services are enabled:
 ```python
 enabled_services = []
 for service, status in result['service_statuses'].items():
-    if status.get('enabled', False):
+    if 'error' in status:
+        error = status['error'] or status.get('message') or 'Unknown error'
+        print(f"Could not check {service} status: {error}")
+    elif status.get('enabled', False):
         enabled_services.append(service)
         print(f"✅ {service} is enabled")
     else:
@@ -817,15 +832,18 @@ for service in enabled_services:
         }
     )
 
-    # Process the findings
-    if findings.get('findings'):
-        print(f"Found {len(findings['findings'])} {service} findings")
-        # Analyze findings here
+    if 'error' in findings:
+        error = findings['error'] or findings.get('message') or 'Unknown error'
+        print(f"Could not retrieve {service} findings: {error}")
+        continue
+    print(findings.get('message') or f"Returned {len(findings.get('findings', []))} {service} findings")
+    if findings.get('truncated'):
+        print("Partial result: increase max_findings to retrieve more.")
 ```
 
 ## Step 4: Summarize Security Posture
 
-After retrieving findings from all enabled services, summarize the security posture:
+Summarize only the returned findings. Identify partial results and retrieval errors; neither establishes the total number of findings in that service:
 
 ```python
 total_findings = 0

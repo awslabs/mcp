@@ -153,6 +153,7 @@ These operational tools help you monitor and manage your AWS security posture ag
   - Collects operational security findings from Security Hub, GuardDuty, and Inspector
   - Filters findings for operational prioritization by severity, resource type, or service
   - Provides operational context and cost-effective remediation guidance
+  - For GuardDuty, Security Hub, Inspector, Macie, and external IAM Access Analyzer findings, `max_findings` must be at least 1 and `summary.total_count` counts the returned findings. If `truncated` is true, increase `max_findings` to retrieve more. A `next_token`, when present, is an AWS service token for the same query, not an input to this tool. For Access Analyzer, `next_analyzer_arn` identifies the analyzer to continue querying.
 
 - **GetResourceComplianceStatus**: Operational compliance monitoring
   - Monitors resources against security standards for operational compliance
