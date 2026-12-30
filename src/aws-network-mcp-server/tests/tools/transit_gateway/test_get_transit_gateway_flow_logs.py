@@ -82,14 +82,15 @@ class TestGetTgwFlowLogs:
         assert log_entry['dstport'] == '80'
         assert log_entry['log_status'] == 'OK'
 
+    @pytest.mark.parametrize('response', [{'FlowLogs': None}, {'FlowLogs': []}, {}])
     @patch(
         'awslabs.aws_network_mcp_server.tools.transit_gateway.get_transit_gateway_flow_logs.get_aws_client'
     )
-    async def test_no_flow_logs(self, mock_get_client):
+    async def test_no_flow_logs(self, mock_get_client, response):
         """Test when no flow logs exist."""
         mock_ec2 = MagicMock()
         mock_get_client.return_value = mock_ec2
-        mock_ec2.describe_flow_logs.return_value = {'FlowLogs': None}
+        mock_ec2.describe_flow_logs.return_value = response
 
         with pytest.raises(ToolError, match='There are no flow logs for the Transit Gateway'):
             await get_tgw_flow_logs('tgw-12345678')

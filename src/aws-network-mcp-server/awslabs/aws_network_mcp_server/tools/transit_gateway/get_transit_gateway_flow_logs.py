@@ -132,7 +132,7 @@ async def get_tgw_flow_logs(
             ]
         )
 
-        if response.get('FlowLogs') is None:
+        if not response.get('FlowLogs'):
             raise ToolError(
                 f'There are no flow logs for the Transit Gateway {tgw_id}. VALIDATE PARAMETERS BEFORE CONTINUING.'
             )
