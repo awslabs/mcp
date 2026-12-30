@@ -87,11 +87,12 @@ class TestGetVpcFlowLogs:
         assert result[0]['srcaddr'] == '10.0.1.5'
         assert result[0]['action'] == 'ACCEPT'
 
+    @pytest.mark.parametrize('response', [{'FlowLogs': None}, {'FlowLogs': []}, {}])
     @patch.object(vpc_flow_module, 'get_aws_client')
-    async def test_no_flow_logs_configured(self, mock_get_client, mock_ec2_client):
+    async def test_no_flow_logs_configured(self, mock_get_client, mock_ec2_client, response):
         """Test error when no flow logs are configured."""
         mock_get_client.return_value = mock_ec2_client
-        mock_ec2_client.describe_flow_logs.return_value = {'FlowLogs': None}
+        mock_ec2_client.describe_flow_logs.return_value = response
 
         with pytest.raises(ToolError, match='There are no flow logs for the VPC'):
             await vpc_flow_module.get_vpc_flow_logs(vpc_id='vpc-12345', region='us-east-1')

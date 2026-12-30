@@ -141,7 +141,7 @@ async def get_vpc_flow_logs(
             ]
         )
 
-        if response.get('FlowLogs') is None:
+        if not response.get('FlowLogs'):
             raise ToolError(
                 f'There are no flow logs for the VPC {vpc_id}. VALIDATE PARAMETERS BEFORE CONTINUING.'
             )
