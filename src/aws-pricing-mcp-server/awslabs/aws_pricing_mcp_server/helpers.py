@@ -173,9 +173,14 @@ class CostAnalysisHelper:
             if isinstance(price_list, list) and price_list:
                 # Process the first few price list items
                 for i, price_item in enumerate(price_list[:5]):
-                    if isinstance(price_item, str):
+                    # get_pricing returns decoded records; also accept the original AWS JSON strings.
+                    if isinstance(price_item, (dict, str)):
                         try:
-                            price_data = json.loads(price_item)
+                            price_data = (
+                                json.loads(price_item)
+                                if isinstance(price_item, str)
+                                else price_item
+                            )
                             product = price_data.get('product', {})
 
                             # Extract service description if not already set
@@ -193,8 +198,12 @@ class CostAnalysisHelper:
                             if 'terms' in price_data:
                                 terms = price_data['terms']
                                 for term_type, term_values in terms.items():
-                                    for _, price_dimensions in term_values.items():
-                                        for _, dimension in price_dimensions.items():
+                                    # output_options replaces excluded term types with a placeholder string.
+                                    if not isinstance(term_values, dict):
+                                        continue
+                                    for offer in term_values.values():
+                                        price_dimensions = offer.get('priceDimensions', {})
+                                        for dimension in price_dimensions.values():
                                             if 'pricePerUnit' in dimension and 'unit' in dimension:
                                                 unit = dimension['unit']
                                                 price = dimension.get('pricePerUnit', {}).get(
