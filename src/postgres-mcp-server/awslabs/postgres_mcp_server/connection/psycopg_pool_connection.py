@@ -30,7 +30,11 @@ from awslabs.postgres_mcp_server.named_params import to_psycopg_placeholders
 from botocore.config import Config
 from datetime import datetime, timedelta
 from loguru import logger
+from psycopg import AsyncConnection, DataError
+from psycopg.abc import AdaptContext, Buffer
+from psycopg.adapt import AdaptersMap, Loader
 from psycopg.conninfo import make_conninfo
+from psycopg.pq import Format
 from psycopg_pool import AsyncConnectionPool
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -210,6 +214,59 @@ def _tls_remediation_hint(exc: BaseException, sslmode: str) -> Optional[str]:
         )
 
     return None
+
+
+_TEMPORAL_FALLBACK_TYPES = (
+    'date',
+    'time',
+    'timetz',
+    'timestamp',
+    'timestamptz',
+    'interval',
+)
+
+
+def _wrap_temporal_loader(base_loader_cls: type[Any]) -> type[Loader]:
+    """Create a text loader falling back to raw UTF-8 text on psycopg DataError.
+
+    PostgreSQL accepts temporal values outside Python's ``datetime``/``timedelta``
+    ranges (such as ``infinity``, ``-infinity``, BC dates, ``24:00:00``, and huge
+    intervals). ``psycopg``'s built-in loaders raise ``DataError`` during row fetch,
+    which aborts the entire query before ``execute_query`` converts values to text.
+    """
+
+    class _TemporalFallbackLoader(Loader):
+        _is_temporal_fallback = True
+
+        def __init__(self, oid: int, context: Optional[AdaptContext] = None) -> None:
+            super().__init__(oid, context)
+            self._inner = base_loader_cls(oid, context)
+
+        def load(self, data: Buffer) -> Any:
+            try:
+                return self._inner.load(data)
+            except DataError:
+                return bytes(data).decode('utf-8', errors='replace')
+
+    _TemporalFallbackLoader.__name__ = f'Fallback{base_loader_cls.__name__}'
+    return _TemporalFallbackLoader
+
+
+def _register_temporal_fallback_loaders(adapters: AdaptersMap) -> None:
+    """Register out-of-range temporal fallback loaders on a connection adapter map."""
+    for pg_type in _TEMPORAL_FALLBACK_TYPES:
+        type_info = adapters.types.get(pg_type)
+        if type_info is None:
+            continue
+        base_loader_cls = adapters.get_loader(type_info.oid, Format.TEXT)
+        if base_loader_cls is None or getattr(base_loader_cls, '_is_temporal_fallback', False):
+            continue
+        adapters.register_loader(pg_type, _wrap_temporal_loader(base_loader_cls))
+
+
+async def _configure_connection(conn: AsyncConnection[Any]) -> None:
+    """Configure each pooled psycopg connection before it serves queries."""
+    _register_temporal_fallback_loaders(conn.adapters)
 
 
 def get_credentials_from_secret(
@@ -556,7 +613,11 @@ class PsycopgPoolConnection(AbstractDBConnection):
             self.conninfo = self._build_conninfo(password)
             self._log_tls_posture()
             self.pool = AsyncConnectionPool(
-                self.conninfo, min_size=self.min_size, max_size=self.max_size, open=False
+                self.conninfo,
+                min_size=self.min_size,
+                max_size=self.max_size,
+                open=False,
+                configure=_configure_connection,
             )
 
             # wait up to 30 seconds to fill the pool with connections
