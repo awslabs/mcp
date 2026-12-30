@@ -622,12 +622,30 @@ def test_validate_endpoint_valid_loopback(endpoint):
         ('https://google.com', 'Could not resolve endpoint'),
         ('example.com', 'Could not resolve endpoint'),
         ('::1:8080', 'Invalid endpoint or port'),  # IPv6 without brackets
+        # urlparse sees 127.0.0.1, but urllib3 (botocore's HTTP client) connects to 10.0.0.5
+        ('http://10.0.0.5:8080\\@127.0.0.1:9001/', 'not a loopback address: 10.0.0.5'),
+        ('http://10.0.0.5\\@127.0.0.1/', 'not a loopback address: 10.0.0.5'),
     ],
 )
 def test_validate_endpoint_invalid(endpoint, expected_error):
     """Test that invalid endpoints raise appropriate ValueError."""
     with pytest.raises(ValueError, match=expected_error):
         _validate_endpoint(endpoint)
+
+
+@pytest.mark.parametrize(
+    'command',
+    [
+        'aws dlm create-default-role',
+        'aws emr create-default-roles',
+        'aws emr-containers update-role-trust-policy --cluster-name c --namespace n --role-name r',
+    ],
+)
+def test_iam_endpoint_must_be_loopback(command):
+    """Test that the customization-only --iam-endpoint goes through the loopback check."""
+    with pytest.raises(ValueError, match='not a loopback address'):
+        parse(f'{command} --iam-endpoint http://10.0.0.5:8080/')
+    assert parse(f'{command} --iam-endpoint http://127.0.0.1:8080/')
 
 
 def test_validate_endpoint_empty_string():
