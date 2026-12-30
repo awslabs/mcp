@@ -210,3 +210,23 @@ async def test_description_names_no_nonexistent_tool():
     description = ' '.join((tool.description or '').split())
     assert 'cost_explorer_sql' not in description
     assert '`data.data_stored: true` and names the table in `data.table_name`' in description
+
+
+@pytest.mark.asyncio
+async def test_query_text_is_not_logged(call_tool_with_logs, monkeypatch, tmp_path):
+    """A successful query is logged by operation name, not by its text."""
+    monkeypatch.setattr(
+        'awslabs.billing_cost_management_mcp_server.utilities.sql_utils._SESSION_DB_PATH',
+        str(tmp_path / 'session.db'),
+    )
+
+    result, client_logs, loguru_logs = await call_tool_with_logs(
+        unified_sql_server, 'session-sql', {'query': "SELECT 'marker-value' AS marker_column"}
+    )
+
+    assert result['status'] == 'success'
+    assert result['results'] == [{'marker_column': 'marker-value'}]
+    text = '\n'.join(client_logs + loguru_logs)
+    assert 'marker' not in text
+    assert 'SELECT' not in text
+    assert 'Executing SQL query' in client_logs

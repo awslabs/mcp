@@ -18,6 +18,8 @@ import asyncio
 import os
 import pytest
 import sys
+from fastmcp import Client
+from loguru import logger
 
 
 # Add the parent directory to the Python path
@@ -51,3 +53,30 @@ def event_loop():
     loop = asyncio.get_event_loop_policy().new_event_loop()
     yield loop
     loop.close()
+
+
+@pytest.fixture
+def call_tool_with_logs():
+    """Call a tool through an MCP client and collect the log messages it produces.
+
+    Returns the structured result, the MCP client log messages and the loguru messages.
+    """
+
+    async def call(server, tool, arguments):
+        client_logs: list[str] = []
+        loguru_logs: list[str] = []
+
+        async def collect_client_log(message):
+            client_logs.append(message.data['msg'])
+
+        sink_id = logger.add(
+            lambda message: loguru_logs.append(message.record['message']), level='TRACE'
+        )
+        try:
+            async with Client(server, log_handler=collect_client_log) as client:
+                result = await client.call_tool(tool, arguments)
+        finally:
+            logger.remove(sink_id)
+        return result.structured_content, client_logs, loguru_logs
+
+    return call

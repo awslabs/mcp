@@ -2891,3 +2891,27 @@ class TestStatusFilterValidation:
         assert tool is not None
         text = ' '.join(tool.parameters['properties']['status_filter']['description'].split())
         assert 'UPDATING, VALID, INVALID, ACTION_NEEDED' in text
+
+
+@pytest.mark.asyncio
+async def test_workload_estimate_request_log_has_names_only(
+    call_tool_with_logs, mock_bcm_pricing_calculator_client
+):
+    """The request log lists the parameter names; the values go to AWS only."""
+    client = mock_bcm_pricing_calculator_client
+
+    with patch(
+        'awslabs.billing_cost_management_mcp_server.tools.bcm_pricing_calculator_tools'
+        '.create_aws_client',
+        return_value=client,
+    ):
+        result, client_logs, _ = await call_tool_with_logs(
+            bcm_pricing_calculator_server,
+            'bcm-pricing-calc',
+            {'operation': 'get_workload_estimate', 'identifier': 'marker-id'},
+        )
+
+    assert result['status'] == 'success'
+    client.get_workload_estimate.assert_called_once_with(identifier='marker-id')
+    request_logs = [line for line in client_logs if line.startswith('Making API call')]
+    assert request_logs == ["Making API call with parameters: ['identifier']"]

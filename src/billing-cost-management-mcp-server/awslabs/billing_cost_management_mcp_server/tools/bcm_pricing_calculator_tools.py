@@ -737,9 +737,7 @@ async def get_workload_estimate(
         # Build request parameters
         request_params: Dict[str, Any] = {'identifier': identifier}
 
-        await ctx.info(
-            f'Making API call with parameters: {json.dumps(request_params, default=str)}'
-        )
+        await ctx.info(f'Making API call with parameters: {sorted(request_params)}')
 
         # Call the API
         response = bcm_client.get_workload_estimate(**request_params)
