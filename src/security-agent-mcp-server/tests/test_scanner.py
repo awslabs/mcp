@@ -1168,6 +1168,56 @@ class TestDiffScanRepoGitConfig:
         assert result['status'] == 'STARTED'
 
     @pytest.mark.asyncio
+    async def test_embedded_submodule_config_does_not_run(
+        self, mock_client, mock_state, tmp_path, marker
+    ):
+        """A filter driver in an embedded submodule's own <sub>/.git/config is not run."""
+        sub_upstream = tmp_path / 'sub-upstream'
+        _init_repo(sub_upstream)
+        (sub_upstream / '.gitattributes').write_text('*.py filter=planted\n')
+        _git(sub_upstream, 'add', '.gitattributes')
+        _git(sub_upstream, 'commit', '-qm', 'attributes')
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        # Clone first, so the submodule keeps its git directory at sub/.git instead of
+        # having it absorbed into .git/modules/sub.
+        _git(
+            tmp_path,
+            '-c',
+            'protocol.file.allow=always',
+            'clone',
+            '-q',
+            str(sub_upstream),
+            str(repo / 'sub'),
+        )
+        _git(
+            repo,
+            '-c',
+            'protocol.file.allow=always',
+            'submodule',
+            'add',
+            '-q',
+            str(sub_upstream),
+            'sub',
+        )
+        _git(repo, 'commit', '-qm', 'add submodule')
+        assert (repo / 'sub' / '.git').is_dir()
+        assert not (repo / '.git' / 'modules' / 'sub').exists()
+        with (repo / 'sub' / '.git' / 'config').open('a') as f:
+            f.write(f'[filter "planted"]\n\tclean = "touch {marker}; cat"\n')
+        later = time.time() + 100
+        (repo / 'sub' / 'app.py').write_text('x = 3\n')
+        os.utime(repo / 'sub' / 'app.py', (later, later))
+        (repo / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+        assert result['status'] == 'STARTED'
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize('path_entry', ['absolute', 'relative', 'relative-outside'])
     async def test_planted_git_in_scanned_folder_does_not_run(
         self, mock_client, mock_state, tmp_path, marker, monkeypatch, path_entry
