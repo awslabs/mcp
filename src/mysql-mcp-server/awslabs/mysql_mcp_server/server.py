@@ -865,6 +865,35 @@ def internal_connect_to_database(
     return (db_connection, llm_response)
 
 
+async def _validate_connection(
+    db_connection: AbstractDBConnection,
+    connection_method: ConnectionMethod,
+    cluster_identifier: str,
+    db_endpoint: str,
+    database: str,
+) -> Any:
+    """Run the startup self-test, then close the connection on the same loop.
+
+    The self-test runs under its own ``asyncio.run()`` and ``mcp.run()`` serves
+    on a new loop. Closing here lets a pooled connection wait for its sockets
+    to close on the loop that opened them; the pool is recreated on first use.
+    """
+    try:
+        return await run_query(
+            'SELECT 1',
+            DummyCtx(),
+            connection_method,
+            cluster_identifier,
+            db_endpoint,
+            database,
+        )
+    finally:
+        try:
+            await db_connection.close()
+        except Exception as e:
+            logger.warning(f'Failed to close the connection after the startup self-test: {e}')
+
+
 def main():
     """Main entry point for the MCP server application.
 
@@ -953,11 +982,9 @@ def main():
             )
 
             if db_connection:
-                ctx = DummyCtx()
                 response = asyncio.run(
-                    run_query(
-                        'SELECT 1',
-                        ctx,
+                    _validate_connection(
+                        db_connection,
                         ConnectionMethod[args.connection_method],
                         cluster_identifier,
                         args.db_endpoint,
