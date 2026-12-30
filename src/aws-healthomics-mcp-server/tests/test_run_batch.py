@@ -82,20 +82,19 @@ def sample_get_batch_response():
             'outputUri': 's3://output-bucket/results/',
         },
         'submissionSummary': {
-            'successCount': 45,
-            'failedCount': 2,
-            'pendingCount': 3,
+            'successfulStartSubmissionCount': 45,
+            'failedStartSubmissionCount': 2,
+            'pendingStartSubmissionCount': 3,
         },
         'runSummary': {
-            'pendingCount': 5,
-            'runningCount': 20,
-            'completedCount': 20,
-            'failedCount': 3,
-            'cancelledCount': 2,
+            'pendingRunCount': 5,
+            'runningRunCount': 20,
+            'completedRunCount': 20,
+            'failedRunCount': 3,
+            'cancelledRunCount': 2,
         },
         'creationTime': datetime(2024, 1, 15, 10, 30, 0, tzinfo=timezone.utc),
-        'startTime': datetime(2024, 1, 15, 10, 31, 0, tzinfo=timezone.utc),
-        'stopTime': None,
+        'submittedTime': datetime(2024, 1, 15, 10, 31, 0, tzinfo=timezone.utc),
         'tags': {'env': 'test'},
     }
 
@@ -116,22 +115,20 @@ def sample_get_batch_failed_response():
             'outputUri': 's3://output-bucket/results/',
         },
         'submissionSummary': {
-            'successCount': 0,
-            'failedCount': 10,
-            'pendingCount': 0,
+            'successfulStartSubmissionCount': 0,
+            'failedStartSubmissionCount': 10,
+            'pendingStartSubmissionCount': 0,
         },
         'runSummary': {
-            'pendingCount': 0,
-            'runningCount': 0,
-            'completedCount': 0,
-            'failedCount': 0,
-            'cancelledCount': 0,
+            'pendingRunCount': 0,
+            'runningRunCount': 0,
+            'completedRunCount': 0,
+            'failedRunCount': 0,
+            'cancelledRunCount': 0,
         },
         'creationTime': datetime(2024, 1, 15, 10, 30, 0, tzinfo=timezone.utc),
-        'startTime': None,
-        'stopTime': datetime(2024, 1, 15, 10, 32, 0, tzinfo=timezone.utc),
+        'failedTime': datetime(2024, 1, 15, 10, 32, 0, tzinfo=timezone.utc),
         'failureReason': 'Invalid workflow configuration',
-        'tags': None,
     }
 
 
@@ -142,21 +139,19 @@ def sample_list_batches_response():
         'items': [
             {
                 'id': 'batch-001',
-                'arn': 'arn:aws:omics:us-east-1:123456789012:batch/batch-001',
                 'name': 'batch-one',
                 'status': 'PROCESSED',
-                'creationTime': datetime(2024, 1, 10, 8, 0, 0, tzinfo=timezone.utc),
-                'startTime': datetime(2024, 1, 10, 8, 5, 0, tzinfo=timezone.utc),
-                'stopTime': datetime(2024, 1, 10, 12, 0, 0, tzinfo=timezone.utc),
+                'createdAt': datetime(2024, 1, 10, 8, 0, 0, tzinfo=timezone.utc),
+                'totalRuns': 10,
+                'workflowId': 'workflow-123',
             },
             {
                 'id': 'batch-002',
-                'arn': 'arn:aws:omics:us-east-1:123456789012:batch/batch-002',
                 'name': 'batch-two',
                 'status': 'INPROGRESS',
-                'creationTime': datetime(2024, 1, 15, 9, 0, 0, tzinfo=timezone.utc),
-                'startTime': datetime(2024, 1, 15, 9, 2, 0, tzinfo=timezone.utc),
-                'stopTime': None,
+                'createdAt': datetime(2024, 1, 15, 9, 0, 0, tzinfo=timezone.utc),
+                'totalRuns': 50,
+                'workflowId': 'workflow-456',
             },
         ],
         'nextToken': 'token-abc123',
@@ -167,7 +162,7 @@ def sample_list_batches_response():
 def sample_list_runs_in_batch_response():
     """Sample ListRunsInBatch API response."""
     return {
-        'items': [
+        'runs': [
             {
                 'runSettingId': 'sample-001',
                 'runId': 'run-001',
@@ -802,7 +797,7 @@ class TestGetBatch:
                 batch_id='batch-12345678',
             )
 
-        mock_client.get_batch.assert_called_once_with(id='batch-12345678')
+        mock_client.get_batch.assert_called_once_with(batchId='batch-12345678')
 
         assert result['id'] == 'batch-12345678'
         assert result['arn'] == 'arn:aws:omics:us-east-1:123456789012:batch/batch-12345678'
@@ -817,8 +812,9 @@ class TestGetBatch:
 
         # Verify datetime conversion
         assert result['creationTime'] == '2024-01-15T10:30:00+00:00'
-        assert result['startTime'] == '2024-01-15T10:31:00+00:00'
-        assert result['stopTime'] is None
+        assert result['submittedTime'] == '2024-01-15T10:31:00+00:00'
+        assert result['processedTime'] is None
+        assert result['failedTime'] is None
 
     @pytest.mark.asyncio
     async def test_failure_reason_included_for_failed_batch(
@@ -848,8 +844,9 @@ class TestGetBatch:
         mock_client = MagicMock()
 
         creation_time = datetime(2024, 3, 20, 15, 45, 30, tzinfo=timezone.utc)
-        start_time = datetime(2024, 3, 20, 15, 46, 0, tzinfo=timezone.utc)
-        stop_time = datetime(2024, 3, 20, 18, 30, 0, tzinfo=timezone.utc)
+        submitted_time = datetime(2024, 3, 20, 15, 46, 0, tzinfo=timezone.utc)
+        processed_time = datetime(2024, 3, 20, 18, 30, 0, tzinfo=timezone.utc)
+        failed_time = datetime(2024, 3, 20, 18, 31, 0, tzinfo=timezone.utc)
 
         mock_client.get_batch.return_value = {
             'id': 'batch-123',
@@ -862,8 +859,9 @@ class TestGetBatch:
             'submissionSummary': {},
             'runSummary': {},
             'creationTime': creation_time,
-            'startTime': start_time,
-            'stopTime': stop_time,
+            'submittedTime': submitted_time,
+            'processedTime': processed_time,
+            'failedTime': failed_time,
             'tags': None,
         }
 
@@ -874,11 +872,13 @@ class TestGetBatch:
             result = await get_batch_wrapper.call(ctx=mock_ctx, batch_id='batch-123')
 
         assert isinstance(result['creationTime'], str)
-        assert isinstance(result['startTime'], str)
-        assert isinstance(result['stopTime'], str)
+        assert isinstance(result['submittedTime'], str)
+        assert isinstance(result['processedTime'], str)
+        assert isinstance(result['failedTime'], str)
         assert result['creationTime'] == creation_time.isoformat()
-        assert result['startTime'] == start_time.isoformat()
-        assert result['stopTime'] == stop_time.isoformat()
+        assert result['submittedTime'] == submitted_time.isoformat()
+        assert result['processedTime'] == processed_time.isoformat()
+        assert result['failedTime'] == failed_time.isoformat()
 
     @pytest.mark.asyncio
     async def test_api_error_handling(self):
@@ -955,7 +955,7 @@ class TestListBatches:
         assert call_kwargs['status'] == 'INPROGRESS'
         assert call_kwargs['name'] == 'batch'
         assert call_kwargs['runGroupId'] == 'rg-123'
-        assert call_kwargs['maxResults'] == 50
+        assert call_kwargs['maxItems'] == 50
 
         assert len(result['batches']) == 2
         assert result['nextToken'] == 'token-abc123'
@@ -1037,8 +1037,10 @@ class TestListBatches:
 
         # Check first batch datetime conversion
         batch_one = result['batches'][0]
-        assert isinstance(batch_one['creationTime'], str)
-        assert batch_one['creationTime'] == '2024-01-10T08:00:00+00:00'
+        assert isinstance(batch_one['createdAt'], str)
+        assert batch_one['createdAt'] == '2024-01-10T08:00:00+00:00'
+        assert batch_one['totalRuns'] == 10
+        assert batch_one['workflowId'] == 'workflow-123'
 
     @pytest.mark.asyncio
     async def test_api_error_handling(self):
@@ -1129,11 +1131,11 @@ class TestListRunsInBatch:
             )
 
         call_kwargs = mock_client.list_runs_in_batch.call_args[1]
-        assert call_kwargs['id'] == 'batch-123'
+        assert call_kwargs['batchId'] == 'batch-123'
         assert call_kwargs['submissionStatus'] == 'SUCCESS'
         assert call_kwargs['runSettingId'] == 'sample-001'
         assert call_kwargs['runId'] == 'run-001'
-        assert call_kwargs['maxResults'] == 25
+        assert call_kwargs['maxItems'] == 25
 
         assert len(result['runs']) == 3
         assert result['nextToken'] == 'runs-token-xyz'
@@ -1249,7 +1251,7 @@ class TestListRunsInBatch:
         """Test all valid submission status values are accepted."""
         mock_ctx = AsyncMock()
         mock_client = MagicMock()
-        mock_client.list_runs_in_batch.return_value = {'items': []}
+        mock_client.list_runs_in_batch.return_value = {'runs': []}
 
         for status in SUBMISSION_STATUSES:
             with patch(
@@ -1310,7 +1312,7 @@ class TestCancelRunBatch:
                 batch_id='batch-123',
             )
 
-        mock_client.cancel_run_batch.assert_called_once_with(id='batch-123')
+        mock_client.cancel_run_batch.assert_called_once_with(batchId='batch-123')
         assert result['batchId'] == 'batch-123'
         assert result['status'] == 'cancelling'
 
@@ -1415,7 +1417,7 @@ class TestDeleteRunBatch:
                 batch_id='batch-456',
             )
 
-        mock_client.delete_run_batch.assert_called_once_with(id='batch-456')
+        mock_client.delete_run_batch.assert_called_once_with(batchId='batch-456')
         assert result['batchId'] == 'batch-456'
         assert result['status'] == 'deleting'
 
@@ -1520,7 +1522,7 @@ class TestDeleteBatch:
                 batch_id='batch-789',
             )
 
-        mock_client.delete_batch.assert_called_once_with(id='batch-789')
+        mock_client.delete_batch.assert_called_once_with(batchId='batch-789')
         assert result['batchId'] == 'batch-789'
         assert result['status'] == 'deleted'
 
@@ -2014,3 +2016,93 @@ def test_start_run_batch_scratch_storage_mode_parameter_description():
     assert 'shared scratch storage' in description.lower()
     # Documents that the MCP server default is LOCAL.
     assert 'default' in description.lower()
+
+
+# --- botocore model tests for the batch tools other than StartAHORunBatch ---
+
+
+def _omics_operation_model(operation_name):
+    import botocore.session
+
+    return (
+        botocore.session.get_session().get_service_model('omics').operation_model(operation_name)
+    )
+
+
+def _validation_errors(value, shape):
+    from botocore.validate import ParamValidator
+
+    report = ParamValidator().validate(value, shape)
+    return report.generate_report() if report.has_errors() else ''
+
+
+class TestBatchToolsMatchBotocoreModel:
+    """The batch tools send requests and read responses in the shapes of the omics model."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'wrapper, method, operation, kwargs',
+        [
+            (get_batch_wrapper, 'get_batch', 'GetBatch', {'batch_id': 'batch-123'}),
+            (
+                list_batches_wrapper,
+                'list_batch',
+                'ListBatch',
+                {
+                    'status': 'PROCESSED',
+                    'name': 'batch',
+                    'run_group_id': 'rg-123',
+                    'max_results': 10,
+                    'next_token': 'token-1',
+                },
+            ),
+            (
+                list_runs_in_batch_wrapper,
+                'list_runs_in_batch',
+                'ListRunsInBatch',
+                {
+                    'batch_id': 'batch-123',
+                    'submission_status': 'SUCCESS',
+                    'run_setting_id': 'sample-001',
+                    'run_id': 'run-001',
+                    'max_results': 10,
+                    'next_token': 'token-1',
+                },
+            ),
+            (cancel_run_batch_wrapper, 'cancel_run_batch', 'CancelRunBatch', {'batch_id': 'b-1'}),
+            (delete_run_batch_wrapper, 'delete_run_batch', 'DeleteRunBatch', {'batch_id': 'b-1'}),
+            (delete_batch_wrapper, 'delete_batch', 'DeleteBatch', {'batch_id': 'b-1'}),
+        ],
+    )
+    async def test_request_params_validate_against_botocore_model(
+        self, wrapper, method, operation, kwargs
+    ):
+        """Every parameter the tool sends is one the operation accepts, and none is missing."""
+        mock_client = MagicMock()
+        getattr(mock_client, method).return_value = {}
+
+        with patch(
+            'awslabs.aws_healthomics_mcp_server.tools.run_batch.get_omics_client',
+            return_value=mock_client,
+        ):
+            result = await wrapper.call(ctx=AsyncMock(), **kwargs)
+
+        assert 'error' not in result
+        params = getattr(mock_client, method).call_args.kwargs
+        errors = _validation_errors(params, _omics_operation_model(operation).input_shape)
+        assert errors == ''
+
+    @pytest.mark.parametrize(
+        'fixture_name, operation',
+        [
+            ('sample_get_batch_response', 'GetBatch'),
+            ('sample_get_batch_failed_response', 'GetBatch'),
+            ('sample_list_batches_response', 'ListBatch'),
+            ('sample_list_runs_in_batch_response', 'ListRunsInBatch'),
+        ],
+    )
+    def test_response_fixtures_match_botocore_model(self, request, fixture_name, operation):
+        """The sample responses used above have the fields the service returns."""
+        response = request.getfixturevalue(fixture_name)
+        errors = _validation_errors(response, _omics_operation_model(operation).output_shape)
+        assert errors == ''

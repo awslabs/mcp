@@ -408,7 +408,7 @@ async def get_batch(
         client = get_omics_client(region_name=aws_region, profile_name=aws_profile)
 
         logger.info(f'Getting batch: {batch_id}')
-        response = client.get_batch(id=batch_id)
+        response = client.get_batch(batchId=batch_id)
 
         result: Dict[str, Any] = {
             'id': response.get('id'),
@@ -421,8 +421,9 @@ async def get_batch(
             'submissionSummary': response.get('submissionSummary'),
             'runSummary': response.get('runSummary'),
             'creationTime': datetime_to_iso(response.get('creationTime')),
-            'startTime': datetime_to_iso(response.get('startTime')),
-            'stopTime': datetime_to_iso(response.get('stopTime')),
+            'submittedTime': datetime_to_iso(response.get('submittedTime')),
+            'processedTime': datetime_to_iso(response.get('processedTime')),
+            'failedTime': datetime_to_iso(response.get('failedTime')),
             'tags': response.get('tags'),
         }
 
@@ -485,7 +486,7 @@ async def list_batches(
         client = get_omics_client(region_name=aws_region, profile_name=aws_profile)
 
         params: Dict[str, Any] = {
-            'maxResults': max_results,
+            'maxItems': max_results,
         }
 
         if status is not None:
@@ -507,12 +508,11 @@ async def list_batches(
         for item in response.get('items', []):
             batch_info: Dict[str, Any] = {
                 'id': item.get('id'),
-                'arn': item.get('arn'),
                 'name': item.get('name'),
                 'status': item.get('status'),
-                'creationTime': datetime_to_iso(item.get('creationTime')),
-                'startTime': datetime_to_iso(item.get('startTime')),
-                'stopTime': datetime_to_iso(item.get('stopTime')),
+                'createdAt': datetime_to_iso(item.get('createdAt')),
+                'totalRuns': item.get('totalRuns'),
+                'workflowId': item.get('workflowId'),
             }
             batches.append(batch_info)
 
@@ -577,8 +577,8 @@ async def list_runs_in_batch(
         client = get_omics_client(region_name=aws_region, profile_name=aws_profile)
 
         params: Dict[str, Any] = {
-            'id': batch_id,
-            'maxResults': max_results,
+            'batchId': batch_id,
+            'maxItems': max_results,
         }
 
         if submission_status is not None:
@@ -597,7 +597,7 @@ async def list_runs_in_batch(
         response = client.list_runs_in_batch(**params)
 
         runs: List[Dict[str, Any]] = []
-        for item in response.get('items', []):
+        for item in response.get('runs', []):
             run_info: Dict[str, Any] = {
                 'runSettingId': item.get('runSettingId'),
                 'submissionStatus': item.get('submissionStatus'),
@@ -649,7 +649,7 @@ async def cancel_run_batch(
         client = get_omics_client(region_name=aws_region, profile_name=aws_profile)
 
         logger.info(f'Cancelling run batch: {batch_id}')
-        client.cancel_run_batch(id=batch_id)
+        client.cancel_run_batch(batchId=batch_id)
 
         return {
             'batchId': batch_id,
@@ -686,7 +686,7 @@ async def delete_run_batch(
         client = get_omics_client(region_name=aws_region, profile_name=aws_profile)
 
         logger.info(f'Deleting runs in batch: {batch_id}')
-        client.delete_run_batch(id=batch_id)
+        client.delete_run_batch(batchId=batch_id)
 
         return {
             'batchId': batch_id,
@@ -723,7 +723,7 @@ async def delete_batch(
         client = get_omics_client(region_name=aws_region, profile_name=aws_profile)
 
         logger.info(f'Deleting batch: {batch_id}')
-        client.delete_batch(id=batch_id)
+        client.delete_batch(batchId=batch_id)
 
         return {
             'batchId': batch_id,
