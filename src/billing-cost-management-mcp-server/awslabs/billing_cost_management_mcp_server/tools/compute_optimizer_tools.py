@@ -36,7 +36,7 @@ from botocore import xform_name
 from botocore.exceptions import ClientError
 from fastmcp import Context, FastMCP
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 
 compute_optimizer_server = FastMCP(
@@ -58,7 +58,7 @@ USE THIS TOOL FOR:
   or Unused (use get_idle_recommendations). For general idle detection or cost-savings
   recommendations, use cost-optimization instead.
 
-**Note:** Compute Optimizer is a regional service. Specify a `region` to get recommendations for resources in that region. If omitted, defaults to AWS_REGION env var or us-east-1. The response's `applied_region` names the region that was queried; an empty result covers only that region.
+**Note:** Compute Optimizer is a regional service. Specify a `region` to get recommendations for resources in that region. If omitted, defaults to AWS_REGION env var or us-east-1. The response's `applied_region` names the region that was queried; an empty result covers only that region. A region with no Compute Optimizer endpoint is rejected with validation_error, listing `valid_regions`.
 
 This tool supports the following operations:
 1. get_ec2_instance_recommendations: Get recommendations for EC2 instances
@@ -215,6 +215,10 @@ async def compute_optimizer(
         # Log the request
         await ctx_logger.info(f'Compute Optimizer operation: {operation}')
 
+        # Trim the region before anything compares it (the ARN check below); a blank one
+        # counts as omitted. The AWS_REGION fallback is trimmed where it is resolved.
+        region = region.strip() if region else region
+
         # Parse resource ARNs and resolve the region they live in
         arn_list = _parse_resource_arns(resource_arns)
         if arn_list:
@@ -248,7 +252,28 @@ async def compute_optimizer(
 
         # Resolve the default here (same rule as create_aws_client) so the response can
         # say which region was queried; an empty result is otherwise unattributable.
-        region = region or os.environ.get('AWS_REGION', 'us-east-1')
+        region = (region or os.environ.get('AWS_REGION', 'us-east-1')).strip()
+
+        # Reject a region with no Compute Optimizer endpoint before any AWS call: such a
+        # call fails on DNS, or worse, hangs on connect, instead of saying what is wrong.
+        known_regions = _compute_optimizer_regions()
+        if known_regions:
+            wanted = region.casefold()
+            matched = next((r for r in known_regions if r.casefold() == wanted), None)
+            if matched is None:
+                shown = region[:64]
+                return _error_response(
+                    operation,
+                    'validation_error',
+                    (
+                        f'Compute Optimizer is not available in region {shown}. '
+                        if shown
+                        else 'The region is empty. '
+                    )
+                    + 'Pass one of valid_regions.',
+                    {'provided_region': shown, 'valid_regions': sorted(known_regions)},
+                )
+            region = matched
 
         # Initialize Compute Optimizer client using shared utility
         co_client = create_aws_client('compute-optimizer', region_name=region)
@@ -582,6 +607,30 @@ def _resolve_region_for_arns(arns: List[str], region: Optional[str]) -> Optional
 
 
 _CO_SERVICE_NAME = 'Compute Optimizer'
+
+
+@lru_cache(maxsize=1)
+def _load_compute_optimizer_regions() -> FrozenSet[str]:
+    """Return every region, in every partition, where botocore knows a Compute Optimizer endpoint."""
+    session = botocore.session.get_session()
+    return frozenset(
+        region
+        for partition in session.get_available_partitions()
+        for region in session.get_available_regions('compute-optimizer', partition_name=partition)
+    )
+
+
+def _compute_optimizer_regions() -> FrozenSet[str]:
+    """Return the Compute Optimizer regions, or an empty set if the endpoint data is unreadable.
+
+    The empty set makes the caller skip the check rather than reject every region. A failed
+    read is not cached, so the next call tries again.
+    """
+    try:
+        return _load_compute_optimizer_regions()
+    except Exception:
+        return frozenset()
+
 
 # Filter name -> accepted values, per operation. A string names the botocore enum shape
 # that holds the values; a tuple lists them directly where the filter accepts only a

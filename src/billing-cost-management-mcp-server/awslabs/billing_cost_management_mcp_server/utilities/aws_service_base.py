@@ -139,6 +139,10 @@ _HINT_AWS_SDK = (
 __version__ = '1.0.0'
 
 
+# Seconds botocore waits for a TCP connection to an AWS endpoint, per attempt.
+CONNECT_TIMEOUT_SECONDS = 5
+
+
 def create_aws_client(service_name: str, region_name: Optional[str] = None) -> Any:
     """Create and return an AWS service client with appropriate security constraints.
 
@@ -187,10 +191,15 @@ def create_aws_client(service_name: str, region_name: Optional[str] = None) -> A
     else:
         session = boto3.Session(region_name=region)
 
-    # Configure the client with user agent and security settings
+    # Configure the client with user agent and security settings. The connect timeout is
+    # short because botocore's 60 s default applies per attempt and per endpoint address:
+    # with 4 attempts, an unreachable two-address endpoint hung a call for 480 s (about
+    # 40 s at 5 s). It bounds the TCP connect and the TLS or proxy handshake, not DNS or
+    # the wait for a response, which the read timeout still governs.
     config = Config(
         region_name=region,
         user_agent_extra=f'md/awslabs#mcp#billing-cost-management-mcp-server#{__version__}',
+        connect_timeout=CONNECT_TIMEOUT_SECONDS,
         retries={'max_attempts': 3, 'mode': 'standard'},
     )
 

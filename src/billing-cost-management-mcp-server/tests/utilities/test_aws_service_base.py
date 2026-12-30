@@ -107,6 +107,23 @@ class TestCreateAwsClient:
         mock_session.assert_called_once_with(profile_name='test-profile', region_name='us-east-1')
         mock_session_instance.client.assert_called_once()
 
+    @patch('boto3.Session')
+    def test_client_sets_short_connect_timeout(self, mock_session):
+        """The client caps the TCP connect at 5 s, leaving the read timeout and retries alone.
+
+        botocore's 60 s default connect timeout, times 4 attempts and 2 endpoint IPs, made
+        an unreachable regional endpoint hang a call for 480 s.
+        """
+        mock_session_instance = MagicMock()
+        mock_session.return_value = mock_session_instance
+
+        create_aws_client('compute-optimizer', 'us-east-1')
+
+        config = mock_session_instance.client.call_args.kwargs['config']
+        assert config.connect_timeout == 5
+        assert config.read_timeout == 60
+        assert config.retries == {'max_attempts': 3, 'mode': 'standard'}
+
 
 class TestParseJson:
     """Tests for parse_json function."""
