@@ -20,6 +20,8 @@ identifies it directly; filter on it. A time window, user or database only narro
 combine them with something from the statement itself (a text snippet, a query label, or the
 procedure name).
 
+**On Express**, apply *On Express, key statements by `query_uuid`* in `redshift-sql-metadata.md` to every query below. There `GRANT` is refused, and the superuser-only views above open only through the role association in the *Express* bullet under that file's view-family table.
+
 ## Stored procedure — find the slow statement(s) (both deployments)
 
 A `CALL` runs many statements, and each inner statement gets its own `query_id` in

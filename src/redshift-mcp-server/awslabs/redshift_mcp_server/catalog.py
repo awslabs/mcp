@@ -16,6 +16,7 @@
 
 from awslabs.redshift_mcp_server import redshift
 from awslabs.redshift_mcp_server.models import (
+    RedshiftCatalog,
     RedshiftColumn,
     RedshiftDatabase,
     RedshiftSchema,
@@ -30,7 +31,9 @@ from sqlglot import exp
 # goes through _sql_identifier first. Their results are read by column name, so a column
 # SHOW adds or reorders changes nothing, and one it renames fails loudly if the field is required
 # and reads as null if it is optional.
+_CATALOGS_SQL = 'SHOW CATALOGS;'
 _DATABASES_SQL = 'SHOW DATABASES;'
+_CATALOG_DATABASES_SQL = 'SHOW DATABASES FROM CATALOG {catalog};'
 _SCHEMAS_SQL = 'SHOW SCHEMAS FROM DATABASE {database};'
 _TABLES_SQL = 'SHOW TABLES FROM SCHEMA {database}.{schema};'
 _COLUMNS_SQL = 'SHOW COLUMNS FROM TABLE {database}.{schema}.{table};'
@@ -41,37 +44,87 @@ def _sql_identifier(value: str) -> str:
     return exp.to_identifier(value, quoted=True).sql(dialect='redshift')
 
 
-async def discover_databases(
+async def discover_catalogs(
     cluster_identifier: str, cluster_type: str, database_name: str = 'dev'
-) -> list[RedshiftDatabase]:
-    """Discover the databases in a Redshift cluster.
+) -> list[RedshiftCatalog]:
+    """Discover the catalogs a Redshift target reaches.
 
     Args:
         cluster_identifier: The cluster identifier to query.
-        cluster_type: `provisioned` or `serverless`.
-        database_name: The database to connect to.
+        cluster_type: `provisioned`, `serverless` or `express`.
+        database_name: The database to connect to. A provisioned or serverless target cannot
+            run a statement without one; an Express target ignores the value.
 
     Returns:
-        List of RedshiftDatabase models.
+        List of RedshiftCatalog models.
     """
     try:
-        logger.info(f'Discovering databases in cluster {cluster_identifier}')
+        logger.info(f'Discovering catalogs in cluster {cluster_identifier}')
 
         results_response, _ = await redshift.execute_standalone_statement(
             cluster_identifier=cluster_identifier,
             database_name=database_name,
-            sql=_DATABASES_SQL,
+            sql=_CATALOGS_SQL,
+            enforce_read_only=False,
+            cluster_type=cluster_type,
+        )
+
+        catalogs = RedshiftCatalog.from_redshift_response(results_response)
+        logger.info(f'Found {len(catalogs)} catalogs in cluster {cluster_identifier}')
+        return catalogs
+
+    except Exception as e:
+        logger.error(f'Error discovering catalogs in cluster {cluster_identifier}: {str(e)}')
+        raise
+
+
+async def discover_databases(
+    cluster_identifier: str,
+    cluster_type: str,
+    database_name: str = 'dev',
+    database_catalog_name: str | None = None,
+) -> list[RedshiftDatabase]:
+    """Discover the databases in a Redshift cluster, or in one catalog it reaches.
+
+    Args:
+        cluster_identifier: The cluster identifier to query.
+        cluster_type: `provisioned`, `serverless` or `express`.
+        database_name: The database to connect to.
+        database_catalog_name: The catalog whose child databases to list. Omitted, the
+            listing covers the target's own databases.
+
+    Returns:
+        List of RedshiftDatabase models.
+    """
+    # Same None test the statement selection below uses, so the log names a catalog exactly
+    # when the catalog-scoped statement is the one sent.
+    scope = '' if database_catalog_name is None else f' in catalog {database_catalog_name}'
+    try:
+        logger.info(f'Discovering databases{scope} in cluster {cluster_identifier}')
+
+        sql = (
+            _DATABASES_SQL
+            if database_catalog_name is None
+            else _CATALOG_DATABASES_SQL.format(catalog=_sql_identifier(database_catalog_name))
+        )
+
+        results_response, _ = await redshift.execute_standalone_statement(
+            cluster_identifier=cluster_identifier,
+            database_name=database_name,
+            sql=sql,
             # This server's own SQL, so it does not police itself.
             enforce_read_only=False,
             cluster_type=cluster_type,
         )
 
         databases = RedshiftDatabase.from_redshift_response(results_response)
-        logger.info(f'Found {len(databases)} databases in cluster {cluster_identifier}')
+        logger.info(f'Found {len(databases)} databases{scope} in cluster {cluster_identifier}')
         return databases
 
     except Exception as e:
-        logger.error(f'Error discovering databases in cluster {cluster_identifier}: {str(e)}')
+        logger.error(
+            f'Error discovering databases{scope} in cluster {cluster_identifier}: {str(e)}'
+        )
         raise
 
 
@@ -82,7 +135,7 @@ async def discover_schemas(
 
     Args:
         cluster_identifier: The cluster identifier to query.
-        cluster_type: `provisioned` or `serverless`.
+        cluster_type: `provisioned`, `serverless` or `express`.
         schema_database_name: The database name to filter schemas for. Also the database connected to.
 
     Returns:
@@ -124,7 +177,7 @@ async def discover_tables(
 
     Args:
         cluster_identifier: The cluster identifier to query.
-        cluster_type: `provisioned` or `serverless`.
+        cluster_type: `provisioned`, `serverless` or `express`.
         table_database_name: The database name to filter tables for. Also the database connected to.
         table_schema_name: The schema name to filter tables for.
 
@@ -171,7 +224,7 @@ async def discover_columns(
 
     Args:
         cluster_identifier: The cluster identifier to query.
-        cluster_type: `provisioned` or `serverless`.
+        cluster_type: `provisioned`, `serverless` or `express`.
         column_database_name: The database name to filter columns for. Also the database connected to.
         column_schema_name: The schema name to filter columns for.
         column_table_name: The table name to filter columns for.

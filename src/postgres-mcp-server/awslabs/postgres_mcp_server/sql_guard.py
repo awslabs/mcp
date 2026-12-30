@@ -253,6 +253,28 @@ DANGEROUS_FUNCTIONS = frozenset(
         'dblink_fetch',
         'dblink_close',
         'dblink_get_connections',
+        # Dynamic SQL-string executors: they run a SQL statement passed as a
+        # text argument. That inner SQL is just a string literal in the parse
+        # tree, so the checks above never see the call inside it -- e.g.
+        # query_to_xml('SELECT pg_read_file(...)') smuggled pg_read_file past the
+        # guard in BOTH modes. Blocking the executor itself closes that.
+        # Still a denylist: an unlisted executor is only stopped by the
+        # least-privilege role. Matched on the bare name (covers pg_catalog.-
+        # qualified spellings). Over-blocks the safe three-arg ts_rewrite and any
+        # user function with one of these names.
+        #   core (always present):
+        'query_to_xml',
+        'query_to_xmlschema',
+        'query_to_xml_and_xmlschema',
+        'ts_stat',
+        'ts_rewrite',
+        #   optional extensions (present only if installed): the tablefunc
+        #   extension provides crosstab/connectby; the xml2 extension provides
+        #   xpath_table, which builds a SELECT from its arguments and runs it in
+        #   read-write mode.
+        'crosstab',
+        'connectby',
+        'xpath_table',
     }
 )
 

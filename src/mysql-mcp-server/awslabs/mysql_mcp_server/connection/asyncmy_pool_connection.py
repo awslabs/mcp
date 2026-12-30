@@ -248,10 +248,13 @@ class AsyncmyPoolConnection(AbstractDBConnection):
                 if self.readonly_query:
                     # Disable autocommit so START TRANSACTION takes effect and
                     # set the read-only characteristic BEFORE starting the
-                    # transaction (MySQL Error 1568 otherwise).
+                    # transaction (MySQL Error 1568 otherwise). SESSION scope
+                    # so the transaction an implicitly committing statement
+                    # (DDL) opens next is read-only too. Every connection in
+                    # this pool is read-only, so it is not reset afterwards.
                     await conn.autocommit(False)
                     async with conn.cursor() as cur:
-                        await cur.execute('SET TRANSACTION READ ONLY')
+                        await cur.execute('SET SESSION TRANSACTION READ ONLY')
                         await cur.execute('START TRANSACTION')
 
                 try:

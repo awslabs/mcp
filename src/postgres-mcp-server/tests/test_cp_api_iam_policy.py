@@ -25,12 +25,13 @@ def mock_boto3_clients():
         mock_sts = MagicMock()
         mock_iam = MagicMock()
 
-        # Mock IAM exceptions
+        # Mock IAM exceptions. Only exceptions the real IAM client models: it has
+        # no AccessDeniedException, so access denied arrives as a plain
+        # ClientError with code 'AccessDenied'.
         class MockIAMExceptions:
             NoSuchEntityException = type('NoSuchEntityException', (ClientError,), {})
             EntityAlreadyExistsException = type('EntityAlreadyExistsException', (ClientError,), {})
             LimitExceededException = type('LimitExceededException', (ClientError,), {})
-            AccessDeniedException = type('AccessDeniedException', (ClientError,), {})
 
         mock_iam.exceptions = MockIAMExceptions()
 
@@ -287,7 +288,7 @@ class TestSetupAuroraIamPolicyAdditional:
 
         # Mock attach fails with AccessDenied
         mock_iam.list_attached_role_policies.return_value = {'AttachedPolicies': []}
-        mock_iam.attach_role_policy.side_effect = mock_iam.exceptions.AccessDeniedException(
+        mock_iam.attach_role_policy.side_effect = ClientError(
             {'Error': {'Code': 'AccessDenied', 'Message': 'Access denied'}}, 'AttachRolePolicy'
         )
 
@@ -720,3 +721,67 @@ class TestSetupAuroraIamPolicyAdditional:
             RoleName='MyRole', PolicyArn=policy_arn
         )
         assert result == policy_arn
+
+
+def test_real_iam_client_has_no_access_denied_exception():
+    """Guard the fixture: the real IAM client models no AccessDeniedException."""
+    import boto3
+
+    assert not hasattr(
+        boto3.client('iam', region_name='us-east-1').exceptions, 'AccessDeniedException'
+    )
+
+
+class TestAttachAccessDenied:
+    """Access denied while attaching to the base role is handled, not turned into AttributeError."""
+
+    def _assumed_role(self, mock_sts, mock_iam):
+        mock_sts.get_caller_identity.return_value = {
+            'Account': '123456789012',
+            'Arn': 'arn:aws:sts::123456789012:assumed-role/runner/session',
+            'UserId': 'AROAEXAMPLE:session',
+        }
+        mock_iam.get_policy.side_effect = mock_iam.exceptions.NoSuchEntityException(
+            {'Error': {'Code': 'NoSuchEntity'}}, 'GetPolicy'
+        )
+        mock_iam.create_policy.return_value = {
+            'Policy': {'Arn': 'arn:aws:iam::123456789012:policy/AuroraIAMAuth-dbuser'}
+        }
+
+    @pytest.mark.parametrize('operation', ['list_attached_role_policies', 'attach_role_policy'])
+    @pytest.mark.parametrize('code', ['AccessDenied', 'AccessDeniedException'])
+    def test_access_denied_returns_the_unattached_policy(
+        self, mock_boto3_clients, operation, code
+    ):
+        """The live failure: the caller lacked iam:ListAttachedRolePolicies."""
+        from awslabs.postgres_mcp_server.connection.cp_api_connection import (
+            setup_aurora_iam_policy_for_current_user,
+        )
+
+        mock_sts, mock_iam = mock_boto3_clients
+        self._assumed_role(mock_sts, mock_iam)
+        mock_iam.list_attached_role_policies.return_value = {'AttachedPolicies': []}
+        getattr(mock_iam, operation).side_effect = ClientError(
+            {'Error': {'Code': code, 'Message': 'not authorized'}}, operation
+        )
+        result = setup_aurora_iam_policy_for_current_user(
+            db_user='dbuser', cluster_resource_id='cluster-ABC123', cluster_region='us-east-1'
+        )
+        assert result == 'arn:aws:iam::123456789012:policy/AuroraIAMAuth-dbuser'
+
+    def test_other_client_errors_still_raise(self, mock_boto3_clients):
+        """Only access denied is tolerated; anything else surfaces unchanged."""
+        from awslabs.postgres_mcp_server.connection.cp_api_connection import (
+            setup_aurora_iam_policy_for_current_user,
+        )
+
+        mock_sts, mock_iam = mock_boto3_clients
+        self._assumed_role(mock_sts, mock_iam)
+        mock_iam.list_attached_role_policies.side_effect = ClientError(
+            {'Error': {'Code': 'Throttling', 'Message': 'slow down'}}, 'ListAttachedRolePolicies'
+        )
+        with pytest.raises(ClientError) as excinfo:
+            setup_aurora_iam_policy_for_current_user(
+                db_user='dbuser', cluster_resource_id='cluster-ABC123', cluster_region='us-east-1'
+            )
+        assert excinfo.value.response['Error']['Code'] == 'Throttling'

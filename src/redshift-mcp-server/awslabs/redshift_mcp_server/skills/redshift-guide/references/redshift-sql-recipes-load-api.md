@@ -54,6 +54,7 @@ echo "COPY succeeded: $STMT_ID"
 - `MAXERROR 100` fails the load once errors reach 100.
 - `sys_load_error_detail` for diagnostics (all deployment types).
 - `IAM_ROLE` is the **namespace role** (attached to the namespace), not the caller.
+- On Express, `COPY` runs only with `IAM_ROLE 'SESSION'`. → `references/redshift-express.md`
 
 ## Recipe: Data API poll loop (Python)
 
@@ -122,6 +123,8 @@ def wait_for_result(client, stmt_id, timeout_s=300):
 - Target: **Serverless** = `WorkgroupName`, **Provisioned** = `ClusterIdentifier`; plus `Database` either way. Auth is independent of that choice — e.g. temporary credentials (add `DbUser` to connect to a cluster as a database user), Secrets Manager (`SecretArn`), or IAM Identity Center. On the CLI these are `--workgroup-name` / `--cluster-identifier`, `--database`, and `--db-user` or `--secret-arn`.
   `DbUser` issues temporary credentials via `GetClusterCredentials` rather than using a
   stored password. Rotate the secret when using `SecretArn`.
+- **Express** = `WorkgroupName` `express-default` with `Database` `dev`, or no target, and
+  IAM authentication only. → `references/redshift-express.md`
 - Log the API calls: `redshift-data:*` actions land in CloudTrail, and cluster-side
   activity needs Redshift audit logging (`useractivitylog`, `connectionlog`, `userlog`)
   enabled separately — CloudTrail alone does not record the SQL that ran.

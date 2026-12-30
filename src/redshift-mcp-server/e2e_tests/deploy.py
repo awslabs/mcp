@@ -101,7 +101,12 @@ _REDSHIFT_FULL = {
     'Statement': [
         {
             'Effect': 'Allow',
-            'Action': ['redshift-data:*', 'redshift:*', 'redshift-serverless:*'],
+            'Action': [
+                'redshift-data:*',
+                'redshift:*',
+                'redshift-serverless:*',
+                'glue:GetCatalogs',
+            ],
             'Resource': '*',
         }
     ],

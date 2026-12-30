@@ -14,6 +14,7 @@
 
 """Validation utilities for workflow management."""
 
+import os
 import posixpath
 from awslabs.aws_healthomics_mcp_server.consts import (
     ERROR_INVALID_SESSION_POLICY,
@@ -23,10 +24,12 @@ from awslabs.aws_healthomics_mcp_server.models import ContainerRegistryMap, Defi
 from awslabs.aws_healthomics_mcp_server.utils.content_resolver import resolve_single_content
 from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
     LocalFileAccessDisabledError,
+    LocalPathNotAllowedError,
     is_local_file_access_allowed,
+    is_local_file_access_unrestricted,
     looks_like_local_path,
-    require_local_file_access,
 )
+from awslabs.aws_healthomics_mcp_server.utils.path_utils import resolve_allowed_path
 from enum import Enum
 from loguru import logger
 from mcp.server.mcpserver import Context
@@ -66,6 +69,10 @@ def detect_readme_input_type(readme: str) -> ReadmeInputType:
     as ``/etc/passwd`` is classified LOCAL_FILE and validate_readme_input rejects
     it. Multi-line markdown stays MARKDOWN_CONTENT.
 
+    Over stdio a ``.md`` path is checked against the allowed folders before the
+    filesystem is probed. A path-like value outside them, or missing inside
+    them, is classified LOCAL_FILE so validate_readme_input returns a clear error.
+
     Args:
         readme: The README input string
 
@@ -82,8 +89,23 @@ def detect_readme_input_type(readme: str) -> ReadmeInputType:
     if not is_local_file_access_allowed():
         if looks_like_local_path(readme):
             return ReadmeInputType.LOCAL_FILE
-    elif readme.lower().endswith('.md') and os.path.isfile(readme):
-        return ReadmeInputType.LOCAL_FILE
+    elif readme.lower().endswith('.md'):
+        try:
+            resolved = resolve_allowed_path(readme)
+        except LocalPathNotAllowedError:
+            if looks_like_local_path(readme):
+                return ReadmeInputType.LOCAL_FILE
+        except ValueError:
+            # For example a ".." segment: report it instead of using it as text.
+            if looks_like_local_path(readme):
+                return ReadmeInputType.LOCAL_FILE
+        else:
+            if os.path.isfile(resolved):
+                return ReadmeInputType.LOCAL_FILE
+            # A missing path in an allowed folder errors (as in content_resolver)
+            # instead of becoming the README text.
+            if not is_local_file_access_unrestricted() and looks_like_local_path(readme):
+                return ReadmeInputType.LOCAL_FILE
 
     # Rule 3: Default to markdown content
     return ReadmeInputType.MARKDOWN_CONTENT
@@ -567,14 +589,22 @@ async def validate_readme_input(
 
     elif input_type == ReadmeInputType.LOCAL_FILE:
         try:
-            require_local_file_access()
+            # Also covers LocalPathNotAllowedError (a subclass).
+            resolved = resolve_allowed_path(readme)
         except LocalFileAccessDisabledError as e:
             logger.error(str(e))
             await ctx.error(str(e))
             raise
+        if os.path.exists(resolved) and not os.path.isfile(resolved):
+            # A FIFO, device or folder: open() could block the server.
+            error_message = f'Path is not a regular file: {resolved}'
+            logger.error(error_message)
+            await ctx.error(error_message)
+            raise ValueError(error_message)
+        logger.info(f'Reading README file: {resolved}')
         # Read file contents with proper error handling
         try:
-            with open(readme, 'r', encoding='utf-8') as f:
+            with open(resolved, 'r', encoding='utf-8') as f:
                 content = f.read()
             return (content, None)
         except FileNotFoundError:

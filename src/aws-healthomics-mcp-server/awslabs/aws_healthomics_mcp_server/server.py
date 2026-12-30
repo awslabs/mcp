@@ -218,6 +218,7 @@ This MCP server provides tools for creating, managing, and analyzing genomic wor
 ### Workflow Linting
 - **LintAHOWorkflowDefinition**: Lint single WDL or CWL workflow files using miniwdl and cwltool
 - **LintAHOWorkflowBundle**: Lint multi-file WDL or CWL workflow bundles with import/dependency support
+- Lint loads CWL references (`$include`, `$import`, `$mixin`, `run:`) and WDL imports only from the files submitted for linting and never fetches URLs. For a multi-file workflow use LintAHOWorkflowBundle.
 
 ### Genomics File Search
 - **SearchGenomicsFiles**: Search for genomics files across S3 buckets, HealthOmics sequence stores, and reference stores with intelligent pattern matching and file association detection
@@ -274,6 +275,10 @@ This MCP server provides tools for creating, managing, and analyzing genomic wor
 
 ## Service Availability
 AWS HealthOmics is available in select AWS regions. Use the GetAHOSupportedRegions tool to get the current list of supported regions.
+
+## Local file paths
+
+Tool arguments may name local files only when the server runs over stdio, and only inside the allowed folders (default `~/.aws-healthomics-mcp/workdir`, or the folders in `HEALTHOMICS_ALLOWED_LOCAL_DIRS`). Pass absolute paths. Relative paths are refused unless the user set `HEALTHOMICS_ALLOWED_LOCAL_DIRS`, and then resolve against its first folder. A path outside them is refused with an error that lists the allowed folders; do not retry with another path outside them. Ask the user to move the file into an allowed folder or to change `HEALTHOMICS_ALLOWED_LOCAL_DIRS`, or pass inline content or an S3 URI instead.
 """,
     dependencies=[
         'boto3',

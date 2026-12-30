@@ -146,13 +146,18 @@ def no_fs_probes(monkeypatch):
 
 @pytest.fixture
 def secret_files(tmp_path, monkeypatch):
-    """Create local files a network caller might try to name, and chdir to them."""
+    """Create local files a caller might try to name, and chdir to them.
+
+    Over stdio ``tmp_path`` is also the allowed folder, so relative names resolve
+    to these files (against the allowed folder, not the working directory).
+    """
     (tmp_path / 'main.wdl').write_text(SECRET)
     (tmp_path / 'README.md').write_text(SECRET)
     (tmp_path / 'wf.zip').write_bytes(base64.b64decode(ZIP_B64))
     (tmp_path / 'dir').mkdir()
     (tmp_path / 'dir' / 'main.cwl').write_text(SECRET)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(local_file_access, '_allowed_dirs', (tmp_path.resolve(),))
     return tmp_path
 
 
@@ -318,12 +323,19 @@ def test_detect_readme_input_type_never_probes(network_mode, no_fs_probes):
 
 
 def test_detect_readme_input_type_stdio_requires_existing_md(tmp_path, monkeypatch):
-    """Over stdio only an existing .md file is LOCAL_FILE; other paths stay markdown."""
+    """Over stdio a .md path is LOCAL_FILE; a non-.md value stays markdown.
+
+    A missing .md path in the allowed folder is LOCAL_FILE too, so the caller
+    gets "README file not found" instead of the path text as the README. With
+    ``unrestricted`` a missing path stays markdown, as before confinement.
+    """
     (tmp_path / 'README.md').write_text('# Title')
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(local_file_access, '_allowed_dirs', (tmp_path.resolve(),))
     assert detect_readme_input_type('README.md') == ReadmeInputType.LOCAL_FILE
-    assert detect_readme_input_type('missing.md') == ReadmeInputType.MARKDOWN_CONTENT
+    assert detect_readme_input_type('missing.md') == ReadmeInputType.LOCAL_FILE
     assert detect_readme_input_type('/etc/passwd') == ReadmeInputType.MARKDOWN_CONTENT
+    monkeypatch.setattr(local_file_access, '_unrestricted', True)
+    assert detect_readme_input_type('missing.md') == ReadmeInputType.MARKDOWN_CONTENT
 
 
 @pytest.mark.asyncio
@@ -639,13 +651,13 @@ async def test_lint_bundle_fails_closed(network_mode, no_lint_work, files):
 
 
 # ---------------------------------------------------------------------------
-# stdio behavior is unchanged
+# stdio still reads and writes local paths inside the allowed folder
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_stdio_reads_relative_local_file(secret_files):
-    """Over stdio a relative local path is still read."""
+    """Over stdio a relative local path inside the allowed folder is still read."""
     assert detect_content_input_type('main.wdl') == ContentInputType.LOCAL_FILE
     resolved = await resolve_single_content('main.wdl')
     assert resolved.content == SECRET

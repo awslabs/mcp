@@ -17,6 +17,11 @@
 from typing import Optional
 
 
+# Line breaks that str.splitlines() honors and that survive the XML cleanup in
+# SVGBuilder._escape (which already drops \v, \f and \x1c-\x1e).
+_LINE_BREAKS = ('\n', '\r', '\x85', '\u2028', '\u2029')
+
+
 class SVGBuilder:
     """Builds SVG documents for chart visualization.
 
@@ -212,14 +217,20 @@ class SVGBuilder:
             or (ord(char) >= 0xE000 and ord(char) <= 0xFFFD)
         )
 
-        # Then escape XML special characters
-        return (
+        # Then escape XML special characters, and write every line break as a
+        # character reference so caller text never starts a new line in the file
+        # (a line starting with "import" runs if the file is saved as a .pth).
+        # Viewers still show the line breaks in tooltips.
+        escaped = (
             cleaned.replace('&', '&amp;')
             .replace('<', '&lt;')
             .replace('>', '&gt;')
             .replace('"', '&quot;')
             .replace("'", '&#39;')
         )
+        for char in _LINE_BREAKS:
+            escaped = escaped.replace(char, f'&#{ord(char)};')
+        return escaped
 
     def build(self) -> str:
         """Build final SVG string.

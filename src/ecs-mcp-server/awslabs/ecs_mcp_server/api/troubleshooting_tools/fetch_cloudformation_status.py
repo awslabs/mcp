@@ -30,6 +30,21 @@ from awslabs.ecs_mcp_server.utils.aws import get_aws_client
 logger = logging.getLogger(__name__)
 
 
+def _summarize_event(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the diagnostic fields of a CloudFormation stack event."""
+    timestamp = event["Timestamp"]
+    return {
+        "logical_id": event["LogicalResourceId"],
+        "physical_id": event.get("PhysicalResourceId", "N/A"),
+        "resource_type": event["ResourceType"],
+        "status": event["ResourceStatus"],
+        "reason": event.get("ResourceStatusReason", "No reason provided"),
+        "timestamp": (
+            timestamp.isoformat() if isinstance(timestamp, datetime.datetime) else timestamp
+        ),
+    }
+
+
 async def fetch_cloudformation_status(stack_id: str) -> Dict[str, Any]:
     """
     Infrastructure-level diagnostics for CloudFormation stacks.
@@ -42,7 +57,7 @@ async def fetch_cloudformation_status(stack_id: str) -> Dict[str, Any]:
     Returns
     -------
     Dict[str, Any]
-        Stack status, resources, failure reasons, and raw events
+        Stack status, resources, failure reasons, and stack events
     """
     try:
         response = {
@@ -51,7 +66,7 @@ async def fetch_cloudformation_status(stack_id: str) -> Dict[str, Any]:
             "stack_status": None,
             "resources": [],
             "failure_reasons": [],
-            "raw_events": [],
+            "events": [],
         }
 
         cloudformation = await get_aws_client("cloudformation")
@@ -85,10 +100,11 @@ async def fetch_cloudformation_status(stack_id: str) -> Dict[str, Any]:
             # Get stack events for deeper analysis
             try:
                 events_response = cloudformation.describe_stack_events(StackName=stack_id)
-                response["raw_events"] = events_response["StackEvents"]
 
-                # Extract additional failure reasons from events
-                for event in response["raw_events"]:
+                # Summarize events and extract additional failure reasons from them
+                for event in events_response["StackEvents"]:
+                    summary = _summarize_event(event)
+                    response["events"].append(summary)
                     if (
                         event["ResourceStatus"].endswith("FAILED")
                         and "ResourceStatusReason" in event
@@ -97,19 +113,7 @@ async def fetch_cloudformation_status(stack_id: str) -> Dict[str, Any]:
                             for failure in response["failure_reasons"]
                         )
                     ):
-                        failure_reason = {
-                            "logical_id": event["LogicalResourceId"],
-                            "physical_id": event.get("PhysicalResourceId", "N/A"),
-                            "resource_type": event["ResourceType"],
-                            "status": event["ResourceStatus"],
-                            "reason": event.get("ResourceStatusReason", "No reason provided"),
-                            "timestamp": (
-                                event["Timestamp"].isoformat()
-                                if isinstance(event["Timestamp"], datetime.datetime)
-                                else event["Timestamp"]
-                            ),
-                        }
-                        response["failure_reasons"].append(failure_reason)
+                        response["failure_reasons"].append(summary)
             except ClientError as e:
                 response["events_error"] = str(e)
 

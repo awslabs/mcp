@@ -67,6 +67,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `create_job` and `control_job` (`action="start"`) now add a `hint` when
+  StartJob fails because the active job limit for the job type is reached. The
+  hint tells the agent not to retry, and to ask the user to wait or to choose an active job to stop. Before,
+  the error came back as a plain `REQUEST_FAILED`, so agents kept retrying a
+  call that could not succeed. `create_job` also names the job it created but
+  could not start, so the agent can start that job later instead of creating
+  another one.
+- `create_job` now waits for the job to leave `CREATED`, `STARTING` and
+  `ASSESSING` before returning, as documented. It read the status from
+  `job.status`, which GetJob never returns (the status is at
+  `job.statusDetails.status`), so it stopped after the first poll. Clients then
+  sent chat messages to jobs that were still starting and got "the agent is
+  still starting up" replies. `get_job_status` had the same bug: its
+  `_pollingGuidance.jobStatus` was always `UNKNOWN` and `isTerminal` was always
+  `false`. Both now read `statusDetails.status`.
 - `create_connector` now returns a reachable `verificationLink` in AWS
   GovCloud. The link was built against the commercial console
   (`console.aws.amazon.com`), which does not serve the `aws-us-gov` partition,

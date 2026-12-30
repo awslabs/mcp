@@ -17,6 +17,7 @@
 import os
 import pytest
 from mcp.server.mcpserver import Context
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 
@@ -123,21 +124,47 @@ def mock_environment():
 
 
 @pytest.fixture(autouse=True)
-def stdio_local_file_access():
+def stdio_local_file_access(tmp_path_factory):
     """Run each test with the local file access the stdio transport gets at startup.
 
     Production starts with local file paths disabled and ``server.main`` enables
-    them only for ``stdio``. Existing tests call the tools directly to exercise
-    stdio's local path behavior, so this enables it per test and restores the
-    previous value afterwards. ``tests/test_local_file_access.py`` disables it
-    explicitly to cover network transports.
+    them only for ``stdio``, confined to allowed folders. Existing tests call the
+    tools directly to exercise stdio's local path behavior, so this enables it
+    per test, confined to pytest's temporary root (which holds every
+    ``tmp_path``, and is the base for relative paths) and the system temporary
+    folder (used through ``tempfile`` by many tests), and restores the previous
+    state afterwards.
+    ``tests/test_local_file_access.py`` disables it explicitly to cover network
+    transports, and ``tests/test_local_path_confinement.py`` sets its own folders.
     """
+    import tempfile
     from awslabs.aws_healthomics_mcp_server.utils import local_file_access
 
-    previous = local_file_access._local_file_access_allowed
+    previous = (
+        local_file_access._local_file_access_allowed,
+        local_file_access._allowed_dirs,
+        local_file_access._allowed_dir_aliases,
+        local_file_access._relative_paths_allowed,
+        local_file_access._unrestricted,
+    )
+    folders = (tmp_path_factory.getbasetemp(), Path(tempfile.gettempdir()))
     local_file_access._local_file_access_allowed = True
+    local_file_access._allowed_dirs = tuple(folder.resolve() for folder in folders)
+    # The temp folder may sit under a symlinked home; tests build paths from it.
+    local_file_access._allowed_dir_aliases = tuple(
+        Path(os.path.normpath(folder)) for folder in folders
+    )
+    # As if the folders were listed in HEALTHOMICS_ALLOWED_LOCAL_DIRS.
+    local_file_access._relative_paths_allowed = True
+    local_file_access._unrestricted = False
     yield
-    local_file_access._local_file_access_allowed = previous
+    (
+        local_file_access._local_file_access_allowed,
+        local_file_access._allowed_dirs,
+        local_file_access._allowed_dir_aliases,
+        local_file_access._relative_paths_allowed,
+        local_file_access._unrestricted,
+    ) = previous
 
 
 # Deterministic stand-in price (USD per hour, or per GiB-hour for storage) used by
