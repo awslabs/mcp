@@ -590,7 +590,7 @@ def _word_matches(word: str, row_tokens: set[str]) -> bool:
 
 
 def _tokenize(text: str) -> list[str]:
-    """Split text into searchable tokens.
+    """Split text into searchable Unicode alphanumeric tokens.
 
     Splits on whitespace and punctuation boundaries, preserving hyphenated
     terms (e.g., 'us-east-1') and version numbers (e.g., 'v2') as single tokens.
@@ -599,7 +599,7 @@ def _tokenize(text: str) -> list[str]:
     """
     # Normalize thousands separators (e.g., '6,000' -> '6000')
     text = re.sub(r'(?<=\d),(?=\d)', '', text)
-    tokens = re.findall(r'[a-z0-9]+(?:[-_.][a-z0-9]+)*', text)
+    tokens = re.findall(r'[^\W_]+(?:[-_.][^\W_]+)*', text)
     result = list(tokens)
     for token in tokens:
         if '-' in token or '.' in token or '_' in token:

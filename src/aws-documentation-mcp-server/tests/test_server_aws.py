@@ -1283,6 +1283,32 @@ class TestSearchTable:
             assert result.results[0].rows[0]['Name'] == 'Foo quota'
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('locale', 'quota_name', 'other_quota'),
+        [('ja_jp', '同時実行数', '関数ストレージ'), ('zh_cn', '并发执行', '函数存储')],
+    )
+    async def test_search_table_matches_localized_quota_names(
+        self, locale, quota_name, other_quota
+    ):
+        """A search for a localized quota name returns the matching row."""
+        url = f'https://docs.aws.amazon.com/{locale}/lambda/latest/dg/gettingstarted-limits.html'
+        response = MagicMock(status_code=200, url=url)
+        response.text = f"""<html><body>
+            <table><thead><tr><th>Resource</th><th>Quota</th></tr></thead><tbody>
+            <tr><td>{quota_name}</td><td>1,000</td></tr>
+            <tr><td>{other_quota}</td><td>1,000</td></tr>
+            </tbody></table>
+        </body></html>"""
+
+        with patch('httpx.AsyncClient.get', new_callable=AsyncMock, return_value=response):
+            result = await search_table(
+                MockContext(), url=url, section_title='', query=quota_name, max_rows=20
+            )
+
+        assert result.tables_with_matches == 1
+        assert result.results[0].rows == [{'Resource': quota_name, 'Quota': '1,000'}]
+
+    @pytest.mark.asyncio
     async def test_search_table_invalid_url(self):
         """Test that invalid URLs are rejected."""
         ctx = MockContext()
