@@ -1584,6 +1584,8 @@ async def influxdb_write_points(
         else:
             write_api = client.write_api(write_options=ASYNCHRONOUS)
 
+        write_precision = getattr(WritePrecision, time_precision.upper())
+
         # Convert dictionary points to Point objects
         influx_points = []
         for p in points:
@@ -1599,9 +1601,14 @@ async def influxdb_write_points(
                 for field_key, field_value in p['fields'].items():
                     point = point.field(field_key, field_value)
 
-            # Add time if provided
+            # Add time if provided. A unix timestamp is in time_precision units, which the
+            # Point has to carry: write() does not apply its write_precision to Point objects.
+            # A date string is converted to nanoseconds, so none of its digits are dropped.
             if 'time' in p:
-                point = point.time(p['time'])
+                is_unix_timestamp = isinstance(p['time'], int)
+                point = point.time(
+                    p['time'], write_precision if is_unix_timestamp else WritePrecision.NS
+                )
 
             influx_points.append(point)
 
@@ -1610,7 +1617,7 @@ async def influxdb_write_points(
             bucket=bucket,
             org=resolved_org,
             record=influx_points,
-            write_precision=getattr(WritePrecision, time_precision.upper()),
+            write_precision=write_precision,
             verify_ssl=verify_ssl,
         )
 

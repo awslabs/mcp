@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that lack the `_measurement`, `_field`, `_value`, or `_time` columns, such as
   `schema.measurements()`, `v1.measurements()`, and `buckets()`. Missing
   columns are returned as `null`.
+- `InfluxDBWritePoints` now applies `time_precision` to unix timestamps in
+  `points`. They were always sent as nanoseconds, so a point with
+  `"time": 1735500000` and `time_precision="s"` was stored in January 1970 and
+  reported as written.
 
 ### Changed
 
