@@ -16,12 +16,50 @@
 
 import datetime
 import json
-from typing import Any, Dict, List, Optional
+from collections import Counter
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import boto3
 from mcp.server.mcpserver import Context
 
 from awslabs.well_architected_security_mcp_server.consts import USER_AGENT_CONFIG
+
+
+def _pages(
+    operation: Callable[..., Dict],
+    items_key: str,
+    *,
+    limit: Optional[int] = None,
+    page_size: int = 100,
+    size_key: str = "maxResults",
+    token_key: str = "nextToken",
+    **params: Any,
+) -> Iterator[Dict]:
+    """Fetch whole AWS pages without advancing past the caller's remaining budget."""
+    if limit is not None and limit < 1:
+        raise ValueError("max_findings must be at least 1")
+    seen = set()
+    while True:
+        size = page_size if limit is None else min(page_size, limit)
+        page = operation(**params, **{size_key: size})
+        count = len(page.get(items_key, []))
+        if count > size:
+            raise ValueError("AWS returned more items than the requested page size")
+        token = page.get(token_key)
+        if token and token in seen:
+            raise ValueError("AWS returned a repeated pagination token")
+        yield page
+        if limit is not None:
+            limit -= count
+        if not token or limit == 0:
+            return
+        seen.add(token)
+        params[token_key] = token
+
+
+def _continuation(token: Optional[str]) -> Dict:
+    """Report a native service continuation only if the final page supplied one."""
+    return {"truncated": True, "next_token": token} if token else {"truncated": False}
 
 
 async def get_analyzer_findings_count(
@@ -38,8 +76,8 @@ async def get_analyzer_findings_count(
         Count of findings as string, or "Unknown" if there was an error
     """
     try:
-        response = analyzer_client.list_findings(analyzerArn=analyzer_arn)
-        return str(len(response.get("findings", [])))
+        pages = _pages(analyzer_client.list_findings, "findings", analyzerArn=analyzer_arn)
+        return str(sum(len(page.get("findings", [])) for page in pages))
     except Exception as e:
         await ctx.warning(f"Error getting findings count: {e}")
         return "Unknown"
@@ -60,16 +98,12 @@ async def check_access_analyzer(region: str, session: boto3.Session, ctx: Contex
         analyzer_client = session.client(
             "accessanalyzer", region_name=region, config=USER_AGENT_CONFIG
         )
-        response = analyzer_client.list_analyzers()
+        analyzers = []
+        response: Dict = {}
+        for response in _pages(analyzer_client.list_analyzers, "analyzers"):
+            analyzers.extend(response.get("analyzers", []))
 
-        # Extract analyzers - verify the field exists to prevent KeyError
-        flag = True
-        if "analyzers" not in response:
-            flag = False
-        elif len(response["analyzers"]) == 0:
-            flag = False
-
-        if not flag:
+        if not analyzers:
             return {
                 "enabled": False,
                 "analyzers": [],
@@ -92,8 +126,6 @@ async def check_access_analyzer(region: str, session: boto3.Session, ctx: Contex
                 """,
                 "message": "IAM Access Analyzer is not enabled in this region.",
             }
-
-        analyzers = response.get("analyzers", [])
 
         # Check if any of the analyzers are active
         active_analyzers = [a for a in analyzers if a.get("status") == "ACTIVE"]
@@ -637,43 +669,37 @@ async def get_guardduty_findings(
                 f"[DEBUG:GuardDuty] Using provided filter criteria: {json.dumps(filter_criteria)}"
             )
 
-        # List findings with the filter criteria
-        print(f"[DEBUG:GuardDuty] Calling list_findings with max results: {max_findings}")
-        findings_response = guardduty_client.list_findings(
-            DetectorId=detector_id, FindingCriteria=filter_criteria, MaxResults=max_findings
-        )
+        findings = []
+        ids_retrieved = 0
+        token = None
+        for page in _pages(
+            guardduty_client.list_findings,
+            "FindingIds",
+            limit=max_findings,
+            page_size=50,
+            size_key="MaxResults",
+            token_key="NextToken",
+            DetectorId=detector_id,
+            FindingCriteria=filter_criteria,
+        ):
+            token = page.get("NextToken")
+            ids = page.get("FindingIds", [])
+            if ids:
+                ids_retrieved += len(ids)
+                details = guardduty_client.get_findings(DetectorId=detector_id, FindingIds=ids)
+                batch = details.get("Findings", [])
+                if Counter(finding.get("Id") for finding in batch) != Counter(ids):
+                    raise ValueError("GuardDuty did not return details for all listed findings")
+                findings.extend(_clean_datetime_objects(batch))
 
-        finding_ids = findings_response.get("FindingIds", [])
-        print(f"[DEBUG:GuardDuty] Retrieved {len(finding_ids)} finding IDs")
-
-        if not finding_ids:
-            print("[DEBUG:GuardDuty] No findings match the filter criteria")
+        if not findings:
             return {
                 "enabled": True,
                 "message": "No GuardDuty findings match the filter criteria",
                 "findings": [],
                 "debug_info": "GuardDuty query returned no findings matching the criteria",
+                **_continuation(token),
             }
-
-        # Get finding details
-        print(f"[DEBUG:GuardDuty] Retrieving details for {len(finding_ids)} findings")
-        findings_details = guardduty_client.get_findings(
-            DetectorId=detector_id, FindingIds=finding_ids
-        )
-
-        # Process findings to clean up non-serializable objects (like datetime)
-        findings = []
-        raw_findings_count = len(findings_details.get("Findings", []))
-        print(
-            f"[DEBUG:GuardDuty] Processing {raw_findings_count} findings from get_findings response"
-        )
-
-        for finding in findings_details.get("Findings", []):
-            # Convert datetime objects to strings
-            finding = _clean_datetime_objects(finding)
-            findings.append(finding)
-
-        print(f"[DEBUG:GuardDuty] Successfully processed {len(findings)} findings")
 
         # Generate summary
         summary = _summarize_guardduty_findings(findings)
@@ -687,10 +713,11 @@ async def get_guardduty_findings(
             "message": f"Retrieved {len(findings)} GuardDuty findings",
             "findings": findings,
             "summary": summary,
+            **_continuation(token),
             "debug_info": {
                 "detector_id": detector_id,
-                "finding_ids_retrieved": len(finding_ids),
-                "findings_details_retrieved": raw_findings_count,
+                "finding_ids_retrieved": ids_retrieved,
+                "findings_details_retrieved": len(findings),
                 "findings_processed": len(findings),
                 "filter_criteria": filter_criteria,
             },
@@ -760,17 +787,25 @@ async def get_securityhub_findings(
             }
 
         # Get findings with the filter criteria
-        findings_response = securityhub_client.get_findings(
-            Filters=filter_criteria, MaxResults=max_findings
-        )
-
-        findings = findings_response.get("Findings", [])
+        findings = []
+        token = None
+        for page in _pages(
+            securityhub_client.get_findings,
+            "Findings",
+            limit=max_findings,
+            size_key="MaxResults",
+            token_key="NextToken",
+            Filters=filter_criteria,
+        ):
+            findings.extend(page.get("Findings", []))
+            token = page.get("NextToken")
 
         if not findings:
             return {
                 "enabled": True,
                 "message": "No Security Hub findings match the filter criteria",
                 "findings": [],
+                **_continuation(token),
             }
 
         # Process findings to clean up non-serializable objects (like datetime)
@@ -784,6 +819,7 @@ async def get_securityhub_findings(
             "enabled": True,
             "message": f"Retrieved {len(processed_findings)} Security Hub findings",
             "findings": processed_findings,
+            **_continuation(token),
             "summary": _summarize_securityhub_findings(processed_findings),
         }
     except Exception as e:
@@ -842,17 +878,23 @@ async def get_inspector_findings(
             }
 
         # List findings with the filter criteria
-        findings_response = inspector_client.list_findings(
-            filterCriteria=filter_criteria, maxResults=max_findings
-        )
-
-        findings = findings_response.get("findings", [])
+        findings = []
+        token = None
+        for page in _pages(
+            inspector_client.list_findings,
+            "findings",
+            limit=max_findings,
+            filterCriteria=filter_criteria,
+        ):
+            findings.extend(page.get("findings", []))
+            token = page.get("nextToken")
 
         if not findings:
             return {
                 "enabled": True,
                 "message": "No Inspector findings match the filter criteria",
                 "findings": [],
+                **_continuation(token),
             }
 
         # Process findings to clean up non-serializable objects (like datetime)
@@ -866,6 +908,7 @@ async def get_inspector_findings(
             "enabled": True,
             "message": f"Retrieved {len(processed_findings)} Inspector findings",
             "findings": processed_findings,
+            **_continuation(token),
             "summary": _summarize_inspector_findings(processed_findings),
         }
     except Exception as e:
@@ -879,82 +922,76 @@ async def get_inspector_findings(
 
 
 async def get_access_analyzer_findings(
-    region: str, session: boto3.Session, ctx: Context, analyzer_arn: Optional[str] = None
+    region: str,
+    session: boto3.Session,
+    ctx: Context,
+    analyzer_arn: Optional[str] = None,
+    max_findings: int = 100,
 ) -> Dict:
-    """Get findings from IAM Access Analyzer in the specified region.
-
-    Args:
-        region: AWS region to get findings from
-        session: boto3 Session for AWS API calls
-        ctx: MCP context for error reporting
-        analyzer_arn: Optional ARN of a specific analyzer to get findings from
-
-    Returns:
-        Dictionary containing IAM Access Analyzer findings
-    """
+    """Return at most max_findings across external access analyzers in this region."""
     try:
-        # First check if Access Analyzer is enabled
-        analyzer_status = await check_access_analyzer(region, session, ctx)
-        if not analyzer_status.get("enabled", False):
+        if max_findings < 1:
+            raise ValueError("max_findings must be at least 1")
+        client = session.client("accessanalyzer", region_name=region, config=USER_AGENT_CONFIG)
+        # Discover raw ARNs directly: the service-status check would count every finding
+        # in every analyzer before the bounded findings query even starts.
+        analyzers = (
+            analyzer
+            for page in _pages(client.list_analyzers, "analyzers")
+            for analyzer in page.get("analyzers", [])
+        )
+        enabled = False
+        external = False
+        findings = []
+        continuation = {"truncated": False}
+        for analyzer in analyzers:
+            enabled = True
+            # ListFindings v1 only supports external access analyzers.
+            if analyzer["type"] not in ("ACCOUNT", "ORGANIZATION"):
+                continue
+            arn = analyzer["arn"]
+            if analyzer_arn and analyzer_arn != arn:
+                continue
+            external = True
+            remaining = max_findings - len(findings)
+            if not remaining:
+                continuation = {"truncated": True, "next_analyzer_arn": arn}
+                break
+            token = None
+            for page in _pages(client.list_findings, "findings", limit=remaining, analyzerArn=arn):
+                # ListFindings returns full v1 FindingSummary objects, not finding IDs.
+                findings.extend(_clean_datetime_objects(page.get("findings", [])))
+                token = page.get("nextToken")
+            if token:
+                continuation = {**_continuation(token), "next_analyzer_arn": arn}
+                break
+            if analyzer_arn:
+                break
+
+        if not enabled:
             return {
                 "enabled": False,
                 "message": "IAM Access Analyzer is not enabled in this region",
                 "findings": [],
             }
-
-        # Create Access Analyzer client
-        analyzer_client = session.client(
-            "accessanalyzer", region_name=region, config=USER_AGENT_CONFIG
-        )
-
-        analyzers = analyzer_status.get("analyzers", [])
-        if not analyzers:
+        if not findings:
             return {
                 "enabled": True,
-                "message": "No IAM Access Analyzer analyzers found in this region",
+                "message": (
+                    "No external IAM Access Analyzer findings found"
+                    if external
+                    else "No matching external IAM Access Analyzer found in this region"
+                ),
                 "findings": [],
-            }
-
-        all_findings = []
-
-        # If analyzer_arn is provided, only get findings for that analyzer
-        if analyzer_arn:
-            analyzers = [a for a in analyzers if a.get("arn") == analyzer_arn]
-
-        # Get findings for each analyzer
-        for analyzer in analyzers:
-            analyzer_arn = analyzer.get("arn")
-            if not analyzer_arn:
-                continue
-
-            findings_response = analyzer_client.list_findings(
-                analyzerArn=analyzer_arn, maxResults=100
-            )
-
-            finding_ids = findings_response.get("findings", [])
-
-            # Get details for each finding
-            for finding_id in finding_ids:
-                finding_details = analyzer_client.get_finding(
-                    analyzerArn=analyzer_arn, id=finding_id
-                )
-
-                # Clean up non-serializable objects
-                finding_details = _clean_datetime_objects(finding_details)
-                all_findings.append(finding_details)
-
-        if not all_findings:
-            return {
-                "enabled": True,
-                "message": "No IAM Access Analyzer findings found",
-                "findings": [],
+                **continuation,
             }
 
         return {
             "enabled": True,
-            "message": f"Retrieved {len(all_findings)} IAM Access Analyzer findings",
-            "findings": all_findings,
-            "summary": _summarize_access_analyzer_findings(all_findings),
+            "message": f"Retrieved {len(findings)} external IAM Access Analyzer findings",
+            "findings": findings,
+            "summary": _summarize_access_analyzer_findings(findings),
+            **continuation,
         }
     except Exception as e:
         await ctx.error(f"Error getting IAM Access Analyzer findings: {e}")
@@ -1517,36 +1554,32 @@ async def get_macie_findings(
         if filter_criteria is None:
             filter_criteria = {"criterion": {"severity.score": {"gt": 7}}}
 
-        # List findings with the filter criteria
-        findings_response = macie_client.list_findings(
-            findingCriteria=filter_criteria, maxResults=max_findings
-        )
+        # GetFindings accepts at most 50 IDs. Hydrate each list page as a batch.
+        findings = []
+        token = None
+        for page in _pages(
+            macie_client.list_findings,
+            "findingIds",
+            limit=max_findings,
+            page_size=50,
+            findingCriteria=filter_criteria,
+        ):
+            token = page.get("nextToken")
+            ids = page.get("findingIds", [])
+            if ids:
+                details = macie_client.get_findings(findingIds=ids)
+                batch = details.get("findings", [])
+                if Counter(finding.get("id") for finding in batch) != Counter(ids):
+                    raise ValueError("Macie did not return details for all listed findings")
+                findings.extend(_clean_datetime_objects(batch))
 
-        finding_ids = findings_response.get("findingIds", [])
-        print(f"[DEBUG:Macie] Retrieved {len(finding_ids)} finding IDs")
-
-        if not finding_ids:
+        if not findings:
             return {
                 "enabled": True,
                 "message": "No Macie findings match the filter criteria",
                 "findings": [],
+                **_continuation(token),
             }
-
-        # Get finding details
-        print(f"[DEBUG:Macie] Retrieving details for {len(finding_ids)} findings")
-        findings_details = macie_client.get_findings(findingIds=finding_ids)
-
-        # Process findings to clean up non-serializable objects (like datetime)
-        findings = []
-        raw_findings_count = len(findings_details.get("findings", []))
-        print(f"[DEBUG:Macie] Processing {raw_findings_count} findings from get_findings response")
-
-        for finding in findings_details.get("findings", []):
-            # Convert datetime objects to strings
-            finding = _clean_datetime_objects(finding)
-            findings.append(finding)
-
-        print(f"[DEBUG:Macie] Successfully processed {len(findings)} findings")
 
         # Generate summary
         summary = _summarize_macie_findings(findings)
@@ -1557,6 +1590,7 @@ async def get_macie_findings(
             "message": f"Retrieved {len(findings)} Macie findings",
             "findings": findings,
             "summary": summary,
+            **_continuation(token),
         }
     except Exception as e:
         await ctx.error(f"Error getting Macie findings: {e}")

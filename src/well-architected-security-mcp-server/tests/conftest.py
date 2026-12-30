@@ -455,12 +455,8 @@ def mock_accessanalyzer_client(mock_boto3_session):
         ]
     }
 
-    # Mock findings
-    analyzer_client.list_findings.return_value = {
-        "findings": ["12345678-1234-1234-1234-123456789012"]
-    }
-
-    analyzer_client.get_finding.return_value = {
+    # ListFindings returns FindingSummary objects, not bare IDs.
+    finding = {
         "id": "12345678-1234-1234-1234-123456789012",
         "principal": {"AWS": "123456789012"},
         "action": ["s3:GetObject", "s3:ListBucket"],
@@ -471,6 +467,7 @@ def mock_accessanalyzer_client(mock_boto3_session):
         "createdAt": "2023-01-01T00:00:00Z",
         "updatedAt": "2023-01-01T01:00:00Z",
     }
+    analyzer_client.list_findings.return_value = {"findings": [finding]}
 
     yield analyzer_client
 
