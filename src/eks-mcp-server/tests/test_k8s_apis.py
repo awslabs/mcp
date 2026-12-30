@@ -18,7 +18,7 @@ import base64
 import os
 import pytest
 import ssl
-from awslabs.eks_mcp_server.k8s_apis import K8sApis
+from awslabs.eks_mcp_server.k8s_apis import K8sApis, _should_bypass_proxy, _split_host_and_port
 from awslabs.eks_mcp_server.models import Operation
 from datetime import datetime
 from unittest.mock import MagicMock, patch
@@ -1518,6 +1518,110 @@ class TestK8sProxySupport:
             # Verify uppercase proxy was used
             mock_config = mock_k8s_modules['config']
             assert mock_config.proxy == 'http://uppercase-proxy.example.com:8080'
+
+    @pytest.mark.parametrize(
+        ('endpoint', 'no_proxy_env', 'should_bypass'),
+        [
+            ('https://test-cluster.eks.amazonaws.com', {'NO_PROXY': '.eks.amazonaws.com'}, True),
+            ('https://test-cluster.eks.amazonaws.com', {'no_proxy': 'eks.amazonaws.com'}, True),
+            (
+                'https://test-cluster.eks.amazonaws.com',
+                {'NO_PROXY': '*.eks.amazonaws.com'},
+                True,
+            ),
+            ('https://eks.amazonaws.com', {'NO_PROXY': '*.eks.amazonaws.com'}, False),
+            (
+                'https://evil-eks.amazonaws.com',
+                {'NO_PROXY': '.eks.amazonaws.com'},
+                False,
+            ),
+            (
+                'https://test-cluster.eks.amazonaws.com',
+                {'NO_PROXY': '*'},
+                True,
+            ),
+            (
+                'https://10.96.0.1:443',
+                {'NO_PROXY': 'localhost, 10.0.0.0/8'},
+                True,
+            ),
+            (
+                'https://192.168.1.5:6443',
+                {'NO_PROXY': '10.0.0.0/8'},
+                False,
+            ),
+            (
+                'https://api.internal:6443',
+                {'NO_PROXY': 'api.internal:6443'},
+                True,
+            ),
+            (
+                'https://api.internal:8443',
+                {'NO_PROXY': 'api.internal:6443'},
+                False,
+            ),
+            (
+                'https://[::1]:6443',
+                {'NO_PROXY': '[::1]:6443'},
+                True,
+            ),
+            (
+                'https://[::1]:443',
+                {'NO_PROXY': '::1'},
+                True,
+            ),
+            (
+                'https://TEST-CLUSTER.EKS.AMAZONAWS.COM.',
+                {'NO_PROXY': 'eks.amazonaws.com.'},
+                True,
+            ),
+            (
+                'https://test-cluster.eks.amazonaws.com',
+                {'NO_PROXY': 'other.internal', 'no_proxy': 'eks.amazonaws.com'},
+                False,
+            ),
+            (
+                'https://test-cluster.eks.amazonaws.com',
+                {'NO_PROXY': ''},
+                False,
+            ),
+        ],
+    )
+    def test_no_proxy_bypass_behavior(
+        self, mock_k8s_modules, endpoint, no_proxy_env, should_bypass
+    ):
+        """Test that NO_PROXY and no_proxy bypass proxy configuration accurately."""
+        clean_env = {k: v for k, v in os.environ.items() if k not in ('NO_PROXY', 'no_proxy')}
+        clean_env.update(
+            {
+                'HTTPS_PROXY': 'http://proxy.example.com:8080',
+                'HTTP_PROXY': 'http://proxy.example.com:8080',
+                **no_proxy_env,
+            }
+        )
+
+        with patch.dict(os.environ, clean_env, clear=True):
+            K8sApis(endpoint, 'test-token', base64.b64encode(b'test-ca-cert').decode())
+            mock_config = mock_k8s_modules['config']
+            if should_bypass:
+                assert isinstance(mock_config.proxy, MagicMock)
+            else:
+                assert mock_config.proxy == 'http://proxy.example.com:8080'
+
+    def test_no_proxy_helper_edge_cases(self):
+        """Verify host/port parser and bypass helper edge cases."""
+        assert _split_host_and_port('[::1') == ('[::1', None)
+        assert _split_host_and_port('api.internal:abc') == ('api.internal:abc', None)
+        assert _should_bypass_proxy(None, '*') is False
+        assert _should_bypass_proxy('   ', '*') is False
+        assert _should_bypass_proxy('https://', 'localhost') is False
+        assert _should_bypass_proxy('test-cluster.eks.amazonaws.com', 'eks.amazonaws.com') is True
+        assert _should_bypass_proxy('https://foo:99999', 'foo') is True
+        assert _should_bypass_proxy('https://example.com', ',,') is False
+        assert _should_bypass_proxy('https://example.com', '.example.com') is True
+        assert _should_bypass_proxy('https://example.com', ':443') is False
+        assert _should_bypass_proxy('https://10.0.0.1:443', '10.0.0.1') is True
+        assert _should_bypass_proxy('https://.', 'example.com') is False
 
 
 class TestK8sApisFromApiClient:

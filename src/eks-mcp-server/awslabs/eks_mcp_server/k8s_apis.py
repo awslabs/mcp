@@ -15,6 +15,7 @@
 """Kubernetes API client for the EKS MCP Server."""
 
 import base64
+import ipaddress
 import os
 import ssl
 import tempfile
@@ -22,7 +23,98 @@ from awslabs.eks_mcp_server import __version__
 from awslabs.eks_mcp_server.models import Operation
 from loguru import logger
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 from urllib3.util import create_urllib3_context
+
+
+def _split_host_and_port(entry: str) -> tuple[str, Optional[int]]:
+    """Split a NO_PROXY entry into (host_or_cidr, optional_port)."""
+    item = entry.strip().lower()
+    if item.startswith('['):
+        end = item.find(']')
+        if end == -1:
+            return item, None
+        host = item[1:end].rstrip('.')
+        rest = item[end + 1 :]
+        if rest.startswith(':') and rest[1:].isdigit():
+            return host, int(rest[1:])
+        return host, None
+    if item.count(':') == 1:
+        host_part, port_part = item.rsplit(':', 1)
+        if port_part.isdigit():
+            return host_part.rstrip('.'), int(port_part)
+    return item.rstrip('.'), None
+
+
+def _entry_matches_host(
+    entry: str, target_host: str, target_port: Optional[int], target_ip: Any
+) -> bool:
+    """Return True if a single NO_PROXY pattern matches target host and port."""
+    if not entry:
+        return False
+    if entry == '*':
+        return True
+
+    pattern_host, pattern_port = _split_host_and_port(entry)
+    if not pattern_host:
+        return False
+    if pattern_port is not None and pattern_port != target_port:
+        return False
+
+    if target_ip is not None:
+        try:
+            if '/' in pattern_host:
+                return target_ip in ipaddress.ip_network(pattern_host, strict=False)
+            return target_ip == ipaddress.ip_address(pattern_host)
+        except ValueError:
+            pass
+
+    if pattern_host.startswith('*.'):
+        bare = pattern_host[2:].lstrip('.')
+        return bool(bare) and target_host.endswith(f'.{bare}')
+
+    bare = pattern_host.lstrip('.')
+    return bool(bare) and (target_host == bare or target_host.endswith(f'.{bare}'))
+
+
+def _should_bypass_proxy(host_url: Any, no_proxy: Optional[str]) -> bool:
+    """Check whether *host_url* matches any exclusion pattern in *no_proxy*."""
+    if not no_proxy or not isinstance(host_url, str) or not host_url.strip():
+        return False
+
+    candidate = host_url.strip()
+    if '://' not in candidate:
+        candidate = f'https://{candidate}'
+    parsed = urlparse(candidate)
+    if not parsed.hostname:
+        return False
+
+    target_host = parsed.hostname.lower().rstrip('.')
+    if not target_host:
+        return False
+
+    default_port = (
+        443
+        if parsed.scheme.lower() == 'https'
+        else 80
+        if parsed.scheme.lower() == 'http'
+        else None
+    )
+    try:
+        parsed_port = parsed.port
+    except ValueError:
+        parsed_port = None
+    target_port = parsed_port if parsed_port is not None else default_port
+
+    try:
+        target_ip = ipaddress.ip_address(target_host)
+    except ValueError:
+        target_ip = None
+
+    return any(
+        _entry_matches_host(part.strip(), target_host, target_port, target_ip)
+        for part in no_proxy.split(',')
+    )
 
 
 class K8sApis:
@@ -132,6 +224,11 @@ class K8sApis:
         )
 
         if not proxy_url:
+            return
+
+        no_proxy = os.environ.get('NO_PROXY') or os.environ.get('no_proxy')
+        if _should_bypass_proxy(getattr(config, 'host', None), no_proxy):
+            logger.debug(f'Bypassing proxy for {config.host} due to NO_PROXY={no_proxy}')
             return
 
         logger.debug(f'Configuring proxy: {proxy_url}')

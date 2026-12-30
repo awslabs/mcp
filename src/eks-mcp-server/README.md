@@ -295,7 +295,8 @@ The `env` field in the MCP server definition allows you to configure environment
         "AWS_PROFILE": "my-profile",
         "AWS_REGION": "us-west-2",
         "HTTP_PROXY": "http://proxy.example.com:8080",
-        "HTTPS_PROXY": "https://proxy.example.com:8080"
+        "HTTPS_PROXY": "https://proxy.example.com:8080",
+        "NO_PROXY": "localhost,127.0.0.1,.eks.amazonaws.com"
       }
     }
   }
@@ -347,13 +348,13 @@ Specifies the path to the kubeconfig file. Used when `EKS_AUTH_MODE=kubeconfig`.
 * Default: `~/.kube/config`
 * Example: `"KUBECONFIG": "/path/to/my/kubeconfig"`
 
-#### `HTTP_PROXY` / `HTTPS_PROXY` (optional)
+#### `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` (optional)
 
-Configures proxy settings for HTTP and HTTPS connections. These environment variables are used when the EKS MCP server needs to make outbound connections to the K8s API server through a proxy or firewall.
+Configures proxy settings and bypass rules for HTTP and HTTPS connections. These environment variables are used when the EKS MCP server needs to make outbound connections to the K8s API server through a proxy or firewall.
 
 * Default: None (Direct connections are used if not set).
-* Example: `"HTTP_PROXY": "http://proxy.example.com:8080"`, `"HTTPS_PROXY": "https://proxy.example.com:8080"`
-* Note: Both variables can be set to the same proxy server if it handles both HTTP and HTTPS traffic.
+* Example: `"HTTP_PROXY": "http://proxy.example.com:8080"`, `"HTTPS_PROXY": "https://proxy.example.com:8080"`, `"NO_PROXY": "localhost,127.0.0.1,.eks.amazonaws.com"`
+* Note: Both proxy variables can be set to the same proxy server if it handles both HTTP and HTTPS traffic. Uppercase `NO_PROXY` takes precedence over lowercase `no_proxy` and supports exact hosts, domain/wildcard suffixes (`.example.com`, `*.example.com`), `*`, optional `:port`, and IP/CIDR ranges.
 
 ## Tools
 
