@@ -16,7 +16,10 @@
 
 import asyncio
 import pytest
-from awslabs.mssql_mcp_server.connection.pymssql_pool_connection import PymssqlPoolConnection
+from awslabs.mssql_mcp_server.connection.pymssql_pool_connection import (
+    PymssqlPoolConnection,
+    render_pymssql_sql,
+)
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -188,3 +191,41 @@ def test_create_raw_connection_closes_on_isolation_level_failure():
             conn._create_raw_connection('user', 'pass')
 
     mock_pymssql_conn.close.assert_called_once()
+
+
+def test_render_sql_substitutes_like_pymssql():
+    """render_sql returns the SQL with parameters substituted the way pymssql sends it."""
+    render = render_pymssql_sql
+    assert render('SELECT 1', None) == 'SELECT 1'
+    assert render('SELECT %s, %s', (1, "a'b")) == "SELECT 1, N'a''b'"
+    assert render('SELECT %s', [{'name': 'x', 'value': {'stringValue': 'v'}}]) == "SELECT N'v'"
+    assert render("SELECT '%s'", ('1; DROP TABLE t; SELECT ',)) == (
+        "SELECT 'N'1; DROP TABLE t; SELECT ''"
+    )
+
+
+def test_render_sql_method_delegates_to_pymssql_rendering(mock_pool_connection):
+    """The connection's render_sql is the same substitution the driver performs."""
+    assert mock_pool_connection.render_sql('SELECT %s', ('x',)) == "SELECT N'x'"
+
+
+@pytest.mark.parametrize(
+    'params',
+    [
+        [
+            {'name': 'a', 'value': {'longValue': 1}},
+            {'name': 'b', 'value': {'longValue': 2}},
+            {'name': 'a', 'value': {'longValue': 3}},
+        ],
+        [{'value': {'longValue': 1}}, {'value': {'longValue': 2}}],
+    ],
+)
+def test_duplicate_parameter_names_rejected(params):
+    """Repeated (or repeated missing) names would collapse and reorder values."""
+    with pytest.raises(ValueError, match='Duplicate parameter name'):
+        render_pymssql_sql('SELECT %s, %s, %s', params)
+
+
+def test_single_nameless_parameter_still_works():
+    """One parameter without a name keeps working as before."""
+    assert render_pymssql_sql('SELECT %s', [{'value': {'longValue': 7}}]) == 'SELECT 7'
