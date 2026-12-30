@@ -26,6 +26,7 @@ from awslabs.security_agent_mcp_server.scanner import GIT_SAFE_CONFIG, Scanner, 
 from awslabs.security_agent_mcp_server.state import StateManager
 from botocore.exceptions import ClientError
 from contextlib import nullcontext
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 
@@ -1387,7 +1388,7 @@ class TestDiffScanRepoGitConfig:
             path=str(folder), base_ref='HEAD'
         )
 
-        assert 'core.worktree or a .git file' in result['error']
+        assert result['error'] == scanner_module.LAYOUT_ERROR
         mock_client.upload_to_s3.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1458,6 +1459,248 @@ class TestDiffScanRepoGitConfig:
         mock_client.upload_to_s3.assert_not_called()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('layout', ['plain-git-dir', 'linked-worktree'])
+    async def test_commondir_naming_another_repository_is_refused(
+        self, mock_client, mock_state, tmp_path, layout
+    ):
+        """A commondir file that points at another repository's git directory stops the scan."""
+        other = tmp_path / 'other'
+        _init_repo(other)
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        scanned = repo
+        git_dir = repo / '.git'
+        if layout == 'linked-worktree':
+            scanned = tmp_path / 'linked'
+            _git(repo, 'worktree', 'add', '-q', '-b', 'feature', str(scanned))
+            git_dir = repo / '.git' / 'worktrees' / 'linked'
+        (git_dir / 'commondir').write_text(f'{other / ".git"}\n')
+        (scanned / 'app.py').write_text('x = 2\n')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(scanned), base_ref='HEAD'
+        )
+
+        assert result['error'] == scanner_module.LAYOUT_ERROR
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'name',
+        [
+            'objects',
+            'objects/pack',
+            'objects/info/alternates',
+            'loose-object',
+            'objects/info/commit-graphs/graph.graph',
+            'lfs/objects/aa/aa/' + 'a' * 64,
+        ],
+    )
+    async def test_symlink_in_object_store_is_refused(
+        self, mock_client, mock_state, tmp_path, name
+    ):
+        """A link anywhere in the object store or the LFS store stops the scan."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / '.git' / 'objects' / 'info' / 'alternates').write_text('')
+        (repo / 'app.py').write_text('x = 2\n')
+        if name == 'loose-object':
+            planted = next((repo / '.git' / 'objects').glob('??/*'))
+        else:
+            planted = repo / '.git' / name
+            if not planted.exists():
+                planted.parent.mkdir(parents=True, exist_ok=True)
+                planted.write_text('outside file\n')
+        moved = tmp_path / 'moved'
+        planted.rename(moved)
+        planted.symlink_to(moved)
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert 'symbolic link or special file' in result['error']
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(
+        not hasattr(os, 'geteuid') or os.geteuid() == 0,
+        reason='needs a non-root POSIX user, for whom a mode-0111 folder cannot be listed',
+    )
+    @pytest.mark.parametrize('store', ['objects', 'lfs'])
+    async def test_link_in_unlistable_folder_is_refused(
+        self, mock_client, mock_state, tmp_path, store
+    ):
+        """A folder that can be entered but not listed doesn't hide a link from the check.
+
+        objects: a link to another repository's loose object. lfs: a link to an outside file.
+        """
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / 'app.py').write_text('x = 2\n')
+        if store == 'objects':
+            other = tmp_path / 'other'
+            _init_repo(other)
+            source = next((other / '.git' / 'objects').glob('??/*'))
+            hidden = repo / '.git' / 'objects' / source.parent.name
+            hidden.mkdir(exist_ok=True)
+            link = hidden / source.name
+            if link.exists():
+                link.unlink()
+            link.symlink_to(source)
+        else:
+            outside = tmp_path / 'outside'
+            outside.write_text('outside file\n')
+            hidden = repo / '.git' / 'lfs' / 'objects' / 'aa'
+            (hidden / 'aa').mkdir(parents=True)
+            (hidden / 'aa' / ('a' * 64)).symlink_to(outside)
+        hidden.chmod(0o111)
+        try:
+            result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+                path=str(repo), base_ref='HEAD'
+            )
+        finally:
+            hidden.chmod(0o755)
+
+        assert result['error'] == "Could not read the repository's git directory."
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_empty_path_entry_does_not_run_committed_program(
+        self, mock_client, mock_state, tmp_path, marker, isolated_git, monkeypatch
+    ):
+        """An empty PATH entry doesn't make a filter run a git-lfs committed in the repo."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        (repo / '.gitattributes').write_text('*.bin filter=lfs\n')
+        (repo / 'data.bin').write_text('one\n')
+        planted = repo / 'git-lfs'
+        planted.write_text(f'#!/bin/sh\ntouch {marker}\nexit 1\n')
+        planted.chmod(0o755)
+        _git(repo, 'add', '.gitattributes', 'data.bin', 'git-lfs')
+        _git(repo, 'commit', '-qm', 'planted')
+        (repo / 'data.bin').write_text('two\n')
+        # A global LFS-style filter, set up only after the commit so the test's own git
+        # commands don't run it.
+        isolated_git.write_text('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n')
+        monkeypatch.setenv('PATH', os.pathsep + os.environ['PATH'])
+
+        await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert not marker.exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'planted, expected',
+        [
+            ('lfs-file', 'symbolic link or special file'),
+            ('no-objects', 'somewhere other than the scanned folder'),
+            ('newline-in-path', "Could not read the repository's git directory."),
+        ],
+    )
+    async def test_unusable_lfs_or_object_store_is_refused(
+        self, mock_client, mock_state, tmp_path, planted, expected
+    ):
+        """A bad LFS store, a missing object store or an unnameable repository path is refused."""
+        repo = tmp_path / ('re\npo' if planted == 'newline-in-path' else 'repo')
+        _init_repo(repo)
+        (repo / 'app.py').write_text('x = 2\n')
+        if planted == 'lfs-file':
+            (repo / '.git' / 'lfs').write_text('')
+        elif planted == 'no-objects':
+            shutil.rmtree(repo / '.git' / 'objects')
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert expected in result['error']
+        mock_client.upload_to_s3.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_global_git_lfs_files_are_archived(
+        self, mock_client, mock_state, tmp_path, isolated_git
+    ):
+        """With Git LFS set up in the global config, LFS files check out from the local store."""
+        if shutil.which('git-lfs') is None:
+            pytest.skip('git-lfs is not installed')
+        isolated_git.write_text(
+            '[filter "lfs"]\n'
+            '\tclean = git-lfs clean -- %f\n'
+            '\tsmudge = git-lfs smudge -- %f\n'
+            '\tprocess = git-lfs filter-process\n'
+            '\trequired = true\n'
+        )
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        _git(repo, 'lfs', 'track', '*.bin')
+        (repo / 'big.bin').write_bytes(b'large content\n')
+        _git(repo, 'add', '.gitattributes', 'big.bin')
+        _git(repo, 'commit', '-qm', 'lfs')
+        # Make the index entry for big.bin trusted, so git diff doesn't run the clean filter
+        # (which would put the object into the temporary git directory's own LFS store).
+        past = time.time() - 60
+        os.utime(repo / 'big.bin', (past, past))
+        _git(repo, 'update-index', '--refresh')
+        (repo / 'app.py').write_text('x = 2\n')
+        uploaded = _capture_uploads(mock_client)
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert result['status'] == 'STARTED'
+        with zipfile.ZipFile(io.BytesIO(uploaded[0])) as archive:
+            assert archive.read('big.bin') == b'large content\n'
+
+    @pytest.mark.asyncio
+    async def test_repo_filemode_setting_is_kept(self, mock_client, mock_state, tmp_path):
+        """core.filemode=false in the repository's config still hides mode-only changes."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        _git(repo, 'config', 'core.filemode', 'false')
+        (repo / 'app.py').chmod(0o755)
+        (repo / 'app.py').write_text('x = 2\n')
+        uploaded = _capture_uploads(mock_client)
+
+        result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+            path=str(repo), base_ref='HEAD'
+        )
+
+        assert result['status'] == 'STARTED'
+        assert '+x = 2' in uploaded[1].decode()
+        assert 'mode' not in uploaded[1].decode()
+
+    @pytest.mark.asyncio
+    async def test_repo_autocrlf_setting_is_kept_and_bad_value_dropped(
+        self, mock_client, mock_state, tmp_path
+    ):
+        """core.autocrlf is carried over; a value outside the accepted set is left out."""
+        repo = tmp_path / 'repo'
+        _init_repo(repo)
+        _git(repo, 'config', 'core.autocrlf', 'input')
+        _git(repo, 'config', 'core.symlinks', '$(touch planted)')
+        seen = []
+        real_write = Path.write_text
+
+        def record(self, data, *args, **kwargs):
+            if self.name == 'config':
+                seen.append(data)
+            return real_write(self, data, *args, **kwargs)
+
+        (repo / 'app.py').write_text('x = 2\n')
+        with patch.object(Path, 'write_text', record):
+            result = await Scanner(client=mock_client, state=mock_state).start_diff_scan(
+                path=str(repo), base_ref='HEAD'
+            )
+
+        assert result['status'] == 'STARTED'
+        assert '\tautocrlf = input\n' in seen[0]
+        assert 'symlinks' not in seen[0]
+
+    @pytest.mark.asyncio
     async def test_repository_with_only_packed_refs_is_scanned(
         self, mock_client, mock_state, tmp_path
     ):
@@ -1496,7 +1739,7 @@ class TestDiffScanRepoGitConfig:
                 path=str(repo), base_ref='HEAD'
             )
 
-        assert 'core.worktree or a .git file' in result['error']
+        assert result['error'] == scanner_module.LAYOUT_ERROR
         mock_client.upload_to_s3.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1540,11 +1783,57 @@ class TestDiffScanRepoGitConfig:
         monkeypatch.setattr(scanner_module, 'GIT_PROGRAM_NAMES', ('git.exe',))
         monkeypatch.setenv('PATH', os.pathsep.join([str(repo), str(tools)]))
 
-        assert scanner_module._find_git(str(repo)) == os.path.realpath(tools / 'git.exe')
+        assert scanner_module._find_git(str(repo)) == str(tools / 'git.exe')
 
         monkeypatch.setenv('PATH', str(repo))
         with pytest.raises(ValueError, match='git is not installed'):
             scanner_module._find_git(str(repo))
+
+    def test_git_shim_link_is_run_by_its_own_path(self, tmp_path, monkeypatch):
+        """A git on PATH that is a link (a mise or asdf shim) is returned as the link."""
+        repo = tmp_path / 'repo'
+        repo.mkdir()
+        shims, real = tmp_path / 'shims', tmp_path / 'real'
+        shims.mkdir()
+        real.mkdir()
+        (real / 'dispatcher').write_text('')
+        (real / 'dispatcher').chmod(0o755)
+        (shims / 'git').symlink_to(real / 'dispatcher')
+        monkeypatch.setattr(scanner_module, 'GIT_PROGRAM_NAMES', ('git',))
+        monkeypatch.setenv('PATH', str(shims))
+
+        assert scanner_module._find_git(str(repo)) == str(shims / 'git')
+
+    def test_git_link_into_scanned_folder_is_skipped(self, tmp_path, monkeypatch):
+        """A git on PATH that links to a program inside the scanned folder is passed over."""
+        repo = tmp_path / 'repo'
+        repo.mkdir()
+        (repo / 'planted').write_text('')
+        (repo / 'planted').chmod(0o755)
+        shims = tmp_path / 'shims'
+        shims.mkdir()
+        (shims / 'git').symlink_to(repo / 'planted')
+        monkeypatch.setattr(scanner_module, 'GIT_PROGRAM_NAMES', ('git',))
+        monkeypatch.setenv('PATH', str(shims))
+
+        with pytest.raises(ValueError, match='git is not installed'):
+            scanner_module._find_git(str(repo))
+
+    def test_windows_quoted_path_entry_is_searched(self, tmp_path, monkeypatch):
+        """On Windows, a PATH entry in double quotes is searched without its quotes."""
+        repo = tmp_path / 'repo'
+        repo.mkdir()
+        tools = tmp_path / 'tools'
+        tools.mkdir()
+        (tools / 'git.exe').write_text('')
+        (tools / 'git.exe').chmod(0o755)
+        monkeypatch.setattr(scanner_module, 'GIT_PROGRAM_NAMES', ('git.exe',))
+        monkeypatch.setenv('PATH', f'"{tools}"')
+
+        with patch.object(scanner_module.os, 'name', 'nt'):
+            found = scanner_module._find_git(str(repo))
+
+        assert found == str(tools / 'git.exe')
 
 
 class TestRepositoryDiscovery:

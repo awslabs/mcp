@@ -109,6 +109,23 @@ MAX_GIT_POINTER_BYTES = 4096
 # safe.bareRepository was added in git 2.38; older releases ignore it.
 MIN_GIT_VERSION = (2, 38)
 
+# Repository settings that describe the checkout's file system rather than name a program or
+# a path, with the values the temporary config accepts for each. Git for Windows and macOS
+# write some of these into every repository; without them the diff shows spurious mode or
+# line-ending changes.
+GIT_PLATFORM_SETTINGS = {
+    key: {'true', 'false', 'yes', 'no', 'on', 'off', '1', '0'}
+    for key in ('core.filemode', 'core.symlinks', 'core.ignorecase', 'core.precomposeunicode')
+}
+GIT_PLATFORM_SETTINGS['core.autocrlf'] = {'true', 'false', 'input'}
+
+# The message names only the setting, never a path or value from the config.
+LAYOUT_ERROR = (
+    "This repository's git settings (core.worktree, commondir or a .git file) place its "
+    'working tree or git directory somewhere other than the scanned folder, which '
+    'start_diff_scan does not support. Use start_security_scan instead.'
+)
+
 
 def _is_within(path: str, root: str) -> bool:
     """Whether path is root or inside it. Both must be absolute, resolved paths."""
@@ -120,23 +137,35 @@ def _is_within(path: str, root: str) -> bool:
         return False
 
 
+def _absolute_path_entries() -> list[str]:
+    """The absolute entries of PATH, without surrounding double quotes on Windows."""
+    entries = []
+    for entry in os.environ.get('PATH', '').split(os.pathsep):
+        if os.name == 'nt':
+            # Windows allows PATH entries in double quotes.
+            entry = entry.strip('"')
+        if entry and os.path.isabs(entry):
+            entries.append(entry)
+    return entries
+
+
 def _find_git(untrusted_dir: str) -> str:
     """Return the full path of the git program, never one inside untrusted_dir.
 
     Only absolute PATH entries are searched, so the current folder is never searched (a
-    program search on Windows otherwise looks there first). A git found inside untrusted_dir
-    is skipped.
+    program search on Windows otherwise looks there first). A git that is inside
+    untrusted_dir, or is a link to a file inside it, is skipped. The path found on PATH is
+    returned rather than the link's target, so shims that dispatch on the name they were run
+    by (mise, asdf) still work.
 
     Raises:
         ValueError: if no such git is found.
     """
     root = os.path.realpath(untrusted_dir)
-    for entry in os.environ.get('PATH', '').split(os.pathsep):
-        if not entry or not os.path.isabs(entry):
-            continue
+    for entry in _absolute_path_entries():
         for name in GIT_PROGRAM_NAMES:
-            candidate = os.path.realpath(os.path.join(entry, name))
-            if _is_within(candidate, root):
+            candidate = os.path.abspath(os.path.join(entry, name))
+            if _is_within(candidate, root) or _is_within(os.path.realpath(candidate), root):
                 continue
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
@@ -169,9 +198,28 @@ def _is_plain(path: Path, directory: bool) -> bool:
         return True
     raise ValueError(
         "This repository's git directory holds a symbolic link or special file in place of "
-        'HEAD, refs or the index, which start_diff_scan does not support. Use '
+        'HEAD, refs, the index or the object store, which start_diff_scan does not support. Use '
         'start_security_scan instead.'
     )
+
+
+def _check_tree(root: Path) -> None:
+    """Check that everything under the plain directory root is a plain directory or file.
+
+    Raises:
+        ValueError: if a symbolic link or special file is found.
+        OSError: if a folder can't be listed (one that can be entered but not listed
+            could otherwise hide a link).
+    """
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for parent, dirs, names in os.walk(root, onerror=fail):
+        for name in dirs:
+            _is_plain(Path(parent) / name, directory=True)
+        for name in names:
+            _is_plain(Path(parent) / name, directory=False)
 
 
 def _find_repository(abs_path: str) -> tuple[str, str, str, bool]:
@@ -200,13 +248,24 @@ def _find_repository(abs_path: str) -> tuple[str, str, str, bool]:
             continue
         if not (git_dir / 'HEAD').is_file():
             continue
+        redirected = git_dir != top / '.git'
         common_dir = git_dir
-        if (git_dir / 'commondir').is_file():
-            common = _read_pointer(git_dir / 'commondir', '')
+        if os.path.lexists(git_dir / 'commondir'):
+            common = (
+                _read_pointer(git_dir / 'commondir', '')
+                if (git_dir / 'commondir').is_file()
+                else None
+            )
             if common is None:
                 raise ValueError(f'{abs_path} has a git directory start_diff_scan cannot read.')
             common_dir = Path(os.path.realpath(git_dir / common))
-        redirected = git_dir != top / '.git'
+            # Only a linked worktree's git directory, <common>/worktrees/<name>, names a
+            # shared one. Anywhere else, commondir would make the scan read another
+            # repository's refs and objects.
+            if not redirected or (
+                git_dir.parent.name != 'worktrees' or git_dir.parent.parent != common_dir
+            ):
+                raise ValueError(LAYOUT_ERROR)
         return str(top), str(git_dir), str(common_dir), redirected
     raise ValueError(f'{abs_path} is not inside a git repository.')
 
@@ -356,12 +415,7 @@ class Scanner:
                     values += Scanner._read_repo_config(git, read_env, view, file, key)
                 return values
 
-            # The message names only the setting, never a path or value from the config.
-            layout_error = (
-                "This repository's git settings (core.worktree or a .git file) place its "
-                'working tree or git directory somewhere other than the scanned folder, which '
-                'start_diff_scan does not support. Use start_security_scan instead.'
-            )
+            layout_error = LAYOUT_ERROR
             worktrees = [os.path.realpath(os.path.join(git_dir, w)) for w in read('core.worktree')]
             if any(w != top for w in worktrees):
                 raise ValueError(layout_error)
@@ -391,8 +445,20 @@ class Scanner:
             config = '[core]\n\trepositoryformatversion = {}\n\tbare = false\n'.format(
                 0 if object_format == 'sha1' else 1
             )
+            for key, accepted in GIT_PLATFORM_SETTINGS.items():
+                values = [v.strip().lower() for v in read(key)]
+                if values and values[-1] in accepted:
+                    config += f'\t{key.split(".")[1]} = {values[-1]}\n'
             if object_format != 'sha1':
                 config += f'[extensions]\n\tobjectformat = {object_format}\n'
+            # Git LFS keeps its objects under the git directory, which here is the temporary
+            # one; point it at the repository's own store so LFS files still check out.
+            lfs = common_path / 'lfs'
+            # Missing is fine (git-lfs creates it); links in it are refused below.
+            if any(c in str(lfs) for c in '\n\r'):
+                raise ValueError("Could not read the repository's git directory.")
+            lfs_value = str(lfs).replace('\\', '\\\\').replace('"', '\\"')
+            config += f'[lfs]\n\tstorage = "{lfs_value}"\n'
             (view_path / 'config').write_text(config)
             (view_path / 'info').mkdir()
             (view_path / 'info' / 'attributes').write_text(GIT_VIEW_ATTRIBUTES)
@@ -408,12 +474,17 @@ class Scanner:
                 present = [f for f in files if _is_plain(f, directory=False)]
                 if git_dir_path / 'HEAD' not in present:
                     raise ValueError(layout_error)
+                # A link anywhere in the object store or the LFS store would let the scan read
+                # another repository's objects or any file on the machine (git-lfs checks only
+                # an object's size, not its hash).
+                objects = common_path / 'objects'
+                if not _is_plain(objects, directory=True):
+                    raise ValueError(layout_error)
+                _check_tree(objects)
+                if _is_plain(lfs, directory=True):
+                    _check_tree(lfs)
                 if _is_plain(refs, directory=True):
-                    for root, dirs, names in os.walk(refs):
-                        for name in dirs:
-                            _is_plain(Path(root) / name, directory=True)
-                        for name in names:
-                            _is_plain(Path(root) / name, directory=False)
+                    _check_tree(refs)
                     shutil.copytree(refs, view_path / 'refs')
                 else:
                     (view_path / 'refs').mkdir()
@@ -432,6 +503,13 @@ class Scanner:
                 'GIT_OBJECT_DIRECTORY': str(common_path / 'objects'),
                 # Never fetch a missing object.
                 'GIT_NO_LAZY_FETCH': '1',
+                # Git sets the working tree as the current folder of the programs it starts
+                # (git-lfs, sh). On Windows this keeps their program search out of that
+                # folder; it has no effect elsewhere. Untested on Windows.
+                'NoDefaultCurrentDirectoryInExePath': '1',
+                # An empty, '.' or other relative entry would make those programs' search look
+                # in the working tree.
+                'PATH': os.pathsep.join(_absolute_path_entries()),
             }
             yield _RepoGit(git, env, str(Path(abs_path).resolve()))
         finally:
