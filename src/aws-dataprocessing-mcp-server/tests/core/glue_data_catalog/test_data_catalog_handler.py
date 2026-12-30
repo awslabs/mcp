@@ -1960,6 +1960,11 @@ class TestDataCatalogManager:
             },
             'Parameters': {'new-param': 'new-value'},
         }
+        mcp_tags = {
+            'ManagedBy': 'DataprocessingMcpServer',
+            'ResourceType': 'GluePartition',
+            'CreatedAt': '2023-01-01T00:00:00',
+        }
 
         # Mock the get_partition response to indicate the partition is MCP managed
         mock_glue_client.get_partition.return_value = {
@@ -1967,7 +1972,7 @@ class TestDataCatalogManager:
                 'Values': partition_values,
                 'DatabaseName': database_name,
                 'TableName': table_name,
-                'Parameters': {'mcp:managed': 'true', 'mcp:ResourceType': 'GluePartition'},
+                'Parameters': {**mcp_tags, 'old-param': 'old-value'},
             }
         }
 
@@ -2007,10 +2012,11 @@ class TestDataCatalogManager:
                 == 's3://test-bucket/test-db/test-table/year=2023/month=01/day=01/'
             )
 
-            # Verify that the MCP tags were preserved and new parameters were added
-            assert call_args['PartitionInput']['Parameters']['mcp:managed'] == 'true'
-            assert call_args['PartitionInput']['Parameters']['mcp:ResourceType'] == 'GluePartition'
-            assert call_args['PartitionInput']['Parameters']['new-param'] == 'new-value'
+            # Verify that the MCP tags were preserved and the other parameters were replaced
+            assert call_args['PartitionInput']['Parameters'] == {
+                'new-param': 'new-value',
+                **mcp_tags,
+            }
 
             # Verify the response
             assert isinstance(result, CallToolResult)

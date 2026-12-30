@@ -214,6 +214,26 @@ class AwsHelper:
         return tags
 
     @staticmethod
+    def get_mcp_tags(parameters: Dict[str, str]) -> Dict[str, str]:
+        """Get the MCP management tags stored in a Glue resource's Parameters.
+
+        CreateTable and CreatePartition do not accept AWS tags, so the MCP management tags
+        are stored in Parameters. Updates replace Parameters, so these entries must be
+        carried over or the resource is no longer recognized as MCP managed.
+
+        Args:
+            parameters: Parameters of the existing Glue resource
+
+        Returns:
+            The MCP management tags, or an empty dictionary if the resource has none
+        """
+        if parameters.get(MCP_MANAGED_TAG_KEY) != MCP_MANAGED_TAG_VALUE:
+            return {}
+
+        tag_keys = (MCP_MANAGED_TAG_KEY, MCP_RESOURCE_TYPE_TAG_KEY, MCP_CREATION_TIME_TAG_KEY)
+        return {key: parameters[key] for key in tag_keys if key in parameters}
+
+    @staticmethod
     def convert_tags_to_aws_format(
         tags: Dict[str, str], format_type: str = 'key_value'
     ) -> List[Dict[str, str]]:

@@ -383,7 +383,10 @@ class TestDataCatalogDatabaseManager:
 
         # Mock the get_database response to indicate the database is MCP managed
         mock_glue_client.get_database.return_value = {
-            'Database': {'Name': database_name, 'Parameters': {'mcp:managed': 'true'}}
+            'Database': {
+                'Name': database_name,
+                'Parameters': {'ManagedBy': 'DataprocessingMcpServer'},
+            }
         }
 
         # Mock the AWS helper is_resource_mcp_managed method
@@ -415,7 +418,9 @@ class TestDataCatalogDatabaseManager:
             assert call_args['DatabaseInput']['Name'] == database_name
             assert call_args['DatabaseInput']['Description'] == description
             assert call_args['DatabaseInput']['LocationUri'] == location_uri
-            assert 'mcp:managed' in call_args['DatabaseInput']['Parameters']
+            assert (
+                call_args['DatabaseInput']['Parameters']['ManagedBy'] == 'DataprocessingMcpServer'
+            )
             assert call_args['DatabaseInput']['Parameters']['key1'] == 'updated-value1'
             assert call_args['DatabaseInput']['Parameters']['key2'] == 'updated-value2'
             assert call_args['CatalogId'] == catalog_id

@@ -632,6 +632,14 @@ class TestAwsHelper:
         with patch.dict(os.environ, {CUSTOM_TAGS_ENV_VAR: 'invalid'}):
             assert AwsHelper.is_custom_tags_enabled() is False
 
+    def test_get_mcp_tags(self):
+        """Test that get_mcp_tags returns only the tags the server wrote."""
+        tags = AwsHelper.prepare_resource_tags('GlueTable')
+
+        assert AwsHelper.get_mcp_tags({**tags, 'classification': 'parquet'}) == tags
+        assert AwsHelper.get_mcp_tags({'CreatedAt': 'today', 'ManagedBy': 'someone-else'}) == {}
+        assert AwsHelper.get_mcp_tags({}) == {}
+
     def test_prepare_resource_tags_with_custom_tags_enabled(self):
         """Test that prepare_resource_tags returns only additional tags when custom tags are enabled."""
         with patch.object(AwsHelper, 'is_custom_tags_enabled', return_value=True):

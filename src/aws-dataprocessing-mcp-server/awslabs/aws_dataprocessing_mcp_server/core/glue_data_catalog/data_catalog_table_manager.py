@@ -530,9 +530,7 @@ class DataCatalogTableManager:
                 # Preserve MCP management tags in the update
                 if 'Parameters' in table_input:
                     # Make sure we keep the MCP tags
-                    for key, value in parameters.items():
-                        if key.startswith('mcp:'):
-                            table_input['Parameters'][key] = value
+                    table_input['Parameters'].update(AwsHelper.get_mcp_tags(parameters))
                 else:
                     # Copy all parameters including MCP tags
                     table_input['Parameters'] = parameters
