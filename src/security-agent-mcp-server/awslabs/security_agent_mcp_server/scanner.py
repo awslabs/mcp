@@ -18,6 +18,8 @@ import gitignorefile
 import hashlib
 import os
 import re
+import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -25,9 +27,10 @@ import zipfile
 from awslabs.security_agent_mcp_server.aws_client import SecurityAgentClient
 from awslabs.security_agent_mcp_server.state import StateManager
 from botocore.exceptions import ClientError
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 
 MAX_ZIP_SIZE = 2 * 1024 * 1024 * 1024  # 2GB
@@ -55,13 +58,16 @@ EXCLUDE_FILES = {
     '*.pyo',
 }
 
-# Settings passed on every git command the diff scan runs. The scanned tree's own git
-# configuration is not trusted: core.fsmonitor names a program git runs when it refreshes
-# the index, hooks such as post-index-change run when git rewrites the index, and with git's
-# default safe.bareRepository=all a committed directory laid out like a bare repository is
-# used as one, so the config committed inside it applies. core.hooksPath points at a path that
-# can't hold hooks. On Windows, git is expected to read /dev/null as \dev\null on the current
-# drive, which the scanned tree can't create either; this is untested on Windows.
+# The diff scan never lets git read the scanned repository's own configuration: much of
+# it names programs git runs (core.fsmonitor, filter drivers, tar.<format>.command,
+# gpg.program, promisor remotes), and core.worktree points git at files outside the scanned
+# folder. Instead, git runs against a temporary git directory holding a config written here,
+# copies of the repository's HEAD, refs and index, and the repository's object store (see
+# Scanner._isolated_git). Settings from the user's own global and system config still apply.
+#
+# These settings are passed on every diff scan git command as well. core.hooksPath points at
+# a path that can't hold hooks. On Windows, git is expected to read /dev/null as \dev\null on
+# the current drive, which the scanned tree can't create either; this is untested on Windows.
 GIT_SAFE_CONFIG = [
     '-c',
     'core.fsmonitor=false',
@@ -71,28 +77,258 @@ GIT_SAFE_CONFIG = [
     'safe.bareRepository=explicit',
 ]
 
+# Environment variables that would point git at a different repository, work tree, index or
+# object store than the ones the diff scan sets up.
+GIT_LOCATION_ENV = {
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_COMMON_DIR',
+    'GIT_NAMESPACE',
+    'GIT_CEILING_DIRECTORIES',
+    'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+}
 
-def _git_env() -> dict[str, str]:
-    """Environment for the diff scan's git commands.
+# File names the diff scan looks for on PATH. Only git.exe on Windows: a .cmd or .bat file
+# would be run through cmd.exe.
+GIT_PROGRAM_NAMES = ('git.exe',) if os.name == 'nt' else ('git',)
 
-    GIT_NO_LAZY_FETCH stops git from fetching a missing object from a promisor remote, which
-    would run the remote's upload-pack command from the scanned repository's config. Git
-    releases before 2.45 ignore it, so the diff scan also refuses repositories whose own config
-    sets up a promisor remote (see ``Scanner._repo_config_risks``).
-    """
-    return {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
+# Attributes for the temporary git directory. $GIT_DIR/info/attributes overrides the
+# .gitattributes files committed in the tree; export-subst would make git archive expand
+# placeholders such as %G?, which runs the signature-checking program.
+GIT_VIEW_ATTRIBUTES = '* -export-subst\n'
 
+# Extension values the temporary git directory copies from the repository.
+SUPPORTED_OBJECT_FORMATS = {'sha1', 'sha256'}
+
+# A .git file or gitdir file longer than this is not a git pointer file.
+MAX_GIT_POINTER_BYTES = 4096
 
 # safe.bareRepository was added in git 2.38; older releases ignore it.
 MIN_GIT_VERSION = (2, 38)
 
-# Config scopes that come from the scanned repository rather than from the user's machine.
-REPO_CONFIG_SCOPES = {'local', 'worktree'}
+# Repository settings that describe the checkout's file system rather than name a program or
+# a path, with the values the temporary config accepts for each. Git for Windows and macOS
+# write some of these into every repository; without them the diff shows spurious mode or
+# line-ending changes.
+GIT_PLATFORM_SETTINGS = {
+    key: {'true', 'false', 'yes', 'no', 'on', 'off', '1', '0'}
+    for key in ('core.filemode', 'core.symlinks', 'core.ignorecase', 'core.precomposeunicode')
+}
+GIT_PLATFORM_SETTINGS['core.autocrlf'] = {'true', 'false', 'input'}
 
-# Repository config the diff scan refuses, because no git option turns it off on every
-# supported git release: filter drivers (clean, smudge, process) run during git diff and
-# git archive, and a promisor remote is fetched from when an object is missing.
-REPO_CONFIG_RISK_PATTERN = r'^(filter\.|extensions\.partialclone$|remote\..*\.promisor$)'
+# The message names only the setting, never a path or value from the config.
+LAYOUT_ERROR = (
+    "This repository's git settings (core.worktree, commondir or a .git file) place its "
+    'working tree or git directory somewhere other than the scanned folder, which '
+    'start_diff_scan does not support. Use start_security_scan instead.'
+)
+
+# Files in an object store that name other object stores git reads objects from (see
+# gitrepository-layout(5), objects/info/alternates and objects/info/http-alternates). Git
+# follows alternates whether their paths are absolute or relative, and follows the
+# alternates of those stores in turn, so a repository with any would let the scan put
+# another repository's files into source.zip and diff.patch.
+OBJECT_SOURCE_FILES = ('alternates', 'http-alternates')
+
+# Read at most this much of an alternates file; a longer one is refused.
+MAX_ALTERNATES_BYTES = 64 * 1024
+
+OBJECT_SOURCE_ERROR = (
+    "This repository's object store lists other object stores (objects/info/alternates or "
+    'objects/info/http-alternates), as git clone --shared or --reference creates. '
+    'start_diff_scan reads objects only from the scanned repository. Run git repack -a -d '
+    'and remove the alternates file, or use start_security_scan instead.'
+)
+
+
+def _is_within(path: str, root: str) -> bool:
+    """Whether path is root or inside it. Both must be absolute, resolved paths."""
+    try:
+        return os.path.commonpath([os.path.normcase(path), os.path.normcase(root)]) == (
+            os.path.normcase(root)
+        )
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def _absolute_path_entries() -> list[str]:
+    """The absolute entries of PATH, without surrounding double quotes on Windows."""
+    entries = []
+    for entry in os.environ.get('PATH', '').split(os.pathsep):
+        if os.name == 'nt':
+            # Windows allows PATH entries in double quotes.
+            entry = entry.strip('"')
+        if entry and os.path.isabs(entry):
+            entries.append(entry)
+    return entries
+
+
+def _find_git(untrusted_dir: str) -> str:
+    """Return the full path of the git program, never one inside untrusted_dir.
+
+    Only absolute PATH entries are searched, so the current folder is never searched (a
+    program search on Windows otherwise looks there first). A git that is inside
+    untrusted_dir, or is a link to a file inside it, is skipped. The path found on PATH is
+    returned rather than the link's target, so shims that dispatch on the name they were run
+    by (mise, asdf) still work.
+
+    Raises:
+        ValueError: if no such git is found.
+    """
+    root = os.path.realpath(untrusted_dir)
+    for entry in _absolute_path_entries():
+        for name in GIT_PROGRAM_NAMES:
+            candidate = os.path.abspath(os.path.join(entry, name))
+            if _is_within(candidate, root) or _is_within(os.path.realpath(candidate), root):
+                continue
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    raise ValueError('git is not installed or not in PATH.')
+
+
+def _read_pointer(path: Path, prefix: str) -> Optional[str]:
+    """Read a one-line git pointer file such as '.git' ('gitdir: <path>'), or None."""
+    with open(path, 'rb') as f:
+        data = f.read(MAX_GIT_POINTER_BYTES + 1)
+    if len(data) > MAX_GIT_POINTER_BYTES:
+        return None
+    text = data.decode('utf-8', errors='replace').strip()
+    if not text.startswith(prefix):
+        return None
+    return text[len(prefix) :].strip() or None
+
+
+def _is_plain(path: Path, directory: bool) -> bool:
+    """Whether path exists as a plain directory (or regular file), without following links.
+
+    Raises:
+        ValueError: if path is a symbolic link or some other kind of file.
+    """
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    if stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode):
+        return True
+    raise ValueError(
+        "This repository's git directory holds a symbolic link or special file in place of "
+        'HEAD, refs, the index or the object store, which start_diff_scan does not support. Use '
+        'start_security_scan instead.'
+    )
+
+
+def _check_tree(root: Path) -> None:
+    """Check that everything under the plain directory root is a plain directory or file.
+
+    Raises:
+        ValueError: if a symbolic link or special file is found.
+        OSError: if a folder can't be listed (one that can be entered but not listed
+            could otherwise hide a link).
+    """
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for parent, dirs, names in os.walk(root, onerror=fail):
+        for name in dirs:
+            _is_plain(Path(parent) / name, directory=True)
+        for name in names:
+            _is_plain(Path(parent) / name, directory=False)
+
+
+def _check_object_sources(objects: Path) -> None:
+    """Refuse an object store that lists other object stores.
+
+    Git skips empty lines and lines starting with '#' in an alternates file; any other line
+    names an object store, so it is refused, whatever its path or protocol.
+
+    Raises:
+        ValueError: if objects/info holds an alternates or http-alternates entry, or a
+            symbolic link or special file in their place.
+        OSError: if such a file can't be read.
+    """
+    for name in OBJECT_SOURCE_FILES:
+        path = objects / 'info' / name
+        if not _is_plain(path, directory=False):
+            continue
+        with open(path, 'rb') as f:
+            data = f.read(MAX_ALTERNATES_BYTES + 1)
+        if len(data) > MAX_ALTERNATES_BYTES or any(
+            line and not line.startswith(b'#') for line in data.split(b'\n')
+        ):
+            raise ValueError(OBJECT_SOURCE_ERROR)
+
+
+def _find_repository(abs_path: str) -> tuple[str, str, str, bool]:
+    """Find the repository containing abs_path without running git.
+
+    Returns (top, git_dir, common_dir, redirected): the folder holding the '.git' entry, the
+    git directory it names, the shared git directory (different for a linked worktree), and
+    whether the git directory lies somewhere other than top/.git (a '.git' file or symlink).
+    Only '.git' entries are used, so a committed directory laid out like a bare repository is
+    never taken for a repository.
+
+    Raises:
+        ValueError: if abs_path is not inside a git repository.
+    """
+    start = Path(abs_path).resolve()
+    for top in (start, *start.parents):
+        dot_git = top / '.git'
+        if dot_git.is_file():
+            target = _read_pointer(dot_git, 'gitdir:')
+            if target is None:
+                continue
+            git_dir = Path(os.path.realpath(top / target))
+        elif dot_git.is_dir():
+            git_dir = Path(os.path.realpath(dot_git))
+        else:
+            continue
+        if not (git_dir / 'HEAD').is_file():
+            continue
+        redirected = git_dir != top / '.git'
+        common_dir = git_dir
+        if os.path.lexists(git_dir / 'commondir'):
+            common = (
+                _read_pointer(git_dir / 'commondir', '')
+                if (git_dir / 'commondir').is_file()
+                else None
+            )
+            if common is None:
+                raise ValueError(f'{abs_path} has a git directory start_diff_scan cannot read.')
+            common_dir = Path(os.path.realpath(git_dir / common))
+            # Only a linked worktree's git directory, <common>/worktrees/<name>, names a
+            # shared one. Anywhere else, commondir would make the scan read another
+            # repository's refs and objects.
+            if not redirected or (
+                git_dir.parent.name != 'worktrees' or git_dir.parent.parent != common_dir
+            ):
+                raise ValueError(LAYOUT_ERROR)
+        return str(top), str(git_dir), str(common_dir), redirected
+    raise ValueError(f'{abs_path} is not inside a git repository.')
+
+
+class _RepoGit:
+    """Runs git for the diff scan against the temporary git directory."""
+
+    def __init__(self, git: str, env: dict[str, str], cwd: str):
+        """Hold the git program, environment and working folder for each command."""
+        self.git = git
+        self.env = env
+        self.cwd = cwd
+
+    def run(self, args: list[str], timeout: int) -> subprocess.CompletedProcess:
+        """Run git with GIT_SAFE_CONFIG and args."""
+        return subprocess.run(
+            [self.git, *GIT_SAFE_CONFIG, *args],
+            cwd=self.cwd,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
 
 
 class Scanner:
@@ -125,7 +361,7 @@ class Scanner:
             )
 
     @staticmethod
-    def _check_git_version() -> None:
+    def _check_git_version(git: str) -> None:
         """Refuse git releases older than MIN_GIT_VERSION.
 
         Older releases silently ignore safe.bareRepository, so a committed directory laid out
@@ -135,7 +371,7 @@ class Scanner:
             ValueError: if git is older than MIN_GIT_VERSION or its version can't be read.
         """
         result = subprocess.run(
-            ['git', 'version'],
+            [git, 'version'],
             capture_output=True,
             text=True,
             timeout=30,
@@ -154,47 +390,177 @@ class Scanner:
             )
 
     @staticmethod
-    def _repo_config_risks(abs_path: str) -> list[str]:
-        """Return the kinds of risky settings in the repository's own git config.
+    def _read_repo_config(git: str, env: dict[str, str], cwd: str, file: Path, key: str) -> list:
+        """Read every value of key from one repository config file, as data.
 
-        The result holds ``'filter drivers'`` and/or ``'a promisor remote'`` (see
-        ``REPO_CONFIG_RISK_PATTERN``), or is empty. Settings from the user's global or system
-        config (for example Git LFS) are the user's own and are allowed; only the repository's
-        config, including files it includes, comes from the scanned tree.
-
-        This check and the git commands that follow are separate calls, so a process writing
-        to the repository's config at the same time could change it in between.
+        ``git config --file`` reads only that file and does not follow include.path, so
+        nothing the file names is run or read.
 
         Raises:
-            ValueError: if git can't report the config (for example, the repository is owned
-                by another user). The scan must not go ahead unchecked.
+            ValueError: if git can't read the file.
         """
+        if not file.is_file():
+            return []
         result = subprocess.run(
-            ['git', *GIT_SAFE_CONFIG, 'config', '--show-scope', '--name-only', '--get-regexp']
-            + [REPO_CONFIG_RISK_PATTERN],
-            cwd=abs_path,
-            env=_git_env(),
+            [git, 'config', '--file', str(file), '--no-includes', '--get-all', key],
+            cwd=cwd,
+            env=env,
             capture_output=True,
             text=True,
             timeout=30,
         )
-        # Exit code 1 means no matching settings.
+        # Exit code 1 means the key is not set.
         if result.returncode == 1:
             return []
         if result.returncode != 0:
             raise ValueError(
-                f'Could not check the repository git config (git config exited with '
+                f'Could not read the repository git config (git config exited with '
                 f'{result.returncode}).'
             )
-        risks = []
-        for line in result.stdout.splitlines():
-            scope, _, name = line.partition('\t')
-            if scope not in REPO_CONFIG_SCOPES:
-                continue
-            kind = 'filter drivers' if name.startswith('filter.') else 'a promisor remote'
-            if kind not in risks:
-                risks.append(kind)
-        return risks
+        return result.stdout.splitlines()
+
+    @staticmethod
+    @contextmanager
+    def _isolated_git(abs_path: str) -> Iterator[_RepoGit]:
+        """Set up git to read the repository at abs_path without using its git config.
+
+        Git runs with GIT_DIR set to a temporary directory holding a config written here,
+        GIT_WORK_TREE set to the folder holding '.git', and GIT_OBJECT_DIRECTORY set to the
+        repository's object store. The repository's HEAD, refs, packed-refs, shallow file and
+        index are copied in, so git diff and git archive resolve refs and compare the working
+        tree as they would in the repository itself. Submodules are not entered (git diff
+        runs with --ignore-submodules=all), so their own git config is not used either.
+
+        Refs that depend on the repository's config, such as @{upstream}, don't resolve.
+
+        Raises:
+            ValueError: if abs_path is not in a git repository, git is not found outside it,
+                git is too old, or the repository's layout or format is one this can't copy.
+        """
+        top, git_dir, common_dir, redirected = _find_repository(abs_path)
+        git = _find_git(top)
+        Scanner._check_git_version(git)
+        view = tempfile.mkdtemp(prefix='security-agent-git-')
+        try:
+            base_env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
+            # Reads of the repository's config files run in the empty temporary directory, and
+            # git's repository search stops at its parent.
+            read_env = {**base_env, 'GIT_CEILING_DIRECTORIES': os.path.dirname(view)}
+            git_dir_path, common_path = Path(git_dir), Path(common_dir)
+            config_files = [common_path / 'config', git_dir_path / 'config.worktree']
+
+            def read(key: str) -> list:
+                values = []
+                for file in config_files:
+                    values += Scanner._read_repo_config(git, read_env, view, file, key)
+                return values
+
+            layout_error = LAYOUT_ERROR
+            worktrees = [os.path.realpath(os.path.join(git_dir, w)) for w in read('core.worktree')]
+            if any(w != top for w in worktrees):
+                raise ValueError(layout_error)
+            if redirected and not worktrees:
+                # A linked worktree's git directory points back at its .git file.
+                back = git_dir_path / 'gitdir'
+                target = _read_pointer(back, '') if back.is_file() else None
+                if target is None or os.path.realpath(
+                    os.path.join(git_dir, target)
+                ) != os.path.join(top, '.git'):
+                    raise ValueError(layout_error)
+
+            ref_storage = [v.lower() for v in read('extensions.refstorage')]
+            if any(v != 'files' for v in ref_storage):
+                raise ValueError(
+                    'start_diff_scan does not support repositories that store refs in the '
+                    'reftable format. Use start_security_scan instead.'
+                )
+            object_format = ([v.lower() for v in read('extensions.objectformat')] or ['sha1'])[-1]
+            if object_format not in SUPPORTED_OBJECT_FORMATS:
+                raise ValueError(
+                    'start_diff_scan does not support this repository object format. Use '
+                    'start_security_scan instead.'
+                )
+
+            view_path = Path(view)
+            config = '[core]\n\trepositoryformatversion = {}\n\tbare = false\n'.format(
+                0 if object_format == 'sha1' else 1
+            )
+            for key, accepted in GIT_PLATFORM_SETTINGS.items():
+                values = [v.strip().lower() for v in read(key)]
+                if values and values[-1] in accepted:
+                    config += f'\t{key.split(".")[1]} = {values[-1]}\n'
+            if object_format != 'sha1':
+                config += f'[extensions]\n\tobjectformat = {object_format}\n'
+            # Git LFS keeps its objects under the git directory, which here is the temporary
+            # one; point it at the repository's own store so LFS files still check out.
+            lfs = common_path / 'lfs'
+            # Missing is fine (git-lfs creates it); links in it are refused below.
+            if any(c in str(lfs) for c in '\n\r'):
+                raise ValueError("Could not read the repository's git directory.")
+            lfs_value = str(lfs).replace('\\', '\\\\').replace('"', '\\"')
+            config += f'[lfs]\n\tstorage = "{lfs_value}"\n'
+            (view_path / 'config').write_text(config)
+            (view_path / 'info').mkdir()
+            (view_path / 'info' / 'attributes').write_text(GIT_VIEW_ATTRIBUTES)
+            # Only plain files and directories are copied, refs/ included: a symbolic link here
+            # could point at any file or device on the machine, and reading a device can block
+            # forever.
+            files = [git_dir_path / 'HEAD']
+            files += [common_path / name for name in ('packed-refs', 'shallow')]
+            # A split index keeps its shared part next to the index.
+            files += [git_dir_path / 'index', *git_dir_path.glob('sharedindex.*')]
+            refs = common_path / 'refs'
+            try:
+                present = [f for f in files if _is_plain(f, directory=False)]
+                if git_dir_path / 'HEAD' not in present:
+                    raise ValueError(layout_error)
+                # A link anywhere in the object store or the LFS store would let the scan read
+                # another repository's objects or any file on the machine (git-lfs checks only
+                # an object's size, not its hash).
+                objects = common_path / 'objects'
+                if not _is_plain(objects, directory=True):
+                    raise ValueError(layout_error)
+                _check_tree(objects)
+                # Git reads objects only from GIT_OBJECT_DIRECTORY (set below) and the stores
+                # its alternates name. A linked worktree's own git directory holds no object
+                # store git uses, but one there is refused the same way, so no layout can
+                # carry an alternates file into a later git release that reads it.
+                _check_object_sources(objects)
+                if git_dir_path != common_path:
+                    _check_object_sources(git_dir_path / 'objects')
+                if _is_plain(lfs, directory=True):
+                    _check_tree(lfs)
+                if _is_plain(refs, directory=True):
+                    _check_tree(refs)
+                    shutil.copytree(refs, view_path / 'refs')
+                else:
+                    (view_path / 'refs').mkdir()
+                for source in present:
+                    # copy2 keeps the mtime: git trusts an index entry's cached stat data
+                    # only when the file is older than the index, so a fresh mtime on the
+                    # copy would hide an edit made in the same second as the last index write.
+                    shutil.copy2(source, view_path / source.name)
+            except OSError:
+                raise ValueError("Could not read the repository's git directory.")
+
+            env = {
+                **base_env,
+                'GIT_DIR': view,
+                'GIT_WORK_TREE': top,
+                'GIT_OBJECT_DIRECTORY': str(common_path / 'objects'),
+                # Never fetch a missing object.
+                'GIT_NO_LAZY_FETCH': '1',
+                # Git sets the working tree as the current folder of the programs it starts
+                # (git-lfs, sh). On Windows this keeps their program search out of that
+                # folder; it has no effect elsewhere. Untested on Windows.
+                'NoDefaultCurrentDirectoryInExePath': '1',
+                # An empty, '.' or other relative entry would make those programs' search look
+                # in the working tree.
+                'PATH': os.pathsep.join(_absolute_path_entries()),
+            }
+            yield _RepoGit(git, env, str(Path(abs_path).resolve()))
+        finally:
+            shutil.rmtree(view, ignore_errors=True)
 
     def _zip_and_upload_source(self, path: str, abs_path: str, s3_bucket: str) -> tuple[str, int]:
         """Zip the workspace and upload to a stable per-workspace S3 key, overwriting any prior upload.
@@ -217,32 +583,18 @@ class Scanner:
         return s3_url, zip_size
 
     def _zip_committed_and_upload(
-        self, abs_path: str, base_ref: str, s3_bucket: str
+        self, abs_path: str, base_ref: str, s3_bucket: str, git: _RepoGit
     ) -> tuple[str, int]:
         """Zip the committed state at base_ref using git archive and upload.
 
-        Returns (s3_url, zip_size_bytes).
+        git comes from ``_isolated_git``. Returns (s3_url, zip_size_bytes).
         """
         tmp = tempfile.NamedTemporaryFile(suffix='.zip', delete=False)
         tmp.close()
         try:
             try:
-                result = subprocess.run(
-                    [
-                        'git',
-                        *GIT_SAFE_CONFIG,
-                        'archive',
-                        '--format=zip',
-                        '-o',
-                        tmp.name,
-                        '--',
-                        base_ref,
-                    ],
-                    cwd=abs_path,
-                    env=_git_env(),
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
+                result = git.run(
+                    ['archive', '--format=zip', '-o', tmp.name, '--', base_ref], timeout=120
                 )
             except FileNotFoundError:
                 raise ValueError('git is not installed or not in PATH.')
@@ -393,59 +745,47 @@ class Scanner:
 
         # 1. Generate diff: base_ref vs working tree (fail fast if no changes)
         # --no-ext-diff and --no-textconv keep diff.external and textconv drivers from running.
-        diff_cmd = [
-            'git',
-            *GIT_SAFE_CONFIG,
+        # --ignore-submodules=all keeps git from running inside submodules, whose own git
+        # config would apply there.
+        diff_args = [
             'diff',
             '--no-ext-diff',
             '--no-textconv',
+            '--ignore-submodules=all',
             base_ref,
             '--',
         ]
 
         try:
-            self._check_git_version()
-            # The message names only fixed kinds of settings, never text from the config.
-            risks = self._repo_config_risks(abs_path)
-            if risks:
-                return {
-                    'error': f"This repository's own git config sets {' and '.join(risks)}, "
-                    'which can run programs during a diff scan. Remove them from the '
-                    'repository config, or use start_security_scan instead.'
-                }
-            diff_result = subprocess.run(
-                diff_cmd,
-                cwd=abs_path,
-                env=_git_env(),
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            with self._isolated_git(abs_path) as git:
+                try:
+                    diff_result = git.run(diff_args, timeout=60)
+                except subprocess.TimeoutExpired:
+                    return {'error': 'git diff timed out (>60s). Try a narrower base_ref.'}
+
+                if diff_result.returncode != 0:
+                    return {
+                        'error': f'git diff failed: {diff_result.stderr.strip()}. '
+                        f'Verify that "{base_ref}" is a valid ref in this repo.'
+                    }
+
+                diff_content = diff_result.stdout
+                if not diff_content.strip():
+                    return {'error': f'No diff found for git diff {base_ref} --. Nothing to scan.'}
+
+                # 2. Zip committed state at base_ref (baseline) and upload
+                s3_url, zip_size = self._zip_committed_and_upload(
+                    abs_path, base_ref, s3_bucket, git
+                )
         except ValueError as e:
             return {'error': str(e)}
         except FileNotFoundError:
             return {'error': 'git is not installed or not in PATH.'}
         except subprocess.TimeoutExpired:
-            return {'error': 'git diff timed out (>60s). Try a narrower base_ref.'}
-
-        if diff_result.returncode != 0:
-            return {
-                'error': f'git diff failed: {diff_result.stderr.strip()}. '
-                f'Verify that "{base_ref}" is a valid ref in this repo.'
-            }
-
-        diff_content = diff_result.stdout
-        if not diff_content.strip():
-            return {'error': f'No diff found for git diff {base_ref} --. Nothing to scan.'}
+            return {'error': 'git timed out while preparing the diff scan.'}
 
         scan_id = f'scan-{uuid.uuid4().hex[:8]}'
         title = title or f'diff-{base_ref}-{datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")}'
-
-        # 2. Zip committed state at base_ref (baseline) and upload
-        try:
-            s3_url, zip_size = self._zip_committed_and_upload(abs_path, base_ref, s3_bucket)
-        except ValueError as e:
-            return {'error': str(e)}
 
         # 3. Get or create code review for this workspace
         code_review_id = self._state.get_code_review_id(abs_path)
