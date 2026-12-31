@@ -497,7 +497,12 @@ the tool contract, only to what is allowed).
 
 Classification uses PostgreSQL parse-node type plus a small set of structural
 fields (`CopyStmt`, `SelectStmt.intoClause`) and decoded function/GUC names for
-the explicit semantic inventories. A denied word used as an identifier, alias, or string literal is
+the explicit semantic inventories. A function name is matched not only on
+`FuncCall` nodes but also on the `A_Indirection` / `ColumnRef` nodes PostgreSQL
+produces for field-notation calls, because `(expr).fn` and `alias.fn` invoke a
+one-argument `fn` exactly as `fn(expr)` does (PostgreSQL docs 8.16.5); matching
+only `FuncCall` would let a denylisted one-argument function through in this
+spelling. A denied word used as an identifier, alias, or string literal is
 a `String`/`A_Const` node, not a statement node, so it is never mistaken for the
 operation — and a denied operation cannot be hidden by comments, quoting, or
 Unicode escapes, because pglast strips/decodes all of those during parsing
@@ -521,6 +526,11 @@ engine share one parser:
   parsing, so the dangerous-function and security-GUC checks match on the
   resolved name. This is the class the reported bug exploited against the regex
   guard; pglast closes it by construction (verified — §5.5.1).
+- **Field-notation function calls**: `(expr).pg_read_file` and
+  `alias.pg_read_file` parse as `A_Indirection` / `ColumnRef`, not `FuncCall`,
+  but PostgreSQL executes them as `pg_read_file(expr)` (docs 8.16.5). The
+  function-name checks inspect these node types too, so a one-argument
+  denylisted function cannot be smuggled past the guard this way.
 - **Stacked queries**: rejected by the single-statement rule.
 - **Data-modifying CTEs**: rejected by the whole-tree walk, not just root type
   (`WITH x AS (INSERT … RETURNING *) SELECT …` has an `InsertStmt` node in the

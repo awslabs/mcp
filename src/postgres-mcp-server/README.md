@@ -467,7 +467,7 @@ Representative boundaries:
 Regardless of mode, a dangerous set is always rejected — command execution
 (`COPY … TO/FROM PROGRAM`), host filesystem access (`COPY … TO/FROM '<file>'`,
 `pg_read_file`, `lo_import`, the `pg_ls_dir` and `adminpack` families),
-SSRF/exfiltration (`dblink`, `aws_lambda.invoke`, `aws_s3.query_export_to_s3`),
+SSRF/exfiltration (`dblink` and the outbound AWS integration schemas `aws_lambda`, `aws_s3`, and the Aurora ML `aws_bedrock`/`aws_sagemaker`/`aws_comprehend`, denied by schema so new functions in them are covered),
 DoS/corruption/severe server control (`pg_sleep`, backend termination, advisory
 lock acquisition, recovery control, `pg_surgery`, buffer-cache eviction),
 dynamic SQL-string executors that would otherwise run a denylisted call hidden
