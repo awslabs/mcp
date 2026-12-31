@@ -15,7 +15,7 @@
 """SQL Query Analyzer for detecting write operations and preventing SQL injection."""
 
 import re
-from typing import Optional
+from typing import Optional, Tuple
 
 
 class SqlAnalyzer:
@@ -43,6 +43,10 @@ class SqlAnalyzer:
         r'\b(?:LOAD\s+DATA|LOAD\s+XML)\b',
         # Athena UNLOAD operation (writes query results to S3)
         r'\b(?:UNLOAD)\b',
+        # Athena / Iceberg / Hive table maintenance and prepared-statement operations
+        r'\b(?:VACUUM|OPTIMIZE|MSCK|PREPARE|DEALLOCATE)\b',
+        # Session and transaction state mutations
+        r'\b(?:SET\s+(?:SESSION|ROLE|PATH|TIME\s+ZONE|TRANSACTION)|RESET\s+(?:SESSION|ROLE))\b',
         # Plugin operations
         r'\b(?:INSTALL\s+PLUGIN|UNINSTALL\s+PLUGIN)\b',
     ]
@@ -77,6 +81,69 @@ class SqlAnalyzer:
         return cls._COMPILED_READ_PATTERNS
 
     @classmethod
+    def _scan_sql(cls, sql: str, *, mask_quotes: bool) -> Tuple[str, bool]:
+        """Scan SQL left to right, stripping comments and optionally masking quoted spans.
+
+        Follows Trino lexical rules: single-quoted strings ('...'), double-quoted
+        identifiers ("..."), and backtick identifiers (`...`) support doubled-quote
+        escaping; '--' comments terminate at CR or LF; '/*' comments terminate at the
+        first '*/'. Tracks whether any quoted span or block comment was unterminated.
+
+        Args:
+            sql: The SQL query string
+            mask_quotes: Whether to replace each closed quoted span with a neutral placeholder
+
+        Returns:
+            Tuple of (scanned SQL string, whether an unterminated quote or block comment was seen)
+        """
+        out = []
+        i = 0
+        n = len(sql)
+        has_unterminated = False
+        no_more_block_close = False
+        while i < n:
+            ch = sql[i]
+            if ch in ("'", '"', '`'):
+                # Quoted span; a doubled quote is an escaped quote
+                j = i + 1
+                closed = False
+                while j < n:
+                    if sql[j] == ch:
+                        if j + 1 < n and sql[j + 1] == ch:
+                            j += 2
+                            continue
+                        closed = True
+                        break
+                    j += 1
+                if closed:
+                    out.append(' ? ' if mask_quotes else sql[i : j + 1])
+                    i = j + 1
+                else:
+                    has_unterminated = True
+                    out.append(sql[i:])
+                    break
+            elif sql.startswith('--', i):
+                j = i + 2
+                while j < n and sql[j] not in '\r\n':
+                    j += 1
+                i = j
+                out.append(' ')
+            elif sql.startswith('/*', i):
+                end = -1 if no_more_block_close else sql.find('*/', i + 2)
+                if end != -1:
+                    out.append(' ')
+                    i = end + 2
+                else:
+                    no_more_block_close = True
+                    has_unterminated = True
+                    out.append(ch)
+                    i += 1
+            else:
+                out.append(ch)
+                i += 1
+        return ''.join(out), has_unterminated
+
+    @classmethod
     def _remove_sql_comments(cls, sql: str) -> str:
         """Remove SQL comments the way the SQL engine reads them.
 
@@ -90,36 +157,60 @@ class SqlAnalyzer:
         Returns:
             SQL string with comments removed
         """
-        out = []
-        i = 0
-        n = len(sql)
-        while i < n:
-            ch = sql[i]
-            if ch in ("'", '"', '`'):
-                # Quoted span; a doubled quote is an escaped quote
-                j = i + 1
-                while j < n:
-                    if sql[j] == ch:
-                        if j + 1 < n and sql[j + 1] == ch:
-                            j += 2
-                            continue
-                        break
-                    j += 1
-                out.append(sql[i : j + 1])
-                i = j + 1
-            elif sql.startswith('--', i):
-                j = i + 2
-                while j < n and sql[j] not in '\r\n':
-                    j += 1
-                i = j
-                out.append(' ')
-            elif sql.startswith('/*', i) and sql.find('*/', i + 2) != -1:
-                out.append(' ')
-                i = sql.find('*/', i + 2) + 2
-            else:
-                out.append(ch)
-                i += 1
-        return ''.join(out)
+        cleaned_sql, _ = cls._scan_sql(sql, mask_quotes=False)
+        return cleaned_sql
+
+    @classmethod
+    def _strip_comments_and_quotes(cls, sql: str) -> Tuple[str, bool]:
+        """Strip SQL comments and mask quoted literals/identifiers in a single pass.
+
+        Each closed quoted span is replaced with a padded neutral placeholder so
+        adjacent tokens never fuse, leading/trailing quoted tokens cannot vanish,
+        and keywords or semicolons inside quotes do not trigger checks.
+
+        Args:
+            sql: The raw SQL query string
+
+        Returns:
+            Tuple of (normalized SQL string, True if an unterminated quote or comment was seen)
+        """
+        cleaned_sql, has_unterminated = cls._scan_sql(sql, mask_quotes=True)
+        return cls._normalize_whitespace(cleaned_sql), has_unterminated
+
+    @staticmethod
+    def _has_balanced_parens(sql: str) -> bool:
+        """Check whether parentheses are balanced in comment- and quote-stripped SQL.
+
+        Args:
+            sql: Sanitized SQL string with comments and quoted spans stripped
+
+        Returns:
+            True if parentheses are balanced, False otherwise
+        """
+        depth = 0
+        for ch in sql:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth < 0:
+                    return False
+        return depth == 0
+
+    @classmethod
+    def _matches_write_pattern(cls, cleaned_sql: str) -> bool:
+        """Check whether comment- and quote-stripped SQL matches any write pattern.
+
+        Args:
+            cleaned_sql: Normalized SQL string with comments and quoted spans stripped
+
+        Returns:
+            True if any write pattern matches, False otherwise
+        """
+        for compiled_pattern in cls._get_compiled_write_patterns():
+            if compiled_pattern.search(cleaned_sql):
+                return True
+        return False
 
     @classmethod
     def _normalize_whitespace(cls, sql: str) -> str:
@@ -191,21 +282,15 @@ class SqlAnalyzer:
         if not sql:
             return False
 
-        # Preprocess SQL to remove comments and normalize whitespace
-        cleaned_sql = cls._preprocess_sql(sql)
+        # Strip comments and quoted spans; fail closed on unterminated quotes/comments
+        cleaned_sql, has_unterminated = cls._strip_comments_and_quotes(sql)
+        if has_unterminated:
+            return True
 
         if not cleaned_sql:
             return False
 
-        # Use compiled patterns for better performance
-        compiled_patterns = cls._get_compiled_write_patterns()
-
-        # Check for write operation patterns using compiled regex
-        for compiled_pattern in compiled_patterns:
-            if compiled_pattern.search(cleaned_sql):
-                return True
-
-        return False
+        return cls._matches_write_pattern(cleaned_sql)
 
     @classmethod
     def is_read_only_query(cls, sql: Optional[str]) -> bool:
@@ -223,19 +308,27 @@ class SqlAnalyzer:
         if not sql:
             return False
 
-        # Preprocess SQL to remove comments and normalize whitespace
-        cleaned_sql = cls._preprocess_sql(sql)
-
-        if not cleaned_sql:
+        # Strip comments and quoted spans; fail closed on unterminated quotes/comments
+        cleaned_sql, has_unterminated = cls._strip_comments_and_quotes(sql)
+        if has_unterminated or not cleaned_sql:
             return False
 
         # First check if it contains any write operations
-        if cls.contains_write_operations(sql):
+        if cls._matches_write_pattern(cleaned_sql):
             return False
 
-        # Then check if it starts with a read-only operation
-        # We look for the first SQL keyword after preprocessing
-        first_keyword_match = re.match(r'^\s*(\w+)', cleaned_sql, re.IGNORECASE | re.VERBOSE)
+        # Reject multi-statement queries while allowing optional trailing semicolons
+        stripped_sql = cleaned_sql.rstrip('; ')
+        if not stripped_sql or ';' in stripped_sql:
+            return False
+
+        # Fail closed on unbalanced unquoted parentheses
+        if not cls._has_balanced_parens(stripped_sql):
+            return False
+
+        # Allow parenthesized read-only queries such as (SELECT 1)
+        candidate_sql = stripped_sql.lstrip('( ')
+        first_keyword_match = re.match(r'^\s*(\w+)', candidate_sql, re.IGNORECASE | re.VERBOSE)
         if not first_keyword_match:
             return False
 
@@ -270,8 +363,8 @@ class SqlAnalyzer:
         if not cleaned_sql:
             return 'UNKNOWN'
 
-        # Convert to uppercase and extract first keyword
-        upper_sql = cleaned_sql.upper()
+        # Convert to uppercase and extract first keyword (allowing leading parentheses)
+        upper_sql = cleaned_sql.lstrip('( ').upper()
         first_keyword_match = re.match(r'^\s*(\w+)', upper_sql)
 
         if first_keyword_match:
