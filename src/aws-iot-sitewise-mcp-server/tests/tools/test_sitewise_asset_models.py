@@ -102,7 +102,6 @@ class TestSiteWiseAssetModels:
             'assetModelCreationDate': Mock(),
             'assetModelLastUpdateDate': Mock(),
             'assetModelVersion': '1',
-            'assetModelVersionDescription': 'Initial version',
             'assetModelExternalId': 'external-123',
         }
         mock_response['assetModelCreationDate'].isoformat.return_value = '2023-01-01T00:00:00Z'
@@ -119,6 +118,9 @@ class TestSiteWiseAssetModels:
         assert result['success'] is True
         assert result['asset_model_id'] == '12345678-1234-1234-1234-123456789012'
         assert result['asset_model_name'] == 'Test Model'
+        assert result['asset_model_description'] == 'Test description'
+        assert result['asset_model_version'] == '1'
+        assert 'asset_model_version_description' not in result
 
     @patch(
         'awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_asset_models.create_sitewise_client'
@@ -506,7 +508,6 @@ class TestSiteWiseAssetModels:
             'assetModelCreationDate': Mock(),
             'assetModelLastUpdateDate': Mock(),
             'assetModelVersion': '1',
-            'assetModelVersionDescription': 'Version 1',
             'assetModelExternalId': 'ext-123',
         }
         mock_response['assetModelCreationDate'].isoformat.return_value = '2023-01-01T00:00:00Z'
@@ -521,11 +522,52 @@ class TestSiteWiseAssetModels:
         )
 
         assert result['success'] is True
+        assert result['asset_model_version'] == '1'
+        assert 'asset_model_version_description' not in result
         mock_client.describe_asset_model.assert_called_once_with(
             assetModelId='12345678-1234-1234-1234-123456789012',
             assetModelVersion='ACTIVE',
             excludeProperties=True,
         )
+
+    @patch(
+        'awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_asset_models.create_sitewise_client'
+    )
+    def test_describe_asset_model_returns_api_fields_only(self, mock_create_client):
+        """describe_asset_model does not return assetModelVersionDescription."""
+        mock_client = Mock()
+        mock_create_client.return_value = mock_client
+
+        mock_response = {
+            'assetModelId': '12345678-1234-1234-1234-123456789012',
+            'assetModelArn': 'arn:aws:iotsitewise:us-east-1:123456789012:asset-model/12345678-1234-1234-1234-123456789012',
+            'assetModelName': 'Test Model',
+            'assetModelDescription': 'Test description',
+            'assetModelProperties': [],
+            'assetModelHierarchies': [],
+            'assetModelCompositeModels': [],
+            'assetModelStatus': {'state': 'ACTIVE'},
+            'assetModelType': 'ASSET_MODEL',
+            'assetModelCreationDate': Mock(),
+            'assetModelLastUpdateDate': Mock(),
+            'assetModelVersion': '1',
+        }
+        mock_response['assetModelCreationDate'].isoformat.return_value = '2023-01-01T00:00:00Z'
+        mock_response['assetModelLastUpdateDate'].isoformat.return_value = '2023-01-01T00:00:00Z'
+        mock_client.describe_asset_model.return_value = mock_response
+
+        result = describe_asset_model(
+            asset_model_id='12345678-1234-1234-1234-123456789012',
+            region='us-east-1',
+            exclude_properties=False,
+            asset_model_version='LATEST',
+        )
+
+        assert result['success'] is True
+        assert result['asset_model_description'] == 'Test description'
+        assert result['asset_model_version'] == '1'
+        assert result['asset_model_external_id'] == ''
+        assert 'asset_model_version_description' not in result
 
     def test_list_asset_models_validation_errors(self):
         """Test list asset models validation error cases."""

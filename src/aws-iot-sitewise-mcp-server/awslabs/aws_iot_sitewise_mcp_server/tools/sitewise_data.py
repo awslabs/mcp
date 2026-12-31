@@ -1192,8 +1192,11 @@ def execute_query(
         - columns: List of column definitions
         - rows: List of result rows
         - next_token: Token for next page (if applicable)
-        - query_statistics: Execution statistics
-        - query_status: Query execution status
+
+    Note:
+        The ExecuteQuery API is synchronous and returns only columns, rows, and
+        nextToken. It does not return a query status or execution statistics;
+        those belong to the asynchronous StartQuery/DescribeQuery APIs.
 
     Example Queries (Using Correct View and Column Names):
 
@@ -1339,8 +1342,6 @@ def execute_query(
             'columns': response.get('columns', []),
             'rows': response.get('rows', []),
             'next_token': response.get('nextToken', ''),
-            'query_statistics': response.get('queryStatistics', {}),
-            'query_status': response.get('queryStatus', 'COMPLETED'),
         }
 
     except ValidationError as e:
