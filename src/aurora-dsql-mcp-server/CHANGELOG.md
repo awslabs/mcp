@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Update the Kiro Power migration guide to check the published schema quota before recommending consolidation.
 - Allow the `replace()` string function in `readonly_query` and read-only `transact`. `REPLACE` was in the bare mutating-keyword list, so reads such as `SELECT replace(name, ' ', '_') FROM users` were rejected. PostgreSQL has no `REPLACE` statement, and `CREATE OR REPLACE` is still blocked through `CREATE`.
 
 ### Security
