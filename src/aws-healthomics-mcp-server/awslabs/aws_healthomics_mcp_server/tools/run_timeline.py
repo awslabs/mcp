@@ -207,6 +207,8 @@ async def generate_run_timeline(
                 run_id=run_id,
                 run_uuid=run_uuid,
                 limit=2999,  # Get comprehensive manifest data
+                region_name=aws_region,
+                profile_name=aws_profile,
             )
 
             # Parse manifest logs to extract task data
