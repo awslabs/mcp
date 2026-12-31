@@ -98,10 +98,12 @@ class TestPathTraversalRejection:
         with pytest.raises(ValueError, match='Path contains traversal sequences'):
             validate_local_path('/tmp/safe/../../etc/passwd')
 
-    def test_traversal_falls_through_to_inline(self) -> None:
-        """Path traversal in detect_content_input_type falls through to INLINE_CONTENT."""
+    def test_traversal_is_reported_as_a_path(self) -> None:
+        """A path-looking value with ".." is a refused path, not inline content."""
         result = detect_content_input_type('../etc/passwd')
-        assert result == ContentInputType.INLINE_CONTENT
+        assert result == ContentInputType.LOCAL_FILE
+        with pytest.raises(ValueError, match='Path contains traversal sequences'):
+            validate_local_path('../etc/passwd')
 
     def test_safe_path_accepted(self, tmp_path: Path) -> None:
         """Valid path without traversal is accepted."""

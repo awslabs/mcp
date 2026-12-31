@@ -148,28 +148,28 @@ class {{ entity_name }}(ConfigurableEntity):
     @classmethod
     def get_gsi_pk_prefix_{{ gsi_mapping.safe_name }}(cls) -> str:
         """Get GSI partition key prefix for {{ gsi_mapping.name }} query operations"""
-        {% if '#{' in gsi_mapping.pk_template -%}
-        return "{{ gsi_mapping.pk_template.split('#{')[0] }}#"
-        {%- else -%}
-        {%- if '{' in gsi_mapping.pk_template -%}
+        {% if gsi_mapping.pk_template is not string -%}
+        return ""
+        {%- elif '#{' in gsi_mapping.pk_template -%}
+        return "{{ gsi_mapping.pk_template.split('#{')[0] | fstring_literal }}#"
+        {%- elif '{' in gsi_mapping.pk_template -%}
         return ""
         {%- else -%}
-        return "{{ gsi_mapping.pk_template }}"
-        {%- endif -%}
+        return "{{ gsi_mapping.pk_template | fstring_literal }}"
         {%- endif %}
 
     {% if gsi_mapping.sk_template -%}
     @classmethod
     def get_gsi_sk_prefix_{{ gsi_mapping.safe_name }}(cls) -> str:
         """Get GSI sort key prefix for {{ gsi_mapping.name }} query operations"""
-        {% if '#{' in gsi_mapping.sk_template -%}
-        return "{{ gsi_mapping.sk_template.split('#{')[0] }}#"
-        {%- else -%}
-        {%- if '{' in gsi_mapping.sk_template -%}
+        {% if gsi_mapping.sk_template is not string -%}
+        return ""
+        {%- elif '#{' in gsi_mapping.sk_template -%}
+        return "{{ gsi_mapping.sk_template.split('#{')[0] | fstring_literal }}#"
+        {%- elif '{' in gsi_mapping.sk_template -%}
         return ""
         {%- else -%}
-        return "{{ gsi_mapping.sk_template }}"
-        {%- endif -%}
+        return "{{ gsi_mapping.sk_template | fstring_literal }}"
         {%- endif %}
     {%- endif %}
 {%- endfor %}

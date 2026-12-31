@@ -83,7 +83,7 @@ class TestInProgressJob:
     ):
         mock_fes.side_effect = [
             # GetJob
-            {'jobId': 'job-1', 'status': 'IN_PROGRESS'},
+            {'job': {'jobId': 'job-1', 'statusDetails': {'status': 'EXECUTING'}}},
             # ListWorklogs
             {'worklogs': [{'description': 'Started step 2'}]},
             # _fetch_recent_messages: ListMessages
@@ -106,7 +106,7 @@ class TestInProgressJob:
         assert parsed['success'] is True
         data = parsed['data']
 
-        assert data['job']['status'] == 'IN_PROGRESS'
+        assert data['job']['job']['statusDetails']['status'] == 'EXECUTING'
         assert data['worklogs'] == {'worklogs': [{'description': 'Started step 2'}]}
         assert data['tasks'] == {'hitlTasks': []}
         assert len(data['messages']['messages']) == 1
@@ -114,9 +114,45 @@ class TestInProgressJob:
 
         guidance = data['_pollingGuidance']
         assert guidance['isTerminal'] is False
-        assert guidance['jobStatus'] == 'IN_PROGRESS'
+        assert guidance['jobStatus'] == 'EXECUTING'
         assert guidance['hasPendingTasks'] is False
         assert guidance['pendingTaskCount'] == 0
+
+
+class TestStartingJob:
+    @patch(f'{_MOD}.paginate_all', new_callable=AsyncMock)
+    @patch(f'{_MOD}.call_transform_api', new_callable=AsyncMock)
+    @patch(f'{_MOD}.job_needs_check', return_value=None)
+    @patch(f'{_MOD}.is_fes_available', return_value=True)
+    async def test_reports_status_from_status_details(
+        self, _mock_cfg, _mock_nudge, mock_fes, mock_paginate, handler, ctx
+    ):
+        """The polling guidance reads job.statusDetails.status, not UNKNOWN."""
+        mock_fes.side_effect = [
+            {
+                'job': {
+                    'jobId': 'job-1',
+                    'jobName': 'Modernize',
+                    'statusDetails': {'status': 'STARTING'},
+                    'workspaceId': 'ws-1',
+                }
+            },
+            {'worklogs': []},
+            {'messageIds': []},
+            {'steps': []},
+        ]
+        mock_paginate.side_effect = [
+            {'hitlTasks': []},
+        ]
+
+        result = await handler.get_job_status(
+            ctx, workspaceId='ws-1', jobId='job-1', detailed=True
+        )
+        parsed = _parse(result)
+
+        guidance = parsed['data']['_pollingGuidance']
+        assert guidance['jobStatus'] == 'STARTING'
+        assert guidance['isTerminal'] is False
 
 
 class TestCompletedJob:
@@ -128,7 +164,7 @@ class TestCompletedJob:
         self, _mock_cfg, _mock_nudge, mock_fes, mock_paginate, handler, ctx
     ):
         mock_fes.side_effect = [
-            {'jobId': 'job-1', 'status': 'COMPLETED'},
+            {'job': {'jobId': 'job-1', 'statusDetails': {'status': 'COMPLETED'}}},
             # ListWorklogs
             {'worklogs': []},
             # ListMessages
@@ -160,7 +196,7 @@ class TestFailedJob:
         self, _mock_cfg, _mock_nudge, mock_fes, mock_paginate, handler, ctx
     ):
         mock_fes.side_effect = [
-            {'jobId': 'job-1', 'status': 'FAILED'},
+            {'job': {'jobId': 'job-1', 'statusDetails': {'status': 'FAILED'}}},
             {'worklogs': []},
             {'messageIds': []},
             {'steps': []},
@@ -188,7 +224,7 @@ class TestPendingHitlTasks:
         self, _mock_cfg, _mock_nudge, mock_fes, mock_paginate, handler, ctx
     ):
         mock_fes.side_effect = [
-            {'jobId': 'job-1', 'status': 'IN_PROGRESS'},
+            {'job': {'jobId': 'job-1', 'statusDetails': {'status': 'EXECUTING'}}},
             {'worklogs': []},
             {'messageIds': []},
             {'steps': []},
@@ -250,7 +286,7 @@ class TestPartialFailures:
         self, _mock_cfg, _mock_nudge, mock_fes, mock_paginate, handler, ctx
     ):
         mock_fes.side_effect = [
-            {'jobId': 'job-1', 'status': 'IN_PROGRESS'},
+            {'job': {'jobId': 'job-1', 'statusDetails': {'status': 'EXECUTING'}}},
             # ListWorklogs fails
             RuntimeError('worklogs unavailable'),
             # ListMessages fails
@@ -269,7 +305,7 @@ class TestPartialFailures:
 
         assert parsed['success'] is True
         data = parsed['data']
-        assert data['job']['status'] == 'IN_PROGRESS'
+        assert data['job']['job']['statusDetails']['status'] == 'EXECUTING'
         assert data['worklogs'] is None
         assert data['messages'] is None
         assert data['plan'] is None
@@ -285,7 +321,7 @@ class TestCancellationInProgress:
         self, _mock_cfg, _mock_nudge, mock_fes, mock_paginate, handler, ctx
     ):
         mock_fes.side_effect = [
-            {'jobId': 'job-1', 'status': 'CANCELLATION_IN_PROGRESS'},
+            {'job': {'jobId': 'job-1', 'statusDetails': {'status': 'STOPPING'}}},
             {'worklogs': []},
             {'messageIds': []},
             {'steps': []},
@@ -301,7 +337,7 @@ class TestCancellationInProgress:
 
         guidance = parsed['data']['_pollingGuidance']
         assert guidance['isTerminal'] is False
-        assert guidance['jobStatus'] == 'CANCELLATION_IN_PROGRESS'
+        assert guidance['jobStatus'] == 'STOPPING'
 
 
 # ── Default path (send_message summary) ────────────────────────────────

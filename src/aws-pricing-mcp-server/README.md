@@ -162,8 +162,10 @@ location, `output_file` is confined to a base directory:
 
 Paths are resolved and must stay within this base directory. Absolute paths that
 fall outside it, `..` traversal segments, and symlinks that escape the base are
-all rejected. To allow reports to be written elsewhere, set this variable to the
-desired directory:
+all rejected. Use a directory that only the user running the server can write
+to: on Windows the write is not protected against other local users changing
+the directory while a report is being saved. To allow reports to be written
+elsewhere, set this variable to the desired directory:
 
 ```json
 "env": {

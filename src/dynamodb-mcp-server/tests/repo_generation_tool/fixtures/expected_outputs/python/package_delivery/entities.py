@@ -118,7 +118,7 @@ class Product(ConfigurableEntity):
     @classmethod
     def get_gsi_sk_prefix_products_by_category(cls) -> str:
         """Get GSI sort key prefix for ProductsByCategory query operations"""
-        return "['{category}', '{sort_key}']"
+        return ''
 
 
 # Rating Entity Configuration
@@ -228,7 +228,7 @@ class WarehouseProfile(ConfigurableEntity):
     @classmethod
     def get_gsi_sk_prefix_warehouses_by_city(cls) -> str:
         """Get GSI sort key prefix for WarehousesByCity query operations"""
-        return "['{category}', '{rating}']"
+        return ''
 
     @classmethod
     def get_gsi_pk_prefix_warehouses_by_name(cls) -> str:
@@ -386,7 +386,7 @@ class Shipment(ConfigurableEntity):
     @classmethod
     def get_gsi_sk_prefix_shipments_by_recipient(cls) -> str:
         """Get GSI sort key prefix for ShipmentsByRecipient query operations"""
-        return "['{status}', '{created_at}']"
+        return ''
 
     @classmethod
     def get_gsi_pk_prefix_shipments_by_warehouse(cls) -> str:
@@ -396,7 +396,7 @@ class Shipment(ConfigurableEntity):
     @classmethod
     def get_gsi_sk_prefix_shipments_by_warehouse(cls) -> str:
         """Get GSI sort key prefix for ShipmentsByWarehouse query operations"""
-        return "['{status}', '{created_at}']"
+        return ''
 
     @classmethod
     def get_gsi_pk_prefix_shipments_by_courier(cls) -> str:
@@ -406,7 +406,7 @@ class Shipment(ConfigurableEntity):
     @classmethod
     def get_gsi_sk_prefix_shipments_by_courier(cls) -> str:
         """Get GSI sort key prefix for ShipmentsByCourier query operations"""
-        return "['{status}', '{created_at}']"
+        return ''
 
     @classmethod
     def get_gsi_pk_prefix_available_shipments_by_city(cls) -> str:

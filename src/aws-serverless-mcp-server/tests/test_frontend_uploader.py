@@ -57,7 +57,7 @@ class TestFrontendUploader:
             index_document='index.html',
             error_document='error.html',
             custom_domain='example.com',
-            certificate_arn='XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+            certificate_arn='arn:aws:acm:us-east-1:000000000000:certificate/EXAMPLE-CERT-ID',
         )
 
         request = DeployWebAppRequest(
@@ -83,7 +83,7 @@ class TestFrontendUploader:
             index_document='index.html',
             error_document='error.html',
             custom_domain='example.com',
-            certificate_arn='XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+            certificate_arn='arn:aws:acm:us-east-1:000000000000:certificate/EXAMPLE-CERT-ID',
         )
 
         request = DeployWebAppRequest(
@@ -109,7 +109,7 @@ class TestFrontendUploader:
             index_document='index.html',
             error_document='error.html',
             custom_domain='example.com',
-            certificate_arn='XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+            certificate_arn='arn:aws:acm:us-east-1:000000000000:certificate/EXAMPLE-CERT-ID',
         )
 
         request = DeployWebAppRequest(
@@ -136,7 +136,7 @@ class TestFrontendUploader:
             index_document='index.html',
             error_document='error.html',
             custom_domain='example.com',
-            certificate_arn='XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+            certificate_arn='arn:aws:acm:us-east-1:000000000000:certificate/EXAMPLE-CERT-ID',
         )
 
         request = DeployWebAppRequest(

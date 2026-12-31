@@ -26,6 +26,7 @@ from awslabs.redshift_mcp_server.clusters import (
     discover_clusters,
     resolve_cluster,
 )
+from awslabs.redshift_mcp_server.models import RedshiftCluster
 from botocore.exceptions import ClientError, EndpointConnectionError
 from datetime import datetime, timezone
 from helpers import _client_error
@@ -1164,3 +1165,95 @@ class TestOneNameTwoWarehouses:
 
         assert 'No provisioned cluster named only-serverless' in str(raised.value)
         assert 'Found instead: a serverless one' in str(raised.value)
+
+
+class TestExpressIsAddressedNotDiscovered:
+    """No AWS API lists Express, so it resolves from its token and type, with no lookup."""
+
+    def _discovery(self, mocker, **kwargs):
+        """Stand in for discovery, which a resolve with type express must not reach."""
+        return mocker.patch.object(clusters_module, 'discover_clusters', **kwargs)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('fresh', [False, True])
+    async def test_the_token_resolves_without_discovery(self, mocker, fresh):
+        """So a principal denied every listing, or granted none, still reaches Express."""
+        discover = self._discovery(mocker, side_effect=AssertionError('Express was looked up'))
+
+        cluster = await resolve_cluster('Express', 'express', fresh=fresh)
+
+        discover.assert_not_called()
+        assert cluster.key == ('Express', 'express')
+        # Nor is it stored, so a later resolve of a discovered cluster still discovers.
+        assert clusters_module._discovered is None
+
+    # Case variants and near misses of the token. All-lowercase `express` carries the most weight:
+    # it is the type's own spelling, so it is the value most likely typed by someone who means the
+    # token. `express-default` is the same mistake one step further. The rest are the ways an
+    # equality test decays: a strip, a startswith or an `in` would accept them.
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'identifier',
+        [
+            pytest.param('express', id='case-all-lower'),
+            pytest.param('EXPRESS', id='case-all-upper'),
+            pytest.param('eXpress', id='case-lower-initial'),
+            pytest.param('express-default', id='near-miss-lowercase-suffixed'),
+            pytest.param('Express ', id='near-miss-trailing-space'),
+            pytest.param(' Express', id='near-miss-leading-space'),
+            pytest.param('Express2', id='near-miss-suffixed'),
+            pytest.param('my-Express', id='near-miss-prefixed'),
+        ],
+    )
+    async def test_only_the_exact_token_resolves(self, mocker, identifier):
+        """Anything else with type express is refused, naming the token to pass instead."""
+        discover = self._discovery(mocker, side_effect=AssertionError('Express was looked up'))
+
+        with pytest.raises(ToolError) as raised:
+            await resolve_cluster(identifier, 'express')
+
+        discover.assert_not_called()
+        # Literal rather than EXPRESS_IDENTIFIER: the claim is about the characters a caller types.
+        assert "the identifier 'Express' exactly" in str(raised.value)
+        assert repr(identifier) in str(raised.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('cluster_type', ['provisioned', 'serverless'])
+    async def test_the_token_does_not_shadow_a_discovered_type(self, mocker, cluster_type):
+        """Under another type the token is an ordinary identifier, looked up like any other.
+
+        No real cluster can carry the name, since AWS identifiers are lowercase, which makes this
+        the stronger test: the match rests on the type, not on the naming rule.
+        """
+        discover = self._discovery(
+            mocker,
+            return_value=[
+                RedshiftCluster.model_validate(
+                    {
+                        'identifier': 'Express',
+                        'type': cluster_type,
+                        'status': 'available',
+                        'database_name': 'dev',
+                    }
+                )
+            ],
+        )
+
+        cluster = await resolve_cluster('Express', cluster_type)
+
+        discover.assert_called_once()
+        assert cluster.key == ('Express', cluster_type)
+
+    @pytest.mark.asyncio
+    async def test_not_found_names_the_express_route(self, mocker):
+        """A caller who meant Express but named a discovered type learns how to address it."""
+        self._discovery(mocker, return_value=[])
+
+        with pytest.raises(ToolError) as raised:
+            await resolve_cluster('express', 'provisioned')
+
+        assert str(raised.value) == (
+            'Cluster express not found. Please use list_clusters to get valid cluster '
+            "identifiers, or for Express pass the identifier 'Express' exactly, capitalization "
+            "included, with cluster_type 'express'."
+        )

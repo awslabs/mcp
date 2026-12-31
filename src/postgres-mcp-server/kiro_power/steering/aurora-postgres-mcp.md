@@ -25,6 +25,9 @@ Do not use for: speculative answers you can derive from code/docs only, or destr
   - Use regular clusters for production workloads requiring specific configurations
 ### Database Connections Management
 - Call connect_to_database to establish a connection to a specific database within a cluster
+- The server connects only to clusters and instances the user pinned a Secrets Manager secret to with `--secret_arn <target>=<secret ARN>` in mcp.json; the secret decides the database user. Adding or changing a pin needs a server restart. If a connect fails with "No secret is configured", tell the user which argument to add; do not try to work around it.
+- An express cluster this server created with create_cluster can be queried as its master user without a pin until the server restarts. A regular cluster created with create_cluster always needs a pin: its job result gives master_secret_arn and the steps.
+- Do not pass port to connect_to_database; omit db_endpoint, port and rds_proxy for rdsapi.
 - You can maintain connections to multiple databases simultaneously
 - Call get_database_connection_info to get all currently connections
 

@@ -18,10 +18,13 @@ This module provides functionality for generating cost analysis reports for AWS 
 It supports both markdown and CSV output formats with detailed cost breakdowns.
 """
 
+import contextlib
 import csv
+import errno
 import io
 import os
 import re
+import secrets
 from awslabs.aws_pricing_mcp_server.helpers import CostAnalysisHelper
 from awslabs.aws_pricing_mcp_server.static import COST_REPORT_TEMPLATE
 from dataclasses import dataclass
@@ -55,25 +58,25 @@ class OutputPathError(ValueError):
     """Raised when output_file is rejected by path-confinement validation."""
 
 
+def _output_base_dir() -> Path:
+    """Return the resolved base directory reports may be written to."""
+    return Path(os.environ.get(OUTPUT_DIR_ENV_VAR) or Path.cwd()).resolve()
+
+
 def _validate_output_path(output_file: str) -> Path:
     """Resolve and confine output_file within the permitted output directory.
 
     The base directory defaults to the current working directory and can be
-    overridden with the AWS_PRICING_MCP_OUTPUT_DIR environment variable. Paths
-    are canonicalized with resolve() so that '..' segments, absolute paths and
-    symlinks that escape the base directory are all rejected.
-
-    Args:
-        output_file: Caller-supplied destination path for the report.
-
-    Returns:
-        The validated, fully-resolved path contained within the base directory.
+    overridden with the AWS_PRICING_MCP_OUTPUT_DIR environment variable.
+    Rejects '..' segments, absolute paths outside the base and symlinks that
+    escape it. On POSIX the write itself is also confined by
+    _write_confined_fd_anchored, which does not rely on this check.
 
     Raises:
         OutputPathError: if output_file contains '..' segments or resolves
             outside the permitted base directory.
     """
-    base = Path(os.environ.get(OUTPUT_DIR_ENV_VAR) or Path.cwd()).resolve()
+    base = _output_base_dir()
 
     if '..' in Path(output_file).parts:
         raise OutputPathError(f"output_file '{output_file}' must not contain '..' path segments")
@@ -87,23 +90,85 @@ def _validate_output_path(output_file: str) -> Path:
     return resolved
 
 
+# dir_fd and O_NOFOLLOW are POSIX-only. On other platforms (e.g. Windows) the
+# write is not hardened against concurrent changes to the output directory.
+_SUPPORTS_FD_ANCHORED_WRITE = {os.open, os.mkdir, os.rename, os.unlink} <= os.supports_dir_fd and (
+    hasattr(os, 'O_NOFOLLOW')
+)
+
+
+def _write_confined_fd_anchored(base: Path, relative: Path, content: str) -> None:
+    """Write content to base/relative without following symlinks.
+
+    Each directory is opened relative to its parent's descriptor with
+    O_NOFOLLOW. The content goes to a new temporary file in the final
+    directory, which then replaces the target name, so an existing symlink,
+    hard link or FIFO at the target name is replaced rather than written
+    through.
+    """
+    *dir_parts, filename = relative.parts
+    o_directory = getattr(os, 'O_DIRECTORY', 0)
+
+    open_fds: List[int] = []
+    try:
+        dir_fd = os.open(base, os.O_RDONLY | o_directory)
+        open_fds.append(dir_fd)
+        for component in dir_parts:
+            try:
+                os.mkdir(component, dir_fd=dir_fd)
+            except FileExistsError:
+                pass
+            dir_fd = os.open(component, os.O_RDONLY | os.O_NOFOLLOW | o_directory, dir_fd=dir_fd)
+            open_fds.append(dir_fd)
+
+        tmp_name = f'.{filename}.{secrets.token_hex(8)}.tmp'
+        tmp_fd = os.open(
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o644,
+            dir_fd=dir_fd,
+        )
+        try:
+            with os.fdopen(tmp_fd, 'w') as f:
+                f.write(content)
+            os.replace(tmp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            raise
+    finally:
+        for fd in reversed(open_fds):
+            os.close(fd)
+
+
 async def _write_report_file(
     output_file: str, content: str, ctx: Optional[Context] = None
 ) -> None:
     """Validate the destination and write report content to a confined path.
 
-    Args:
-        output_file: Caller-supplied destination path for the report.
-        content: Report content to write.
-        ctx: Optional MCP context for logging.
-
     Raises:
-        OutputPathError: if output_file is rejected by _validate_output_path.
+        OutputPathError: if output_file is rejected, or if a path component is
+            not a plain directory when the report is written.
     """
     safe_path = _validate_output_path(output_file)
-    safe_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(safe_path, 'w') as f:
-        f.write(content)
+    base = _output_base_dir()
+
+    if _SUPPORTS_FD_ANCHORED_WRITE:
+        try:
+            _write_confined_fd_anchored(base, safe_path.relative_to(base), content)
+        except (NotADirectoryError, IsADirectoryError) as e:
+            raise OutputPathError(f"output_file '{output_file}' could not be written: {e}") from e
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise OutputPathError(
+                    f"output_file '{output_file}' could not be written: {e}"
+                ) from e
+            raise
+    else:
+        safe_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(safe_path, 'w') as f:
+            f.write(content)
+
     if ctx:
         await ctx.info(f'Report saved to {safe_path}')
 

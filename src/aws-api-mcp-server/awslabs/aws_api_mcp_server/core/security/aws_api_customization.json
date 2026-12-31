@@ -6,12 +6,33 @@
         "aws s3 cp",
         "aws cloudformation execute-change-set",
         "aws cloudformation create-change-set",
-        "aws cloudformation wait change-set-create-complete"
+        "aws cloudformation wait change-set-create-complete",
+        "aws cloudformation describe-stacks",
+        "aws cloudformation get-template-summary",
+        "aws cloudformation describe-change-set",
+        "aws s3api put-object",
+        "aws s3api create-multipart-upload",
+        "aws s3api upload-part",
+        "aws s3api complete-multipart-upload",
+        "aws s3api abort-multipart-upload",
+        "aws s3api head-bucket"
       ]
     },
     "cloudformation package": {
       "api_calls": [
-        "aws s3 cp"
+        "aws s3 cp",
+        "aws s3api head-object",
+        "aws s3api put-object",
+        "aws s3api create-multipart-upload",
+        "aws s3api upload-part",
+        "aws s3api complete-multipart-upload",
+        "aws s3api abort-multipart-upload",
+        "aws s3api head-bucket"
+      ]
+    },
+    "cloudfront sign": {
+      "api_calls": [
+        "aws cloudfront sign"
       ]
     },
     "cloudtrail create-subscription": {
@@ -57,7 +78,9 @@
         "aws s3api list-objects",
         "aws s3api get-object",
         "aws cloudtrail list-public-keys",
-        "aws s3api get-bucket-location"
+        "aws s3api get-bucket-location",
+        "aws s3api head-bucket",
+        "aws s3api create-session"
       ]
     },
     "codeartifact login": {
@@ -66,9 +89,25 @@
         "aws codeartifact get-authorization-token"
       ]
     },
+    "codecommit credential-helper erase": {
+      "api_calls": [
+        "aws codecommit credential-helper erase"
+      ]
+    },
+    "codecommit credential-helper get": {
+      "api_calls": [
+        "aws codecommit credential-helper get"
+      ]
+    },
+    "codecommit credential-helper store": {
+      "api_calls": [
+        "aws codecommit credential-helper store"
+      ]
+    },
     "configservice get-status": {
       "api_calls": [
-        "aws configservice describe-configuration-recorder-status"
+        "aws configservice describe-configuration-recorder-status",
+        "aws configservice describe-delivery-channel-status"
       ]
     },
     "configservice subscribe": {
@@ -79,7 +118,9 @@
         "aws configservice put-delivery-channel",
         "aws configservice start-configuration-recorder",
         "aws configservice describe-configuration-recorders",
-        "aws configservice describe-delivery-channels"
+        "aws configservice describe-delivery-channels",
+        "aws s3api head-bucket",
+        "aws s3api create-session"
       ]
     },
     "datapipeline create-default-roles": {
@@ -88,7 +129,10 @@
         "aws iam create-role",
         "aws iam attach-role-policy",
         "aws iam get-policy-version",
-        "aws iam get-policy"
+        "aws iam get-policy",
+        "aws iam get-instance-profile",
+        "aws iam create-instance-profile",
+        "aws iam add-role-to-instance-profile"
       ]
     },
     "datapipeline list-runs": {
@@ -104,7 +148,9 @@
         "aws iam delete-user",
         "aws deploy get-on-premises-instance",
         "aws deploy remove-tags-from-on-premises-instances",
-        "aws deploy deregister-on-premises-instance"
+        "aws deploy deregister-on-premises-instance",
+        "aws iam list-user-policies",
+        "aws iam list-access-keys"
       ]
     },
     "deploy install": {
@@ -119,7 +165,9 @@
         "aws s3api create-multipart-upload",
         "aws s3api upload-part",
         "aws s3api complete-multipart-upload",
-        "aws s3api abort-multipart-upload"
+        "aws s3api abort-multipart-upload",
+        "aws s3api create-session",
+        "aws s3api head-bucket"
       ]
     },
     "deploy register": {
@@ -136,7 +184,8 @@
         "aws iam get-role",
         "aws iam get-policy",
         "aws iam create-role",
-        "aws iam attach-role-policy"
+        "aws iam attach-role-policy",
+        "aws iam get-policy-version"
       ]
     },
     "ecr get-login": {
@@ -161,7 +210,8 @@
         "aws deploy get-application",
         "aws deploy get-deployment-group",
         "aws deploy create-deployment",
-        "aws deploy wait deployment-successful"
+        "aws deploy wait deployment-successful",
+        "aws deploy get-deployment"
       ]
     },
     "eks get-token": {
@@ -185,7 +235,8 @@
     },
     "emr add-steps": {
       "api_calls": [
-        "aws emr add-job-flow-steps"
+        "aws emr add-job-flow-steps",
+        "aws emr describe-cluster"
       ]
     },
     "emr create-cluster": {
@@ -202,12 +253,14 @@
         "aws iam attach-role-policy",
         "aws iam create-role",
         "aws iam get-policy",
-        "aws iam get-policy-version"
+        "aws iam get-policy-version",
+        "aws iam get-role"
       ]
     },
     "emr create-hbase-backup": {
       "api_calls": [
-        "aws emr add-job-flow-steps"
+        "aws emr add-job-flow-steps",
+        "aws emr describe-cluster"
       ]
     },
     "emr describe-cluster": {
@@ -220,7 +273,8 @@
     },
     "emr disable-hbase-backups": {
       "api_calls": [
-        "aws emr add-job-flow-steps"
+        "aws emr add-job-flow-steps",
+        "aws emr describe-cluster"
       ]
     },
     "emr get": {
@@ -230,7 +284,8 @@
     },
     "emr install-applications": {
       "api_calls": [
-        "aws emr add-job-flow-steps"
+        "aws emr add-job-flow-steps",
+        "aws emr describe-cluster"
       ]
     },
     "emr modify-cluster-attributes": {
@@ -248,12 +303,14 @@
     },
     "emr restore-from-hbase-backup": {
       "api_calls": [
-        "aws emr add-job-flow-steps"
+        "aws emr add-job-flow-steps",
+        "aws emr describe-cluster"
       ]
     },
     "emr schedule-hbase-backup": {
       "api_calls": [
-        "aws emr add-job-flow-steps"
+        "aws emr add-job-flow-steps",
+        "aws emr describe-cluster"
       ]
     },
     "emr socks": {
@@ -288,7 +345,13 @@
       "api_calls": [
         "aws gamelift create-build",
         "aws gamelift request-upload-credentials",
-        "aws s3 cp"
+        "aws s3 cp",
+        "aws s3api put-object",
+        "aws s3api create-multipart-upload",
+        "aws s3api upload-part",
+        "aws s3api complete-multipart-upload",
+        "aws s3api abort-multipart-upload",
+        "aws s3api head-bucket"
       ]
     },
     "logs start-live-tail": {
@@ -313,19 +376,23 @@
         "aws s3api head-object",
         "aws s3api get-object",
         "aws s3api list-objects-v2",
-        "aws s3api create-session"
+        "aws s3api create-session",
+        "aws s3api head-bucket"
       ]
     },
     "s3 ls": {
       "api_calls": [
         "aws s3api list-buckets",
         "aws s3api list-objects-v2",
-        "aws s3api create-session"
+        "aws s3api create-session",
+        "aws s3api head-bucket"
       ]
     },
     "s3 mb": {
       "api_calls": [
-        "aws s3api create-bucket"
+        "aws s3api create-bucket",
+        "aws s3api create-session",
+        "aws s3api head-bucket"
       ]
     },
     "s3 mv": {
@@ -341,7 +408,11 @@
         "aws s3api get-object",
         "aws s3api delete-object",
         "aws s3api list-objects-v2",
-        "aws s3api create-session"
+        "aws s3api create-session",
+        "aws s3control get-access-point",
+        "aws s3control list-multi-region-access-points",
+        "aws sts get-caller-identity",
+        "aws s3api head-bucket"
       ]
     },
     "s3 presign": {
@@ -354,14 +425,16 @@
         "aws s3api delete-bucket",
         "aws s3api list-objects-v2",
         "aws s3api delete-object",
-        "aws s3api create-session"
+        "aws s3api create-session",
+        "aws s3api head-bucket"
       ]
     },
     "s3 rm": {
       "api_calls": [
         "aws s3api delete-object",
         "aws s3api list-objects-v2",
-        "aws s3api create-session"
+        "aws s3api create-session",
+        "aws s3api head-bucket"
       ]
     },
     "s3 sync": {
@@ -377,18 +450,41 @@
         "aws s3api get-object",
         "aws s3api delete-object",
         "aws s3api list-objects-v2",
-        "aws s3api create-session"
+        "aws s3api create-session",
+        "aws s3api head-bucket"
       ]
     },
     "s3 website": {
       "api_calls": [
-        "aws s3api put-bucket-website"
+        "aws s3api put-bucket-website",
+        "aws s3api create-session",
+        "aws s3api head-bucket"
       ]
     },
-    "servicecatalog generate": {
+    "servicecatalog generate product": {
       "api_calls": [
         "aws s3 cp",
-        "aws servicecatalog create-product"
+        "aws servicecatalog create-product",
+        "aws s3api put-object",
+        "aws s3api create-multipart-upload",
+        "aws s3api upload-part",
+        "aws s3api complete-multipart-upload",
+        "aws s3api abort-multipart-upload",
+        "aws s3api head-bucket",
+        "aws s3api create-session"
+      ]
+    },
+    "servicecatalog generate provisioning-artifact": {
+      "api_calls": [
+        "aws s3 cp",
+        "aws servicecatalog create-provisioning-artifact",
+        "aws s3api put-object",
+        "aws s3api create-multipart-upload",
+        "aws s3api upload-part",
+        "aws s3api complete-multipart-upload",
+        "aws s3api abort-multipart-upload",
+        "aws s3api head-bucket",
+        "aws s3api create-session"
       ]
     }
   }

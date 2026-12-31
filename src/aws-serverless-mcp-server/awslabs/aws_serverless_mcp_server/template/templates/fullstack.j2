@@ -19,8 +19,8 @@ Resources:
   ApiFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: {{ backend_configuration.built_artifacts_path }}
-      Handler: {{ backend_configuration.startup_script }}
+      CodeUri: {{ backend_configuration.built_artifacts_path | tojson }}
+      Handler: {{ backend_configuration.startup_script | tojson }}
       Runtime: {{ backend_configuration.runtime }}
       MemorySize: {{ backend_configuration.memory_size }}
       Timeout: {{ backend_configuration.timeout }}
@@ -32,7 +32,7 @@ Resources:
           AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
           {% if backend_configuration.environment %}
           {% for key, value in backend_configuration.environment.items() %}
-          {{ key }}: {{ value }}
+          {{ key }}: {{ value | tojson }}
           {% endfor %}
           {% endif %}
           {% if backend_configuration.database_configuration is exists %}

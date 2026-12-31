@@ -423,20 +423,12 @@ cost_optimization_hub_server = FastMCP(
 
 @cost_optimization_hub_server.tool(
     name='cost-optimization',
-    description="""Retrieves cost optimization recommendations from AWS Cost Optimization Hub.
+    description="""Cost savings recommendations across services from AWS Cost Optimization Hub, including idle and unused resources (stop or delete), rightsizing, Graviton migration, and Savings Plans and Reserved Instances purchases.
+For performance-based recommendations, use compute-optimizer. For one recommendation, use this tool's get_recommendation operation; use rec-details only when Compute Optimizer or Cost Explorer enrichment is wanted.
 
 IMPORTANT USAGE GUIDELINES:
-- Focus on recommendations with the highest estimated savings first
+- Focus on recommendations with the highest estimated savings first; when presenting only some, state how many were omitted and their combined savings
 - Include all relevant details when presenting specific recommendations
-
-USE THIS TOOL FOR:
-- **Idle/unused resource detection** (EC2, RDS, EBS, Lambda, etc.)
-- **Cost savings recommendations** (rightsizing, stopping, deleting resources)
-- **Reserved Instance and Savings Plans purchase recommendations**
-- **Cross-service cost optimization analysis**
-- **Monthly cost reduction opportunities**
-
-DO NOT USE FOR: Performance optimization (use compute-optimizer)
 
 Supported Operations:
 1. list_recommendation_summaries: High-level overview of savings opportunities grouped by a dimension
@@ -572,13 +564,26 @@ Available Filter Parameters (pass as JSON string):
   'RdsReservedInstances').
 - actionTypes: ['Rightsize', 'Stop', 'Upgrade', 'PurchaseSavingsPlans', 'PurchaseReservedInstances', 'MigrateToGraviton', 'Delete', 'ScaleIn']
 - implementationEfforts: ['VeryLow', 'Low', 'Medium', 'High', 'VeryHigh']
-- regions: AWS region codes (e.g., ["us-east-1", "us-west-2"]).
-  Savings Plans recommendations are reported differently by each operation.
-  list_recommendations reports them with the region "Global", so a region code such as
-  "us-east-1" drops every Savings Plans recommendation and regions=["Global"] returns them.
-  list_recommendation_summaries attributes their savings to the regions where the usage ran,
-  so "us-east-1" returns them and "Global" returns $0. The same region filter can therefore
-  show no Savings Plans in the list and a positive amount in the summaries.
+- regions: AWS region codes (e.g., ["us-east-1", "us-west-2"]), matched exactly with no
+  wildcards: a misspelled or unknown region returns no results rather than an error.
+  list_recommendations and get_recommendation report Compute and SageMaker Savings Plans
+  with the region "Global", so "us-east-1" drops them and regions=["Global"] returns them.
+  EC2 Instance Savings Plans and every Reserved Instances type have a region code, so
+  "us-east-1" returns them and "Global" drops them.
+  The default list keeps only one of Compute Savings Plans, EC2 Instance Savings Plans and
+  EC2 Reserved Instances (preferred in that order among the resourceTypes and actionTypes
+  allowed) and hides the other two in every region. Without a rollbackPossible filter, the
+  region filter does not change which is kept, so "us-east-1" can return none of them.
+  To list them by region, set include_all_recommendations=true or pass resourceTypes with
+  only one of the three (e.g. ["Ec2ReservedInstances"]). A rollbackPossible filter can also
+  change which is kept.
+  Adding "Global" to the region codes keeps Compute and SageMaker Savings Plans, but their
+  list savings cover all regions; for one region's share, use
+  list_recommendation_summaries.
+  list_recommendation_summaries attributes the savings of every Savings Plans and Reserved
+  Instances type to the regions where the usage ran, so "us-east-1" returns them and
+  "Global" returns $0. The same region filter can therefore show no Compute Savings Plans
+  in the list and a positive amount in the summaries.
 - accountIds: List of AWS account IDs
 - restartNeeded: true or false (the strings "true"/"false" are accepted too)
 - tags: List of {"key": ..., "value": ...} objects, e.g.
@@ -639,7 +644,8 @@ async def cost_optimization_hub(
         max_items: Total items to return for list_recommendations,
             list_recommendation_summaries and list_efficiency_metrics. Omit to fetch every
             page. In ranking_mode='performance', the most ranked groups to return.
-        filters: Optional filter expression as JSON string (not supported by list_efficiency_metrics)
+        filters: Optional filter expression as JSON string (not supported by list_efficiency_metrics).
+            Scope to accounts with accountIds, e.g. '{"accountIds": ["123456789012"]}'
         group_by: Optional grouping parameter. For list_recommendation_summaries any
             of the recommendation dimensions, or 'TagKey:<tag key>'; for
             list_efficiency_metrics only AccountId or Region.

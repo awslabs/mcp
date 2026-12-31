@@ -76,6 +76,7 @@ COPY t FROM 's3://<bucket>/data/' IAM_ROLE '<role_arn>' CSV MAXERROR 100 ACCEPTI
   ```
 
 - Debug loads: `SYS_LOAD_ERROR_DETAIL` (all deployment types); `STL_LOAD_ERRORS` is provisioned single-AZ only — use `SYS_LOAD_ERROR_DETAIL` instead.
+- On Express, `COPY` runs only with `IAM_ROLE 'SESSION'`. → `references/redshift-express.md`
 
 ## UNLOAD — export to S3
 
@@ -88,6 +89,8 @@ ENCRYPTED KMS_KEY_ID '<kms_key_arn>';
 ```
 
 Single quotes inside the UNLOAD query string must be doubled (`''`).
+
+On Express, `UNLOAD` runs only with `IAM_ROLE 'SESSION'`. → `references/redshift-express.md`
 
 `ENCRYPTED KMS_KEY_ID` writes the export with SSE-KMS; the role needs
 `kms:GenerateDataKey` on the key. Include it by default — `UNLOAD` writes query results
@@ -115,3 +118,5 @@ LOCATION 's3://<bucket, string, no quotes>/<prefix, string, no quotes>/';
 - `LOCATION` is required for external-schema and `awsdatacatalog` tables — the S3 path
   for Iceberg data and metadata. It cannot be specified for S3 table buckets
   (`s3tablescatalog`), where the catalog determines the location.
+- Express keeps no persistent objects of its own, so no external schema: create by
+  three-part name in `s3tablescatalog`, no `LOCATION`. → `references/redshift-express.md`

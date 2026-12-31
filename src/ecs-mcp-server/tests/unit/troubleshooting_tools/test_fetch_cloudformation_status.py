@@ -6,6 +6,7 @@ through CloudFormationClient rather than using mock client implementations.
 """
 
 import datetime
+import json
 from unittest import mock
 
 import pytest
@@ -81,7 +82,16 @@ class TestFetchCloudFormationStatus:
         assert result["stack_exists"]
         assert result["stack_status"] == "CREATE_COMPLETE"
         assert len(result["resources"]) == 2
-        assert len(result["raw_events"]) == 1
+        assert result["events"] == [
+            {
+                "logical_id": "ECSCluster",
+                "physical_id": "test-app-cluster",
+                "resource_type": "AWS::ECS::Cluster",
+                "status": "CREATE_COMPLETE",
+                "reason": "No reason provided",
+                "timestamp": "2025-05-13T12:00:00+00:00",
+            }
+        ]
 
     @pytest.mark.anyio
     async def test_stack_failure(self, mock_cloudformation_client):
@@ -257,6 +267,65 @@ class TestFetchCloudFormationStatus:
         assert len(result["failure_reasons"]) == 1
         assert result["failure_reasons"][0]["logical_id"] == "ECSService"
         assert "cancelled" in result["failure_reasons"][0]["reason"]
+
+    @pytest.mark.anyio
+    async def test_events_return_only_diagnostic_fields(self, mock_cloudformation_client):
+        """Test that stack events are returned without their resource properties."""
+        env_value = "dummy-env-value-7f3a"
+        # pragma: allowlist nextline secret
+        secret_arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:dummy-secret-AbCdEf"
+        task_definition_arn = "arn:aws:ecs:us-west-2:123456789012:task-definition/app:1"
+        mock_cloudformation_client.describe_stacks.return_value = {
+            "Stacks": [create_sample_stack_data(stack_name="test-app")]
+        }
+        mock_cloudformation_client.list_stack_resources.return_value = {
+            "StackResourceSummaries": []
+        }
+        mock_cloudformation_client.describe_stack_events.return_value = {
+            "StackEvents": [
+                {
+                    "StackId": "arn:aws:cloudformation:us-west-2:123456789012:stack/test-app/1",
+                    "EventId": "TaskDefinition-CREATE_COMPLETE-1",
+                    "StackName": "test-app",
+                    "LogicalResourceId": "TaskDefinition",
+                    "PhysicalResourceId": task_definition_arn,
+                    "ResourceType": "AWS::ECS::TaskDefinition",
+                    "Timestamp": datetime.datetime(
+                        2025, 5, 13, 12, 0, 0, tzinfo=datetime.timezone.utc
+                    ),
+                    "ResourceStatus": "CREATE_COMPLETE",
+                    "ResourceStatusReason": "Resource creation Initiated",
+                    "ResourceProperties": json.dumps(
+                        {
+                            "ContainerDefinitions": [
+                                {
+                                    "Name": "app",
+                                    "Environment": [{"Name": "APP_ENV", "Value": env_value}],
+                                    "Secrets": [{"Name": "DB_PASSWORD", "ValueFrom": secret_arn}],
+                                }
+                            ]
+                        }
+                    ),
+                }
+            ]
+        }
+
+        with mock.patch("boto3.client", return_value=mock_cloudformation_client):
+            result = await fetch_cloudformation_status("test-app")
+
+        serialized = json.dumps(result, default=str)
+        assert env_value not in serialized, f"env value found in result: {serialized}"
+        assert secret_arn not in serialized, f"secret ARN found in result: {serialized}"
+        assert result["events"] == [
+            {
+                "logical_id": "TaskDefinition",
+                "physical_id": task_definition_arn,
+                "resource_type": "AWS::ECS::TaskDefinition",
+                "status": "CREATE_COMPLETE",
+                "reason": "Resource creation Initiated",
+                "timestamp": "2025-05-13T12:00:00+00:00",
+            }
+        ]
 
     @pytest.mark.anyio
     async def test_list_deleted_stacks_error(self, mock_cloudformation_client):

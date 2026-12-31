@@ -364,6 +364,38 @@ class PsycopgPoolConnection(AbstractDBConnection):
             self.pool_expiry_min = 14
             logger.debug(f'Use IAM auth for user: {db_user}')
 
+    def unopened_copy(self) -> 'PsycopgPoolConnection':
+        """Return a new, unopened connection with the same settings and target.
+
+        A pool and its lock belong to the event loop that used them, so a
+        connection opened on a temporary loop (such as a login probe) cannot be
+        reused on another one. A copy can, and needs no second target lookup.
+        """
+        copy = PsycopgPoolConnection(
+            host=self.host,
+            port=self.port,
+            database=self.database,
+            readonly=self.readonly_query,
+            secret_arn=self.secret_arn,
+            db_user=self.user if self.is_iam_auth else '',
+            region=self.region,
+            is_iam_auth=self.is_iam_auth,
+            pool_expiry_min=self.pool_expiry_min,
+            min_size=self.min_size,
+            max_size=self.max_size,
+            is_test=self.is_test,
+            ca_bundle_path=self.ca_bundle_path,
+            sslmode=self.sslmode,
+        )
+        copy.proxy_endpoint = self.proxy_endpoint
+        copy.target_cluster_identifier = self.target_cluster_identifier
+        copy.target_endpoint = self.target_endpoint
+        copy.target_port = self.target_port
+        copy.target_database = self.target_database
+        copy.target_rds_proxy_mode = self.target_rds_proxy_mode
+        copy.target_region = self.target_region
+        return copy
+
     def _build_conninfo(self, password: str) -> str:
         """Build the libpq conninfo string, always encrypting the connection.
 
