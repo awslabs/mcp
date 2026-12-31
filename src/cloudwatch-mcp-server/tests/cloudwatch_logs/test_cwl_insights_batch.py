@@ -586,9 +586,11 @@ class TestHitOutputLimit:
         """Below limit returns False."""
         assert _hit_output_limit({'statistics': {'recordsMatched': 100}, 'results': []}) is False
 
-    def test_at_limit_via_stats(self):
-        """At limit via stats returns True."""
-        assert _hit_output_limit({'statistics': {'recordsMatched': 10_000}, 'results': []}) is True
+    def test_records_matched_alone_is_not_truncation(self):
+        """Matched-event count alone does not signal truncation."""
+        assert (
+            _hit_output_limit({'statistics': {'recordsMatched': 10_000}, 'results': []}) is False
+        )
 
     def test_at_limit_via_results_fallback(self):
         """At limit via results fallback returns True."""
@@ -1083,3 +1085,344 @@ class TestCancellationCleanup:
 
         # stop_query was attempted even though it failed
         client.stop_query.assert_called()
+
+
+def _row(**fields):
+    """Build a GetQueryResults row from keyword fields."""
+    return [{'field': k, 'value': str(v)} for k, v in fields.items()]
+
+
+@pytest.mark.asyncio
+class TestBatchReviewFixes:
+    """Regression tests for pagination, aggregate splitting and inclusive bounds."""
+
+    async def _run(
+        self,
+        ctx,
+        client,
+        query_string,
+        start='2025-01-01T00:00:00+00:00',
+        end='2025-01-01T01:00:00+00:00',
+    ):
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+            return_value=client,
+        ):
+            return await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/aws/test/g1'],
+                regions=['us-east-1'],
+                start_time=start,
+                end_time=end,
+                query_string=query_string,
+                max_timeout=10,
+            )
+
+    async def test_follows_next_token(self, ctx):
+        """Rows from every GetQueryResults page are returned."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        client.get_query_results.side_effect = [
+            {
+                'status': 'Complete',
+                'results': [_row(m='a'), _row(m='b')],
+                'statistics': {},
+                'nextToken': 't1',
+            },
+            {'status': 'Complete', 'results': [_row(m='c')], 'statistics': {}},
+        ]
+
+        result = await self._run(ctx, client, 'fields @message')
+
+        assert [r['m'] for r in result.results] == ['a', 'b', 'c']
+        assert client.get_query_results.call_count == 2
+        assert client.get_query_results.call_args_list[1].kwargs == {
+            'queryId': 'q1',
+            'nextToken': 't1',
+        }
+
+    async def test_aggregate_query_not_split_on_records_matched(self, ctx):
+        """A stats query returning one row over 20,000 matched events is never split."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        client.get_query_results.return_value = {
+            'status': 'Complete',
+            'results': [_row(n=20000)],
+            'statistics': {'recordsMatched': 20000.0},
+        }
+
+        result = await self._run(ctx, client, 'stats count(*) as n')
+
+        assert client.start_query.call_count == 1
+        assert [r['n'] for r in result.results] == ['20000']
+        assert result.summary.re_chunked == 0
+
+    async def test_full_row_page_still_splits(self, ctx):
+        """A fields query returning MAX_OUTPUT_RECORDS rows still splits the range."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        full = {
+            'status': 'Complete',
+            'results': [_row(m=i) for i in range(10_000)],
+            'statistics': {'recordsMatched': 10_000.0},
+        }
+        small = {'status': 'Complete', 'results': [_row(m='x')], 'statistics': {}}
+        client.get_query_results.side_effect = [full, small, small]
+
+        result = await self._run(ctx, client, 'fields @message')
+
+        assert result.summary.re_chunked == 1
+        assert client.start_query.call_count == 3
+
+    async def test_split_halves_do_not_share_midpoint(self, ctx):
+        """StartQuery bounds are inclusive: 20,000 distinct events must not be duplicated."""
+        events = list(range(1_000, 21_000))  # one event per second, ptr == timestamp
+        client = MagicMock()
+        queries = {}
+
+        def start_query(**kw):
+            qid = f'q{len(queries)}'
+            queries[qid] = (kw['startTime'], kw['endTime'])
+            return {'queryId': qid}
+
+        def get_results(queryId, nextToken=None):
+            lo, hi = queries[queryId]
+            rows = [_row(**{'@ptr': e}) for e in events if lo <= e <= hi][:10_000]
+            return {'status': 'Complete', 'results': rows, 'statistics': {}}
+
+        client.start_query.side_effect = start_query
+        client.get_query_results.side_effect = get_results
+
+        import datetime as dt
+
+        start = dt.datetime.fromtimestamp(1_000, dt.timezone.utc).isoformat()
+        end = dt.datetime.fromtimestamp(20_999, dt.timezone.utc).isoformat()
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.MAX_OUTPUT_RECORDS',
+            10_000,
+        ):
+            result = await self._run(ctx, client, 'fields @ptr', start=start, end=end)
+
+        ptrs = [r['@ptr'] for r in result.results]
+        assert len(ptrs) == 20_000
+        assert len(set(ptrs)) == 20_000
+
+
+@pytest.mark.asyncio
+class TestRound2BatchFixes:
+    """Aggregate queries are never split; paged results are not treated as truncated."""
+
+    async def _run(self, ctx, client, query_string):
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.cwl_insights_batch.get_aws_client',
+            return_value=client,
+        ):
+            return await execute_cwl_insights_batch(
+                ctx,
+                log_group_names=['/aws/test/g1'],
+                regions=['us-east-1'],
+                start_time='2025-01-01T00:00:00+00:00',
+                end_time='2025-01-01T01:00:00+00:00',
+                query_string=query_string,
+                max_timeout=10,
+            )
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            'stats count(*) by host',
+            'fields host | dedup host',
+            'fields host, bytes | sort bytes desc | limit 10000',
+            'filter @message like "a|b" | STATS count(*) by host',
+        ],
+    )
+    async def test_aggregate_row_limit_not_split(self, ctx, query):
+        """A full page from an aggregate/top-N query is returned as-is with a warning."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        client.get_query_results.return_value = {
+            'status': 'Complete',
+            'results': [_row(host=f'h{i}', n=i) for i in range(10_000)],
+            'statistics': {},
+        }
+
+        result = await self._run(ctx, client, query)
+
+        assert client.start_query.call_count == 1
+        assert len(result.results) == 10_000
+        assert result.summary.re_chunked == 0
+        assert any('partial' in w for w in result.summary.warnings)
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            'fields @message | pattern @message',
+            'fields @timestamp, @message | anomaly',
+            'fields @message | diff',
+            'fields host, bytes | addtotals',
+            'fields host | countFrequent host',
+            'fields host, @timestamp | sessionize host',
+            'fields bytes | outlier bytes',
+            'fields bytes | accum bytes',
+            'fields @message | logcompare 1d',
+        ],
+    )
+    async def test_other_cross_row_commands_not_split(self, ctx, query):
+        """Commands that compute across rows are never split, so their rows are not merged."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        client.get_query_results.return_value = {
+            'status': 'Complete',
+            'results': [_row(m=i) for i in range(10_000)],
+            'statistics': {},
+        }
+
+        result = await self._run(ctx, client, query)
+
+        assert client.start_query.call_count == 1
+        assert result.summary.re_chunked == 0
+        assert any('partial' in w for w in result.summary.warnings)
+
+    async def test_command_word_in_regex_literal_still_splits(self, ctx):
+        """A command name inside a like /regex/ literal does not mark the query unsplittable."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        full = {
+            'status': 'Complete',
+            'results': [_row(m=i) for i in range(10_000)],
+            'statistics': {},
+        }
+        small = {'status': 'Complete', 'results': [_row(m='x')], 'statistics': {}}
+        client.get_query_results.side_effect = [full, small, small]
+
+        result = await self._run(ctx, client, 'fields @message | filter @message like /pattern/')
+
+        assert result.summary.re_chunked == 1
+
+    async def test_aggregate_timeout_not_split(self, ctx):
+        """A timed-out stats query is a failed chunk, not split."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        client.get_query_results.return_value = {
+            'status': 'Timeout',
+            'results': [],
+            'statistics': {},
+        }
+
+        result = await self._run(ctx, client, 'stats count(*) by host')
+
+        assert client.start_query.call_count == 1
+        assert result.summary.re_chunked == 0
+        assert result.summary.failed_chunks == 1
+        assert result.results == []
+
+    async def test_quoted_pipe_does_not_hide_split(self, ctx):
+        """A 'stats' word inside a quoted string does not mark a fields query as aggregate."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        full = {
+            'status': 'Complete',
+            'results': [_row(m=i) for i in range(10_000)],
+            'statistics': {},
+        }
+        small = {'status': 'Complete', 'results': [_row(m='x')], 'statistics': {}}
+        client.get_query_results.side_effect = [full, small, small]
+
+        result = await self._run(ctx, client, 'fields m | filter m = "x | stats y"')
+
+        assert result.summary.re_chunked == 1
+
+    async def test_paged_complete_result_not_split(self, ctx):
+        """Two pages totalling 12,000 rows with no token left is a complete result."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        client.get_query_results.side_effect = [
+            {
+                'status': 'Complete',
+                'results': [_row(m=i) for i in range(10_000)],
+                'statistics': {},
+                'nextToken': 't1',
+            },
+            {
+                'status': 'Complete',
+                'results': [_row(m=i) for i in range(2_000)],
+                'statistics': {},
+            },
+        ]
+
+        result = await self._run(ctx, client, 'fields m')
+
+        assert client.start_query.call_count == 1
+        assert len(result.results) == 12_000
+        assert result.summary.re_chunked == 0
+        assert not any('partial' in w for w in result.summary.warnings)
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            "filter @message like /can't/ | stats count() by host | filter host != 'x'",
+            "fields @message # it's a test\n| stats count() by bin(5m) # what's this",
+        ],
+    )
+    async def test_apostrophe_in_regex_or_comment_keeps_stats(self, ctx, query):
+        """An apostrophe in a regex literal or comment must not hide a later stats command."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        client.get_query_results.return_value = {
+            'status': 'Complete',
+            'results': [_row(m=i) for i in range(10_000)],
+            'statistics': {},
+        }
+
+        result = await self._run(ctx, client, query)
+
+        assert client.start_query.call_count == 1
+        assert result.summary.re_chunked == 0
+
+    async def test_stats_only_in_comment_still_splits(self, ctx):
+        """A command name that appears only in a comment does not count."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        full = {
+            'status': 'Complete',
+            'results': [_row(m=i) for i in range(10_000)],
+            'statistics': {},
+        }
+        small = {'status': 'Complete', 'results': [_row(m='x')], 'statistics': {}}
+        client.get_query_results.side_effect = [full, small, small]
+
+        result = await self._run(ctx, client, 'fields @message # | stats count()')
+
+        assert result.summary.re_chunked == 1
+
+    async def test_aggregate_timeout_with_partial_rows_counts_failed(self, ctx):
+        """A timed-out aggregate chunk keeps its rows but counts as failed."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        client.get_query_results.return_value = {
+            'status': 'Timeout',
+            'results': [_row(host='h', n=1)],
+            'statistics': {},
+        }
+
+        result = await self._run(ctx, client, 'stats count(*) as n by host')
+
+        assert len(result.results) == 1
+        assert result.summary.failed_chunks == 1
+        assert result.summary.successful_chunks == 0
+        assert any('chunk(s) failed' in c.args[0] for c in ctx.warning.call_args_list)
+
+    async def test_aggregate_timeout_without_rows_not_called_partial(self, ctx):
+        """With no rows the warning must not claim partial results were returned."""
+        client = MagicMock()
+        client.start_query.return_value = {'queryId': 'q1'}
+        client.get_query_results.return_value = {
+            'status': 'Timeout',
+            'results': [],
+            'statistics': {},
+        }
+
+        result = await self._run(ctx, client, 'stats count(*) as n by host')
+
+        assert result.summary.failed_chunks == 1
+        assert not any('partial results' in w for w in result.summary.warnings)

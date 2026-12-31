@@ -992,7 +992,8 @@ class TestEdgeCases:
             )
 
         assert len(result.recommendations) == 1
-        assert result.recommendations[0].score_breakdown.cardinality_score == 0.0
+        assert result.recommendations[0].score_breakdown.cardinality_score is None
+        assert any('ardinality' in w and 'userId' in w for w in result.warnings)
 
     async def test_quick_query_exception(self, ctx):
         """start_query failure in _run_quick_query should return empty, not crash."""
@@ -1021,9 +1022,9 @@ class TestEdgeCases:
                 log_group_identifier='/aws/test/lg1',
             )
 
-        # Field existence check failed, so field goes to not_found
-        assert len(result.fields_not_found) == 1
-        assert result.fields_not_found[0].field_name == 'userId'
+        # Field existence check failed: unverified, not "not found"
+        assert result.fields_not_found == []
+        assert any('userId' in w and 'LimitExceeded' in w for w in result.warnings)
 
     async def test_lightweight_non_equality_penalty(self, ctx):
         """Account-level lightweight analysis should penalize non-equality fields."""
@@ -1215,8 +1216,9 @@ class TestEdgeCases:
                 log_group_identifier='/aws/test/lg1',
             )
 
-        # Field existence timed out, so field goes to not_found
-        assert len(result.fields_not_found) == 1
+        # Field existence timed out: unverified, not "not found"
+        assert result.fields_not_found == []
+        assert any('could not verify field userId' in w for w in result.warnings)
 
     async def test_many_candidates_beyond_cardinality_top_n(self, ctx):
         """Fields beyond TOP_N_FOR_CARDINALITY should use base_score (no cardinality)."""
@@ -1293,3 +1295,267 @@ class TestEdgeCases:
         result = _paginate_describe_queries(client, max_total=1, status='Complete')
         assert len(result) == 1
         assert client.describe_queries.call_count == 1
+
+
+def _failed_existence_client(status):
+    """Client whose existence query ends in *status*."""
+    client = MagicMock()
+    client.describe_queries.return_value = {
+        'queries': [
+            {
+                'queryString': 'filter someField = "val"',
+                'createTime': _epoch_ms(1),
+                'status': 'Complete',
+            }
+        ],
+    }
+    client.describe_index_policies.return_value = {'indexPolicies': []}
+    client.start_query.return_value = {'queryId': 'qid-1'}
+    client.get_query_results.return_value = {'status': status, 'results': []}
+    return client
+
+
+@pytest.mark.asyncio
+class TestExistenceQueryFailures:
+    """A failed existence query must not be reported as 'field not found'."""
+
+    @pytest.mark.parametrize('status', ['Failed', 'Cancelled', 'Timeout'])
+    async def test_terminal_failure_is_warning(self, ctx, status):
+        """Failed/Cancelled/Timeout queries produce a warning, not fields_not_found."""
+        client = _failed_existence_client(status)
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert result.fields_not_found == []
+        assert any('someField' in w and status in w for w in result.warnings)
+
+    async def test_start_query_exception_is_warning(self, ctx):
+        """An exception from StartQuery is not read as 'field not found'."""
+        client = _failed_existence_client('Complete')
+        client.start_query.side_effect = RuntimeError('boom')
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert result.fields_not_found == []
+        assert any('someField' in w and 'boom' in w for w in result.warnings)
+
+    async def test_polling_timeout_is_warning(self, ctx):
+        """A query still Running when the poll budget ends is not 'field not found'."""
+        client = _failed_existence_client('Running')
+        with (
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+                return_value=client,
+            ),
+            patch(
+                'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.QUERY_TIMEOUT',
+                0.5,
+            ),
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert result.fields_not_found == []
+        assert any('someField' in w for w in result.warnings)
+
+    async def test_arn_used_as_is_for_start_query(self, ctx):
+        """A log group ARN is passed to StartQuery as logGroupIdentifiers."""
+        arn = 'arn:aws:logs:us-east-1:999999999999:log-group:/aws/test/lg1'
+        client = _failed_existence_client('Complete')
+        client.get_query_results.return_value = {
+            'status': 'Complete',
+            'results': [[{'field': 'someField', 'value': 'v'}]],
+        }
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier=arn)
+
+        first = client.start_query.call_args_list[0].kwargs
+        assert first['logGroupIdentifiers'] == [arn]
+        assert 'logGroupNames' not in first
+        assert any('DescribeQueries' in w for w in result.warnings)
+
+
+def _scoring_client(card_status='Complete', metadata_error=None):
+    """Client where the existence query succeeds; cardinality/metadata can be made to fail."""
+    client = MagicMock()
+    client.describe_queries.return_value = {
+        'queries': [
+            {
+                'queryString': 'filter userId = "u1"',
+                'createTime': _epoch_ms(1),
+                'status': 'Complete',
+            }
+        ],
+    }
+    client.describe_index_policies.return_value = {'indexPolicies': []}
+    counter = {'n': 0}
+
+    def start_query(**kwargs):
+        counter['n'] += 1
+        return {'queryId': f'qid-{counter["n"]}'}
+
+    def get_results(**kwargs):
+        if kwargs['queryId'] == 'qid-1':
+            return {'status': 'Complete', 'results': [[{'field': 'userId', 'value': 'u1'}]]}
+        return {
+            'status': card_status,
+            'results': [[{'field': 'card_0', 'value': '500'}]]
+            if card_status == 'Complete'
+            else [],
+        }
+
+    client.start_query.side_effect = start_query
+    client.get_query_results.side_effect = get_results
+    if metadata_error:
+        client.describe_log_groups.side_effect = RuntimeError(metadata_error)
+    else:
+        client.describe_log_groups.return_value = {
+            'logGroups': [{'logGroupName': '/aws/test/lg1', 'storedBytes': 1000000}]
+        }
+    return client
+
+
+@pytest.mark.asyncio
+class TestUnmeasuredScoringInputs:
+    """Missing cardinality or scan-volume inputs must be surfaced as warnings."""
+
+    async def test_cardinality_failure_warns(self, ctx):
+        """A failed cardinality query adds a cardinality warning."""
+        client = _scoring_client(card_status='Failed')
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert result.recommendations
+        assert any('ardinality' in w and 'Failed' in w for w in result.warnings)
+
+    async def test_metadata_failure_warns(self, ctx):
+        """A failed DescribeLogGroups call adds a scan-volume-unknown warning."""
+        client = _scoring_client(metadata_error='denied')
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert result.recommendations
+        assert any('can volume' in w and 'denied' in w for w in result.warnings)
+
+    async def test_healthy_run_has_no_such_warnings(self, ctx):
+        """No cardinality or scan-volume warning when both inputs are measured."""
+        client = _scoring_client()
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert not any('ardinality' in w or 'can volume' in w for w in result.warnings)
+
+    async def test_unparseable_cardinality_value_warns(self, ctx):
+        """A non-numeric cardinality value is reported, not silently scored as 0."""
+        client = _scoring_client()
+        base = client.get_query_results.side_effect
+
+        def get_results(**kwargs):
+            res = base(**kwargs)
+            if kwargs['queryId'] != 'qid-1':
+                res['results'] = [[{'field': 'card_0', 'value': 'n/a'}]]
+            return res
+
+        client.get_query_results.side_effect = get_results
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert any('ardinality' in w and 'userId' in w for w in result.warnings)
+
+    async def test_account_policy_failure_warns(self, ctx):
+        """A failed DescribeAccountPolicies call is reported in the account result."""
+        client = MagicMock()
+        client.describe_queries.return_value = {
+            'queries': [
+                {
+                    'queryString': 'filter userId = "u1"',
+                    'createTime': _epoch_ms(1),
+                    'logGroupName': '/aws/lg1',
+                    'status': 'Complete',
+                }
+            ],
+        }
+        client.describe_account_policies.side_effect = RuntimeError('denied')
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_account(ctx)
+
+        assert any('account-level index policies' in w and 'denied' in w for w in result.warnings)
+
+    async def test_metadata_no_exact_match_warns(self, ctx):
+        """DescribeLogGroups succeeding without the exact group still means scan volume unknown."""
+        client = _scoring_client()
+        client.describe_log_groups.return_value = {
+            'logGroups': [{'logGroupName': '/aws/test/lg1-other', 'storedBytes': 5}]
+        }
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert any('can volume' in w for w in result.warnings)
+
+    async def test_cardinality_complete_with_no_rows_warns(self, ctx):
+        """A Complete cardinality query with zero rows is reported as unavailable."""
+        client = _scoring_client()
+        base = client.get_query_results.side_effect
+
+        def get_results(**kwargs):
+            res = base(**kwargs)
+            if kwargs['queryId'] != 'qid-1':
+                res['results'] = []
+            return res
+
+        client.get_query_results.side_effect = get_results
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert any('Cardinality component unavailable' in w for w in result.warnings)
+
+    async def test_cardinality_missing_column_warns_and_is_unscored(self, ctx):
+        """A missing card_N column is reported and not scored as 0."""
+        client = _scoring_client()
+        base = client.get_query_results.side_effect
+
+        def get_results(**kwargs):
+            res = base(**kwargs)
+            if kwargs['queryId'] != 'qid-1':
+                res['results'] = [[{'field': 'other', 'value': '1'}]]
+            return res
+
+        client.get_query_results.side_effect = get_results
+        with patch(
+            'awslabs.cloudwatch_mcp_server.cloudwatch_logs.index_recommender.get_aws_client',
+            return_value=client,
+        ):
+            result = await recommend_indexes_loggroup(ctx, log_group_identifier='/aws/test/lg1')
+
+        assert any('ardinality' in w and 'userId' in w for w in result.warnings)
+        rec = result.recommendations[0]
+        assert rec.score_breakdown.cardinality_score is None
