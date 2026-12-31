@@ -608,3 +608,172 @@ class TestSqlAnalyzer:
     def test_unterminated_block_comment_is_not_a_comment(self):
         """Test that an unclosed '/*' is kept and a later '--' comment is still removed."""
         assert SqlAnalyzer._remove_sql_comments('SELECT */*--x\n1') == 'SELECT */* \n1'
+
+    def test_quoted_write_keywords_do_not_trigger_false_positives(self):
+        """Test that write keywords inside quoted literals or identifiers are allowed."""
+        queries = [
+            "SELECT * FROM audit_log WHERE action = 'DELETE'",
+            "SELECT 'INSERT INTO t', 'UPDATE t', 'DROP TABLE t' FROM events",
+            "SELECT 'it''s a DELETE; DROP TABLE users' FROM events",
+            "SELECT '' AS empty_str, '''' AS single_quote FROM events",
+            'SELECT "update", "delete", "create", "my""drop""col" FROM events',
+            'SELECT `drop`, `insert`, `my``delete``col` FROM events',
+            "SELECT 'VACUUM', 'OPTIMIZE', 'MSCK' FROM events WHERE status != 'UNLOAD'",
+            "SELECT * FROM events WHERE payload = 'a; b; c';",
+            "WITH cte AS (SELECT 'DELETE' AS a, 'UPDATE' AS b FROM t) SELECT * FROM cte",
+        ]
+        for query in queries:
+            assert not SqlAnalyzer.contains_write_operations(query), repr(query)
+            assert SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_stripped_quotes_do_not_fuse_adjacent_tokens(self):
+        """Test that masking quoted spans preserves token separation and position."""
+        assert not SqlAnalyzer.contains_write_operations("SELECT'DELETE'FROM t")
+        assert SqlAnalyzer.is_read_only_query("SELECT'DELETE'FROM t")
+        assert SqlAnalyzer.is_read_only_query('SELECT"UPDATE"FROM t')
+        assert SqlAnalyzer.is_read_only_query('SELECT`DROP`FROM t')
+        assert SqlAnalyzer.contains_write_operations("DELETE'foo'FROM t")
+        assert not SqlAnalyzer.is_read_only_query("DELETE'foo'FROM t")
+        # Leading quoted token must not vanish to expose a following SELECT
+        assert not SqlAnalyzer.is_read_only_query("'DELETE' SELECT 1")
+        assert not SqlAnalyzer.is_read_only_query('"DROP" SELECT 1')
+
+    def test_write_queries_with_quoted_read_keywords_still_blocked(self):
+        """Test that write queries containing quoted SELECT text are still blocked."""
+        queries = [
+            "INSERT INTO t VALUES ('SELECT * FROM safe')",
+            "UPDATE t SET msg = 'SELECT 1' WHERE id = 1",
+            'DELETE FROM "SELECT"',
+            'DROP TABLE `select`',
+        ]
+        for query in queries:
+            assert SqlAnalyzer.contains_write_operations(query), repr(query)
+            assert not SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_unterminated_quotes_and_block_comments_fail_closed(self):
+        """Test that malformed unclosed quotes and block comments fail closed."""
+        malformed_queries = [
+            "SELECT 'unterminated",
+            'SELECT "unterminated',
+            'SELECT `unterminated',
+            "SELECT '''",
+            "SELECT 'it''s unclosed",
+            "SELECT 'unclosed; DROP TABLE users",
+            'SELECT 1 /* unterminated',
+            'SELECT 1 /* -- INSERT INTO t VALUES (1)',
+            "SELECT 1 /* '*/' , 2",
+        ]
+        for query in malformed_queries:
+            assert SqlAnalyzer.contains_write_operations(query), repr(query)
+            assert not SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_quotes_inside_comments_do_not_trigger_unterminated_error(self):
+        """Test that apostrophes inside comments do not cause false fail-closed rejections."""
+        queries = [
+            "SELECT * FROM t -- don't treat this apostrophe as a string",
+            "SELECT * FROM t /* can't break comment parsing */",
+        ]
+        for query in queries:
+            assert not SqlAnalyzer.contains_write_operations(query), repr(query)
+            assert SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_explain_analyze_and_athena_write_verbs_blocked(self):
+        """Test that EXPLAIN ANALYZE write bypasses and Athena maintenance verbs are blocked."""
+        write_queries = [
+            'EXPLAIN ANALYZE OPTIMIZE my_iceberg_table REWRITE DATA USING BIN_PACK',
+            'EXPLAIN ANALYZE VACUUM my_table',
+            'EXPLAIN ANALYZE MSCK REPAIR TABLE db.tbl',
+            'EXPLAIN ANALYZE PREPARE stmt FROM SELECT 1',
+            'EXPLAIN ANALYZE DEALLOCATE PREPARE stmt',
+            'EXPLAIN ANALYZE INSERT INTO target SELECT * FROM src',
+            "EXPLAIN ANALYZE UNLOAD (SELECT * FROM t) TO 's3://bucket/prefix/'",
+            'VACUUM my_iceberg_table',
+            'OPTIMIZE my_iceberg_table REWRITE DATA USING BIN_PACK',
+            'MSCK REPAIR TABLE db.tbl',
+            'PREPARE my_stmt FROM SELECT * FROM t',
+            'DEALLOCATE PREPARE my_stmt',
+            'SET SESSION optimize_hash_generation = true',
+            'RESET SESSION optimize_hash_generation',
+            'SET ROLE ALL',
+            'RESET ROLE',
+            'SET PATH db1, db2',
+            "SET TIME ZONE 'UTC'",
+            'SET TRANSACTION READ WRITE',
+        ]
+        for query in write_queries:
+            assert SqlAnalyzer.contains_write_operations(query), repr(query)
+            assert not SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_explain_analyze_read_only_and_non_reserved_columns_allowed(self):
+        """Test that read-only EXPLAIN ANALYZE and non-reserved column names remain allowed."""
+        read_queries = [
+            'EXPLAIN ANALYZE SELECT * FROM my_table',
+            "EXPLAIN ANALYZE SELECT 'VACUUM' FROM my_table",
+            'ANALYZE TABLE table_name',
+            'SELECT reset FROM metrics',
+        ]
+        for query in read_queries:
+            assert not SqlAnalyzer.contains_write_operations(query), repr(query)
+            assert SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_multi_statement_semicolons_rejected_and_trailing_allowed(self):
+        """Test that non-trailing semicolons are rejected while trailing semicolons are allowed."""
+        rejected = [
+            'SELECT 1; SELECT 2',
+            'SELECT 1; VACUUM t',
+            'SELECT 1 --\n; SELECT 2',
+            "SELECT 1; 'trailing_literal'",
+            '; SELECT 1',
+            '(SELECT 1); (SELECT 2)',
+            ';;;',
+        ]
+        for query in rejected:
+            assert not SqlAnalyzer.is_read_only_query(query), repr(query)
+
+        allowed = [
+            'SELECT 1;',
+            'SELECT 1;   ',
+            'SELECT 1;   -- done',
+            'SELECT 1; /* done */',
+            'SELECT 1;;',
+            '(SELECT 1);',
+        ]
+        for query in allowed:
+            assert SqlAnalyzer.is_read_only_query(query), repr(query)
+
+    def test_parenthesized_read_only_queries_and_balance_checks(self):
+        """Test that balanced parenthesized read-only queries pass and malformed ones fail."""
+        allowed = [
+            '(SELECT 1)',
+            '((SELECT 1) UNION (SELECT 2))',
+            '(SELECT a FROM t1) UNION ALL (SELECT a FROM t2)',
+            '  (  SELECT a FROM t  )  ;',
+            '(WITH cte AS (SELECT 1) SELECT * FROM cte)',
+            "SELECT ')' FROM t",
+            'SELECT 1 -- (',
+        ]
+        for query in allowed:
+            assert SqlAnalyzer.is_read_only_query(query), repr(query)
+
+        rejected = [
+            '()',
+            '((   ))',
+            '((SELECT 1)',
+            '(SELECT 1))',
+            ')SELECT 1(',
+            '(DELETE FROM t)',
+            '(UNKNOWN_STMT)',
+            'SELECT * FROM t WHERE a = (1',
+        ]
+        for query in rejected:
+            assert not SqlAnalyzer.is_read_only_query(query), repr(query)
+
+        assert SqlAnalyzer.get_query_type('(SELECT 1)') == 'SELECT'
+        assert SqlAnalyzer.get_query_type('((SELECT 1) UNION (SELECT 2))') == 'SELECT'
+        assert SqlAnalyzer.get_query_type('(( ))') == 'UNKNOWN'
+
+    def test_repeated_unclosed_block_comments_linear_time(self):
+        """Test that repeated unclosed block comments do not cause quadratic scanning."""
+        query = '/*' * 20000
+        assert SqlAnalyzer.contains_write_operations(query)
+        assert not SqlAnalyzer.is_read_only_query(query)
