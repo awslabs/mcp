@@ -35,10 +35,9 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://awslabs.github.io/mcp/"
-Documentation = "https://awslabs.github.io/mcp/servers/amazon_mq-mcp-server/"
+Documentation = "https://github.com/awslabs/mcp/blob/main/src/mcp-lambda-handler/README.md"
 Source = "https://github.com/awslabs/mcp.git"
 "Bug Tracker" = "https://github.com/awslabs/mcp/issues"
-Changelog = "https://github.com/awslabs/mcp/blob/main/src/amazon_mq-mcp-server/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
