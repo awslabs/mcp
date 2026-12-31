@@ -14,20 +14,24 @@
 
 """Tests for the doc_fetcher utility module."""
 
+import http.server
+import pytest
+import threading
 from awslabs.amazon_bedrock_agentcore_mcp_server.utils import doc_fetcher
+from awslabs.amazon_bedrock_agentcore_mcp_server.utils.url_validator import URLValidationError
 from unittest.mock import Mock, patch
 
 
 class TestDocFetcher:
     """Test cases for document fetching utilities."""
 
-    @patch('urllib.request.urlopen')
-    def test_get_success(self, mock_urlopen):
+    @patch.object(doc_fetcher._OPENER, 'open')
+    def test_get_success(self, mock_open):
         """Test _get successfully fetches content."""
         # Arrange
         mock_response = Mock()
         mock_response.read.return_value = b'Test content'
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        mock_open.return_value.__enter__.return_value = mock_response
 
         # Act
         result = doc_fetcher._get('https://example.com/doc')
@@ -35,13 +39,13 @@ class TestDocFetcher:
         # Assert
         assert result == 'Test content'
 
-    @patch('urllib.request.urlopen')
-    def test_get_handles_encoding_errors(self, mock_urlopen):
+    @patch.object(doc_fetcher._OPENER, 'open')
+    def test_get_handles_encoding_errors(self, mock_open):
         """Test _get handles encoding errors gracefully."""
         # Arrange
         mock_response = Mock()
         mock_response.read.return_value = b'\xff\xfe invalid utf-8'
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        mock_open.return_value.__enter__.return_value = mock_response
 
         # Act
         result = doc_fetcher._get('https://example.com/doc')
@@ -268,3 +272,93 @@ class TestDocFetcher:
         assert result.url == 'https://strandsagents.com/page.html'
         assert result.title == 'page.html'  # Falls back to filename
         assert 'Content without title' in result.content
+
+
+class TestRedirectAllowlist:
+    """A redirect is validated against the allowlist before it is followed."""
+
+    @pytest.fixture
+    def http_servers(self):
+        """Run an allowlisted-looking page that redirects to a second server."""
+        internal_hits = []
+        internal_body = b'<html><head><title>internal</title></head><body>SECRET</body></html>'
+
+        class InternalHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                internal_hits.append(self.path)
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(internal_body)
+
+            def log_message(self, *args):
+                pass
+
+        internal = http.server.HTTPServer(('127.0.0.1', 0), InternalHandler)
+        internal_url = f'http://127.0.0.1:{internal.server_address[1]}/latest/meta-data/iam/'
+
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header('Location', internal_url)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        allowed = http.server.HTTPServer(('127.0.0.1', 0), RedirectHandler)
+        start_url = f'http://127.0.0.1:{allowed.server_address[1]}/docs/page.html'
+
+        threads = [
+            threading.Thread(target=server.serve_forever, daemon=True)
+            for server in (internal, allowed)
+        ]
+        for thread in threads:
+            thread.start()
+        try:
+            yield start_url, internal_url, internal_hits, internal_body
+        finally:
+            for server in (internal, allowed):
+                server.shutdown()
+                server.server_close()
+
+    @staticmethod
+    def _allow_only(*allowed_prefixes):
+        def validate(urls):
+            candidates = [urls] if isinstance(urls, str) else list(urls)
+            for url in candidates:
+                if not any(url.startswith(prefix) for prefix in allowed_prefixes):
+                    raise URLValidationError(f'URLs not allowed: {url}')
+            return candidates
+
+        return validate
+
+    def test_redirect_off_the_allowlist_is_refused(self, http_servers):
+        """Test a redirect to a host outside the allowlist is not followed."""
+        start_url, _internal_url, internal_hits, _body = http_servers
+
+        with patch.object(doc_fetcher, 'validate_urls', self._allow_only(start_url)):
+            with pytest.raises(
+                URLValidationError, match='Redirect to a URL outside the allowlist'
+            ):
+                doc_fetcher.fetch_and_clean(start_url)
+
+        assert internal_hits == []
+
+    def test_redirect_inside_the_allowlist_is_followed(self, http_servers):
+        """Test a redirect to another allowed URL is still followed."""
+        start_url, internal_url, internal_hits, _internal_body = http_servers
+
+        with patch.object(doc_fetcher, 'validate_urls', self._allow_only(start_url, internal_url)):
+            page = doc_fetcher.fetch_and_clean(start_url)
+
+        assert internal_hits == ['/latest/meta-data/iam/']
+        assert 'SECRET' in page.content
+
+    def test_llms_txt_url_is_validated_before_it_is_fetched(self):
+        """Test parse_llms_txt refuses a source URL outside the allowlist without fetching it."""
+        with patch.object(doc_fetcher, '_get') as mock_get:
+            with pytest.raises(URLValidationError):
+                doc_fetcher.parse_llms_txt('https://example.com/llms.txt')
+
+        mock_get.assert_not_called()
