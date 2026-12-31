@@ -14,7 +14,10 @@
 """Tests for the configure_domain module."""
 
 import pytest
-from awslabs.aws_serverless_mcp_server.tools.webapps.configure_domain import ConfigureDomainTool
+from awslabs.aws_serverless_mcp_server.tools.webapps.configure_domain import (
+    ConfigureDomainTool,
+    _find_public_hosted_zone,
+)
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -164,13 +167,13 @@ class TestConfigureDomain:
                 result['cloudfront_distribution']['id']
                 == 'ABCDEF12345'  # pragma: allowlist secret
             )
-            assert result['cloudfront_distribution']['domain'] == 'ABCDEF12345.cloudfront.net'
+            assert result['cloudfront_distribution']['domain'] == 'd1234abcdef.cloudfront.net'
             assert result['route53_records'] is not None
             assert len(result['route53_records']) == 1
             assert result['route53_records'][0]['name'] == 'test.example.com'
             assert result['route53_records'][0]['type'] == 'A'
             assert result['route53_records'][0]['alias'] is True
-            assert result['route53_records'][0]['target'] == 'ABCDEF12345.cloudfront.net'
+            assert result['route53_records'][0]['target'] == 'd1234abcdef.cloudfront.net'
 
             # Verify ACM client was called with the correct parameters
             mock_acm_client.list_certificates.assert_called_once()
@@ -205,7 +208,7 @@ class TestConfigureDomain:
             assert kwargs['ChangeBatch']['Changes'][0]['ResourceRecordSet']['Type'] == 'A'
             assert (
                 kwargs['ChangeBatch']['Changes'][0]['ResourceRecordSet']['AliasTarget']['DNSName']
-                == 'ABCDEF12345.cloudfront.net'  # pragma: allowlist secret
+                == 'd1234abcdef.cloudfront.net'
             )
 
     @pytest.mark.asyncio
@@ -327,7 +330,7 @@ class TestConfigureDomain:
                 result['cloudfront_distribution']['id']
                 == 'ABCDEF12345'  # pragma: allowlist secret
             )  # pragma: allowlist secret
-            assert result['cloudfront_distribution']['domain'] == 'ABCDEF12345.cloudfront.net'
+            assert result['cloudfront_distribution']['domain'] == 'd1234abcdef.cloudfront.net'
             assert result['route53_records'] is None
 
             # Verify ACM client was called with the correct parameters
@@ -422,3 +425,177 @@ class TestConfigureDomain:
         # Verify the exception message
         assert 'Write operations are not allowed' in str(excinfo.value)
         assert 'Set --allow-write flag to true to enable write operations' in str(excinfo.value)
+
+
+def _zone(zone_id, name, private=False):
+    """Build a HostedZones entry as Route 53 list_hosted_zones returns it."""
+    return {
+        'Id': f'/hostedzone/{zone_id}',
+        'Name': name,
+        'CallerReference': f'ref-{zone_id}',
+        'Config': {'PrivateZone': private},
+        'ResourceRecordSetCount': 2,
+    }
+
+
+async def _configure_domain_with_zones(domain_name, hosted_zones):
+    """Run configure_domain with an existing certificate and the given hosted zones.
+
+    Returns the tool result and the mocked Route 53 client.
+    """
+    mock_session = MagicMock()
+    mock_acm_client = MagicMock()
+    mock_cloudfront_client = MagicMock()
+    mock_route53_client = MagicMock()
+    mock_session.client.side_effect = lambda service, *args, **kwargs: {
+        'acm': mock_acm_client,
+        'cloudfront': mock_cloudfront_client,
+        'route53': mock_route53_client,
+    }[service]
+
+    mock_acm_client.list_certificates.return_value = {
+        'CertificateSummaryList': [
+            {
+                'CertificateArn': 'arn:aws:acm:us-east-1:000000000000:certificate/EXAMPLE-CERT-ID-2',
+                'DomainName': domain_name,
+                'Status': 'ISSUED',
+            }
+        ]
+    }
+    # A real distribution ID (E...) differs from the domain name CloudFront assigns (d....).
+    mock_cloudfront_client.list_distributions.return_value = {
+        'DistributionList': {
+            'Items': [
+                {
+                    'Id': 'E2QWRUHAPOMQZL',
+                    'DomainName': 'd111111abcdef8.cloudfront.net',
+                    'Origins': {
+                        'Quantity': 1,
+                        'Items': [{'Id': 'S3Origin', 'DomainName': 'web-bucket.s3.amazonaws.com'}],
+                    },
+                }
+            ],
+            'Quantity': 1,
+        }
+    }
+    mock_cloudfront_client.get_distribution_config.return_value = {
+        'ETag': 'ETAG2',
+        'DistributionConfig': {'CallerReference': 'ref', 'Enabled': True},
+    }
+    mock_route53_client.list_hosted_zones.return_value = {'HostedZones': hosted_zones}
+
+    with patch('boto3.Session', return_value=mock_session):
+        result = await ConfigureDomainTool(MagicMock(), True).configure_domain(
+            AsyncMock(),
+            project_name='web',
+            domain_name=domain_name,
+            create_certificate=False,
+            create_route53_record=True,
+            region='us-east-1',
+        )
+    return result, mock_route53_client
+
+
+class TestConfigureDomainRoute53Record:
+    """Tests for the Route 53 alias record that configure_domain creates."""
+
+    @pytest.mark.asyncio
+    async def test_alias_targets_the_distribution_domain_name(self):
+        """The alias points at the domain CloudFront assigned, not at <distribution ID>.cloudfront.net."""
+        result, route53 = await _configure_domain_with_zones(
+            'app.example.com', [_zone('ZPUBLIC', 'example.com.')]
+        )
+
+        assert result['success'] is True
+        record_set = route53.change_resource_record_sets.call_args.kwargs['ChangeBatch'][
+            'Changes'
+        ][0]['ResourceRecordSet']
+        assert record_set['AliasTarget']['DNSName'] == 'd111111abcdef8.cloudfront.net'
+        assert record_set['AliasTarget']['HostedZoneId'] == 'Z2FDTNDATAQYW2'
+        assert result['cloudfront_distribution'] == {
+            'id': 'E2QWRUHAPOMQZL',
+            'domain': 'd111111abcdef8.cloudfront.net',
+        }
+        assert result['route53_records'][0]['target'] == 'd111111abcdef8.cloudfront.net'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'domain_name, hosted_zones, expected_zone_id',
+        [
+            # example.com is listed first, but app.notexample.com is not inside it.
+            (
+                'app.notexample.com',
+                [_zone('ZEXAMPLE', 'example.com.'), _zone('ZNOTEXAMPLE', 'notexample.com.')],
+                'ZNOTEXAMPLE',
+            ),
+            # The delegated subdomain zone wins over its parent, whatever the list order.
+            (
+                'app.dev.example.com',
+                [_zone('ZPARENT', 'example.com.'), _zone('ZDEV', 'dev.example.com.')],
+                'ZDEV',
+            ),
+            # Split-horizon DNS: a private zone with the same name is skipped.
+            (
+                'app.example.com',
+                [
+                    _zone('ZPRIVATE', 'example.com.', private=True),
+                    _zone('ZPUBLIC', 'example.com.'),
+                ],
+                'ZPUBLIC',
+            ),
+            # DNS names are case-insensitive.
+            ('App.Example.COM', [_zone('ZPUBLIC', 'example.com.')], 'ZPUBLIC'),
+        ],
+    )
+    async def test_record_goes_into_the_zone_that_serves_the_domain(
+        self, domain_name, hosted_zones, expected_zone_id
+    ):
+        """The record is written to the most specific public zone that contains the domain."""
+        result, route53 = await _configure_domain_with_zones(domain_name, hosted_zones)
+
+        assert result['success'] is True
+        route53.change_resource_record_sets.assert_called_once()
+        assert (
+            route53.change_resource_record_sets.call_args.kwargs['HostedZoneId']
+            == expected_zone_id
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'hosted_zones',
+        [
+            [_zone('ZPRIVATE', 'example.com.', private=True)],
+            [_zone('ZOTHER', 'ample.com.')],
+            [],
+        ],
+    )
+    async def test_no_public_zone_for_the_domain_is_an_error(self, hosted_zones):
+        """With no public zone that contains the domain, no record is written anywhere."""
+        result, route53 = await _configure_domain_with_zones('app.example.com', hosted_zones)
+
+        assert result['success'] is False
+        assert 'No public Route 53 hosted zone found for app.example.com' in result['error']
+        route53.change_resource_record_sets.assert_not_called()
+
+
+class TestFindPublicHostedZone:
+    """Tests for _find_public_hosted_zone."""
+
+    def test_apex_domain_matches_its_own_zone(self):
+        """A record at the zone apex (example.com in example.com.) matches."""
+        zone = _zone('ZPUBLIC', 'example.com.')
+        assert _find_public_hosted_zone([zone], 'example.com') is zone
+
+    def test_trailing_dot_on_the_domain_is_ignored(self):
+        """A fully qualified domain name with a trailing dot matches too."""
+        zone = _zone('ZPUBLIC', 'example.com.')
+        assert _find_public_hosted_zone([zone], 'app.example.com.') is zone
+
+    def test_zone_without_config_is_treated_as_public(self):
+        """An entry without Config is not skipped."""
+        zone = {'Id': '/hostedzone/ZPUBLIC', 'Name': 'example.com.'}
+        assert _find_public_hosted_zone([zone], 'app.example.com') is zone
+
+    def test_zone_without_name_is_skipped(self):
+        """An entry without a name never matches."""
+        assert _find_public_hosted_zone([{'Id': '/hostedzone/Z1'}], 'app.example.com') is None
