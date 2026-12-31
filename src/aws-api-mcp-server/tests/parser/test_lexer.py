@@ -41,6 +41,31 @@ from awslabs.aws_api_mcp_server.core.parser.lexer import split_cli_command
         ),
         ('aws s3 ls s3://bucket/k(1)&a.txt', ['aws', 's3', 'ls', 's3://bucket/k(1)&a.txt']),
         ('aws s3 ls --foo a<b', ['aws', 's3', 'ls', '--foo', 'a<b']),
+        ('aws s3api list-buckets;ls', ['aws', 's3api', 'list-buckets;ls']),
+        ('aws s3api list-buckets|cat', ['aws', 's3api', 'list-buckets|cat']),
+        ('aws s3api list-buckets>out', ['aws', 's3api', 'list-buckets>out']),
+        ('aws s3api list-buckets<in', ['aws', 's3api', 'list-buckets<in']),
+        ('aws s3api list-buckets 2>&1', ['aws', 's3api', 'list-buckets', '2>&1']),
+        ('aws s3api list-buckets |& cat', ['aws', 's3api', 'list-buckets', '|&', 'cat']),
+        ('aws s3api list-buckets ;; ls', ['aws', 's3api', 'list-buckets', ';;', 'ls']),
+        ('aws s3api list-buckets $(whoami)', ['aws', 's3api', 'list-buckets', '$(whoami)']),
+        ('aws s3api list-buckets `whoami`', ['aws', 's3api', 'list-buckets', '`whoami`']),
+        (
+            'aws s3api list-buckets --prefix a;b',
+            ['aws', 's3api', 'list-buckets', '--prefix', 'a;b'],
+        ),
+        (
+            'aws s3api list-buckets --prefix "a>b"',
+            ['aws', 's3api', 'list-buckets', '--prefix', 'a>b'],
+        ),
+        (
+            'aws s3api list-buckets --prefix "$(x)"',
+            ['aws', 's3api', 'list-buckets', '--prefix', '$(x)'],
+        ),
+        (
+            "aws s3api list-buckets --prefix '`x`'",
+            ['aws', 's3api', 'list-buckets', '--prefix', '`x`'],
+        ),
         (
             "aws ec2 describe-instances --query 'Reservations[?State.Name==`running`] | [0]'",
             [

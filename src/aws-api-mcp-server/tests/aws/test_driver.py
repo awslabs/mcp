@@ -384,3 +384,47 @@ def test_interpret_command_credentials_precedence(mock_get_local_credentials):
     # Verify get_local_credentials was not called when credentials were provided
     mock_get_local_credentials.assert_not_called()
     assert result is not None
+
+
+@pytest.mark.parametrize(
+    'command',
+    [
+        'aws s3api list-buckets;ls',
+        'aws s3api list-buckets|cat',
+        'aws s3api list-buckets>out',
+        'aws s3api list-buckets<in',
+        'aws s3api list-buckets 2>&1',
+        'aws s3api list-buckets |& cat',
+        'aws s3api list-buckets ;; ls',
+        'aws s3api list-buckets ls;ls',
+        'aws s3api list-buckets $(whoami)',
+        'aws s3api list-buckets `whoami`',
+        'aws s3api list-buckets ; ls',
+    ],
+)
+def test_commands_with_extra_operator_characters_are_rejected(command):
+    """Commands that add operator characters after the operation are rejected."""
+    ir = translate_cli_to_ir(command)
+
+    assert ir.validation_or_translation_failures
+
+
+@pytest.mark.parametrize(
+    'command,literal',
+    [
+        ('aws s3api list-buckets --prefix a;b', 'a;b'),
+        ('aws s3api list-buckets --prefix a|b', 'a|b'),
+        ('aws s3api list-buckets --prefix 2>&1', '2>&1'),
+        ('aws s3api list-buckets --prefix $(whoami)', '$(whoami)'),
+        ('aws s3api list-buckets --prefix `whoami`', '`whoami`'),
+    ],
+)
+def test_operator_characters_in_a_parameter_value_stay_a_single_literal_value(command, literal):
+    """Operator characters that are part of a parameter value are never split into another command."""
+    ir = translate_cli_to_ir(command)
+
+    assert not ir.validation_or_translation_failures
+    assert ir.command is not None
+    assert ir.command.service_name == 's3'
+    assert ir.command.operation_cli_name == 'list-buckets'
+    assert ir.command.parameters['Prefix'] == literal
