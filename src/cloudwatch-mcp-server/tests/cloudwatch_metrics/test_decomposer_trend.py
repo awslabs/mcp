@@ -35,8 +35,8 @@ class TestDecomposerTrend:
 
         result = decomposer.detect_seasonality_and_trend(timestamps_ms, values, 1.0, 3600)
 
-        # Should detect seasonality (daily or weekly for 2 weeks of data)
-        assert result.seasonality in [Seasonality.ONE_DAY, Seasonality.ONE_WEEK]
+        # Two full weeks of a daily pattern are still a daily pattern
+        assert result.seasonality == Seasonality.ONE_DAY
         # Perfect sine wave should have NO trend
         assert result.trend == Trend.NONE, f'Expected NONE but got {result.trend}'
 

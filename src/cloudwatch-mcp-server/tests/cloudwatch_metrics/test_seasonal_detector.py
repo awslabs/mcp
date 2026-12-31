@@ -11,6 +11,7 @@ from awslabs.cloudwatch_mcp_server.cloudwatch_metrics.models import (
     AnomalyDetectionAlarmThreshold,
     DecompositionResult,
     Seasonality,
+    Trend,
 )
 from awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools import CloudWatchMetricsTools
 from datetime import datetime
@@ -21,6 +22,18 @@ from tests.cloudwatch_metrics.test_utils import (
     sine_wave_pattern_minutes,
 )
 from unittest.mock import patch
+
+
+def two_weeks_of_five_minute_data():
+    """Return the hour of every data point in two weeks, and some noise to add to a pattern."""
+    hours = np.arange(14 * 24 * 12) / 12
+    return hours, np.random.default_rng(0).normal(0, 3, len(hours))
+
+
+def detect_in_five_minute_data(detector, values):
+    """Run the detector on values with one data point every five minutes."""
+    timestamps_ms = [1_760_000_000_000 + i * 300_000 for i in range(len(values))]
+    return detector.detect_seasonality_and_trend(timestamps_ms, values.tolist(), 1.0, 300)
 
 
 class TestSeasonalDetector:
@@ -81,6 +94,63 @@ class TestSeasonalDetector:
         result = detector.detect_seasonality_and_trend(timestamps_ms, values, 1.0, 60)
 
         assert result.seasonality == expected_seasonality
+
+    @pytest.mark.parametrize(
+        'period_hours,expected_seasonality',
+        [
+            (1, Seasonality.ONE_HOUR),
+            (6, Seasonality.SIX_HOURS),
+            (24, Seasonality.ONE_DAY),
+        ],
+    )
+    def test_shorter_period_is_not_reported_as_weekly(
+        self, detector, period_hours, expected_seasonality
+    ):
+        """Test that two full weeks of a shorter pattern keep the period of that pattern."""
+        hours, noise = two_weeks_of_five_minute_data()
+        values = 100 + 20 * np.sin(2 * np.pi * hours / period_hours) + noise
+
+        result = detect_in_five_minute_data(detector, values)
+
+        assert result.seasonality == expected_seasonality
+
+    def test_weekend_drop_is_weekly(self, detector):
+        """Test that a daily pattern that stops at the weekend is weekly."""
+        hours, noise = two_weeks_of_five_minute_data()
+        weekday = (hours // 24) % 7 < 5
+        values = 100 + 20 * np.sin(2 * np.pi * hours / 24) * weekday + noise
+
+        result = detect_in_five_minute_data(detector, values)
+
+        assert result.seasonality == Seasonality.ONE_WEEK
+
+    @pytest.mark.parametrize(
+        'growth_per_day,expected_trend', [(40, Trend.POSITIVE), (-40, Trend.NEGATIVE)]
+    )
+    def test_strong_trend_does_not_hide_seasonality(
+        self, detector, growth_per_day, expected_trend
+    ):
+        """Test that a daily pattern is found in a metric that grows or falls fast."""
+        hours, noise = two_weeks_of_five_minute_data()
+        values = 1000 + 20 * np.sin(2 * np.pi * hours / 24) + growth_per_day * hours / 24 + noise
+
+        result = detect_in_five_minute_data(detector, values)
+
+        assert result.seasonality == Seasonality.ONE_DAY
+        assert result.trend == expected_trend
+
+    @pytest.mark.parametrize(
+        'raised_days', [(7, 14), (4, 8)], ids=['step up', 'raised for four days']
+    )
+    def test_level_change_is_not_seasonal(self, detector, raised_days):
+        """Test that a single change of level is not reported as a repeating pattern."""
+        hours, noise = two_weeks_of_five_minute_data()
+        start, end = raised_days
+        values = 100 + 50 * ((hours >= start * 24) & (hours < end * 24)) + noise
+
+        result = detect_in_five_minute_data(detector, values)
+
+        assert result.seasonality == Seasonality.NONE
 
     def test_short_period_seasonality_detection(self, detector):
         """Test detection of shorter seasonal periods."""

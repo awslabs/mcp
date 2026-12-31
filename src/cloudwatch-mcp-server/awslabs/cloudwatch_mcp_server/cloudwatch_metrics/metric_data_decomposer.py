@@ -104,9 +104,8 @@ class MetricDataDecomposer:
             Seasonality.ONE_WEEK.value,
         ]
 
-        best_seasonality = Seasonality.NONE
-        best_strength = 0.0
-        best_deseasonalized = None
+        seasonality = Seasonality.NONE
+        deseasonalized = winsorized_values
 
         for seasonal_period_seconds in seasonal_periods_seconds:
             datapoints_per_period = seasonal_period_seconds / period_seconds
@@ -115,22 +114,18 @@ class MetricDataDecomposer:
             if len(values) < min_required_points or datapoints_per_period <= 0:
                 continue
 
-            strength, deseasonalized = self._calculate_seasonal_strength(
-                winsorized_values, int(datapoints_per_period)
+            # A daily pattern also repeats every week, so a longer period only counts if it
+            # explains what the shorter periods left over.
+            strength, remaining = self._calculate_seasonal_strength(
+                deseasonalized, int(datapoints_per_period)
             )
-            if strength > best_strength:
-                best_strength = strength
-                best_seasonality = Seasonality.from_seconds(seasonal_period_seconds)
-                best_deseasonalized = deseasonalized
+            if remaining is not None and strength > self.SEASONALITY_STRENGTH_THRESHOLD:
+                seasonality = Seasonality.from_seconds(seasonal_period_seconds)
+                deseasonalized = remaining
 
-        # Compute trend from deseasonalized data if seasonality detected
-        if best_strength > self.SEASONALITY_STRENGTH_THRESHOLD and best_deseasonalized is not None:
-            trend = self._compute_trend(best_deseasonalized)
-            return DecompositionResult(seasonality=best_seasonality, trend=trend)
-        else:
-            # No seasonality, compute trend on raw values
-            trend = self._compute_trend(winsorized_values)
-            return DecompositionResult(seasonality=Seasonality.NONE, trend=trend)
+        return DecompositionResult(
+            seasonality=seasonality, trend=self._compute_trend(deseasonalized)
+        )
 
     def _calculate_seasonal_strength(
         self, values: np.ndarray, seasonal_period: int
@@ -149,11 +144,6 @@ class MetricDataDecomposer:
             return (0.0, None)
 
         truncated_values = values[: n_cycles * seasonal_period]
-        reshaped = truncated_values.reshape(n_cycles, seasonal_period)
-
-        # Calculate seasonal pattern (mean across cycles)
-        seasonal_pattern = np.mean(reshaped, axis=0)
-        tiled_pattern = np.tile(seasonal_pattern, n_cycles)
 
         # Calculate trend (moving average) for seasonal strength calculation
         trend_series = (
@@ -161,14 +151,15 @@ class MetricDataDecomposer:
             .rolling(window=seasonal_period, center=True, min_periods=1)
             .mean()
         )
-        trend = np.asarray(trend_series)
+        detrended = truncated_values - np.asarray(trend_series)
 
-        # Calculate components
-        detrended = truncated_values - trend
-        remainder = detrended - tiled_pattern
+        # Calculate remainder after removing the seasonal pattern of the detrended values, so
+        # that growth within a cycle is not mistaken for part of the pattern
+        remainder = detrended - self._tile_seasonal_pattern(detrended, seasonal_period)
 
         # Seasonal strength = 1 - Var(remainder) / Var(detrended)
-        var_remainder = np.var(remainder)
+        # The pattern of n cycles also absorbs 1/n of the noise, so scale the remainder back up.
+        var_remainder = np.var(remainder) * n_cycles / (n_cycles - 1)
         var_detrended = np.var(detrended)
 
         if var_detrended <= NUMERICAL_STABILITY_THRESHOLD:
@@ -177,8 +168,16 @@ class MetricDataDecomposer:
         strength = max(0.0, float(1 - var_remainder / var_detrended))
 
         # Return deseasonalized data (original - seasonal pattern) for trend calculation
-        deseasonalized = truncated_values - tiled_pattern
+        deseasonalized = truncated_values - self._tile_seasonal_pattern(
+            truncated_values, seasonal_period
+        )
         return (strength, deseasonalized)
+
+    @staticmethod
+    def _tile_seasonal_pattern(values: np.ndarray, seasonal_period: int) -> np.ndarray:
+        """Average values across cycles and repeat that pattern for every cycle."""
+        cycles = values.reshape(-1, seasonal_period)
+        return np.tile(np.mean(cycles, axis=0), len(cycles))
 
     def _compute_trend(self, values: np.ndarray) -> Trend:
         """Compute trend using OLS on trend component values."""
