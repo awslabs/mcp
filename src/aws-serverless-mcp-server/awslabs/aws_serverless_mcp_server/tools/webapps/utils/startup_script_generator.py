@@ -149,7 +149,7 @@ def validate_entry_point(entry_point: str) -> None:
         InvalidEntryPointError: If entry point contains invalid characters
     """
     # Allowlist: only alphanumeric, dots, underscores, hyphens, and forward slashes
-    if not re.match(r'^[a-zA-Z0-9._/-]+$', entry_point):
+    if not re.fullmatch(r'^[a-zA-Z0-9._/-]+$', entry_point):
         raise ValueError(
             'Entry point contains invalid characters. Only alphanumeric characters, dots, underscores, hyphens, and forward slashes are allowed.'
         )
@@ -166,7 +166,7 @@ def validate_environment_variables(additional_env: Dict[str, str]) -> None:
     """
     for key, value in additional_env.items():
         # Environment variable keys should follow POSIX naming conventions
-        if not re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', key):
+        if not re.fullmatch(r'^[a-zA-Z_][a-zA-Z0-9_]*$', key):
             raise ValueError(
                 'Environment variable key must start with a letter or underscore and contain only alphanumeric characters and underscores'
             )

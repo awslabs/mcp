@@ -232,11 +232,11 @@ class SecurePolicyGenerator:
         errors = []
 
         # Region validation
-        if not re.match(r'^[a-z]{2}-[a-z]+-\d+$', region):
+        if not re.fullmatch(r'^[a-z]{2}-[a-z]+-\d+$', region):
             errors.append(f'Invalid region format: {region}')
 
         # Account validation
-        if not re.match(r'^\d{12}$', account):
+        if not re.fullmatch(r'^\d{12}$', account):
             errors.append(f'Invalid account ID: {account}')
 
         return errors
@@ -277,7 +277,7 @@ class SecurePolicyGenerator:
         errors = SecurePolicyGenerator.validate_aws_parameters(region, account)
 
         # Additional validations
-        if not re.match(r'^[a-zA-Z0-9_-]{1,64}$', cluster_name):
+        if not re.fullmatch(r'^[a-zA-Z0-9_-]{1,64}$', cluster_name):
             errors.append(f'Invalid cluster name: {cluster_name}')
 
         if errors:
@@ -312,7 +312,7 @@ class SecurePolicyGenerator:
         # Validate parameters
         errors = SecurePolicyGenerator.validate_aws_parameters(region, account)
 
-        if not re.match(r'^[a-zA-Z0-9_-]{1,80}$', queue_name):
+        if not re.fullmatch(r'^[a-zA-Z0-9_-]{1,80}$', queue_name):
             errors.append(f'Invalid queue name: {queue_name}')
 
         if errors:
@@ -343,7 +343,7 @@ class SecurePolicyGenerator:
         # Validate parameters
         errors = SecurePolicyGenerator.validate_aws_parameters(region, account)
 
-        if not re.match(r'^[a-zA-Z0-9_.-]{1,128}$', stream_name):
+        if not re.fullmatch(r'^[a-zA-Z0-9_.-]{1,128}$', stream_name):
             errors.append(f'Invalid stream name: {stream_name}')
 
         if errors:
@@ -374,7 +374,7 @@ class SecurePolicyGenerator:
         # Validate parameters
         errors = SecurePolicyGenerator.validate_aws_parameters(region, account)
 
-        if not re.match(r'^[a-zA-Z0-9_.-]{3,255}$', table_name):
+        if not re.fullmatch(r'^[a-zA-Z0-9_.-]{3,255}$', table_name):
             errors.append(f'Invalid table name: {table_name}')
 
         if errors:

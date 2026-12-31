@@ -201,21 +201,21 @@ class EsmGuidanceTool:
 
         # Validate AWS Region format: two lowercase letters, dash, region name, dash, number
         # Examples: us-east-1, eu-west-1, ap-southeast-2
-        if not re.match(r'^[a-z]{2}-[a-z]+-\d+$', region):
+        if not re.fullmatch(r'^[a-z]{2}-[a-z]+-\d+$', region):
             errors['region'] = f'Invalid AWS region format: {region}. Expected format: us-east-1'
 
         # Validate AWS Account ID: must be exactly 12 digits (no letters or special chars)
-        if not re.match(r'^\d{12}$', account):
+        if not re.fullmatch(r'^\d{12}$', account):
             errors['account'] = f'Invalid AWS account ID: {account}. Must be exactly 12 digits'
 
         # Validate MSK cluster name: 1-64 characters, alphanumeric plus hyphens and underscores
-        if not re.match(r'^[a-zA-Z0-9_-]{1,64}$', cluster_name):
+        if not re.fullmatch(r'^[a-zA-Z0-9_-]{1,64}$', cluster_name):
             errors['cluster_name'] = (
                 f'Invalid cluster name: {cluster_name}. Use alphanumeric, hyphens, underscores (1-64 chars)'
             )
 
         # Validate cluster UUID: either '*' wildcard for all clusters or specific UUID format
-        if cluster_uuid != '*' and not re.match(r'^[a-zA-Z0-9-]{1,64}$', cluster_uuid):
+        if cluster_uuid != '*' and not re.fullmatch(r'^[a-zA-Z0-9-]{1,64}$', cluster_uuid):
             errors['cluster_uuid'] = (
                 f"Invalid cluster UUID: {cluster_uuid}. Use alphanumeric/hyphens or '*'"
             )
@@ -335,7 +335,7 @@ class EsmGuidanceTool:
         """
         # Validate security group ID format to prevent template generation errors
         # AWS security group IDs follow specific patterns: sg-xxxxxxxx or sg-xxxxxxxxxxxxxxxxx
-        if not re.match(r'^sg-[0-9a-f]{8}([0-9a-f]{9})?$', security_group_id):
+        if not re.fullmatch(r'^sg-[0-9a-f]{8}([0-9a-f]{9})?$', security_group_id):
             return {
                 'error': f'Invalid security group ID format: {security_group_id}',
                 'expected_format': "sg-xxxxxxxx or sg-xxxxxxxxxxxxxxxxx (8 or 17 hex characters after 'sg-')",
