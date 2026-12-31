@@ -126,6 +126,21 @@ class TestReportGenerator:
         assert total_max == 20.0
         assert base_cost == 20.0
 
+    def test_cost_calculation_total_reads_thousands_and_decimal_ranges(self):
+        """Test the total counts costs written with commas or decimal ranges in full."""
+        services_info = {
+            'Amazon EC2': ServiceInfo(
+                name='Amazon EC2', estimated_cost='$1,121.28', usage='4 instances'
+            ),
+            'Amazon S3': ServiceInfo(name='Amazon S3', estimated_cost='$10.50-20.25', usage=''),
+        }
+
+        table, total_min, total_max, _ = _create_cost_calculation_table(services_info)
+
+        assert total_min == pytest.approx(1131.78)
+        assert total_max == pytest.approx(1141.53)
+        assert '**$1131.78-1141.53/month**' in table
+
     def test_create_free_tier_info(self):
         """Test creating free tier information."""
         custom_cost_data = {
