@@ -216,7 +216,7 @@ class TestGetAllTransitGatewayRoutes:
             'TransitGatewayRegistrations': sample_tgw_registrations
         }
 
-        # First call returns NextToken, second call returns remaining data
+        # An empty page can still point to another page.
         mock_ec2_client.describe_transit_gateway_route_tables.side_effect = [
             {
                 'TransitGatewayRouteTables': [
@@ -226,8 +226,9 @@ class TestGetAllTransitGatewayRoutes:
                         'Tags': [{'Key': 'Name', 'Value': 'rt-1'}],
                     }
                 ],
-                'NextToken': 'token123',
+                'NextToken': 'page-2',
             },
+            {'TransitGatewayRouteTables': [], 'NextToken': 'page-3'},
             {
                 'TransitGatewayRouteTables': [
                     {
@@ -246,6 +247,10 @@ class TestGetAllTransitGatewayRoutes:
             transit_gateway_id='tgw-12345678', global_network_region='us-east-1'
         )
 
+        first, second, third = mock_ec2_client.describe_transit_gateway_route_tables.call_args_list
+        assert 'NextToken' not in first.kwargs
+        assert second.kwargs == {**first.kwargs, 'NextToken': 'page-2'}
+        assert third.kwargs == {**first.kwargs, 'NextToken': 'page-3'}
         assert len(result['routes']) == 2
         assert 'tgw-rtb-1' in result['routes']
         assert 'tgw-rtb-2' in result['routes']
