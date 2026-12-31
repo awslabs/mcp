@@ -289,7 +289,7 @@ def format_documentation_result(url: str, content: str, start_index: int, max_le
 
 
 # ATX headings; four or more leading spaces make an indented code block instead.
-_MARKDOWN_HEADING = re.compile(r'^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*$')
+_MARKDOWN_HEADING = re.compile(r'^ {0,3}(#{1,6})[ \t]+(.*?)[ \t\r]*$')
 
 
 def _heading_text(title: str) -> str:
@@ -301,7 +301,7 @@ def _heading_text(title: str) -> str:
 
 # Converted HTML can open a fence after the ':' markers markdownify writes for <dd> items,
 # or after a list marker inside one.
-_CODE_FENCE = re.compile(r'^[ \t]*(?:(?::|>|[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$')
+_CODE_FENCE = re.compile(r'^[ \t]*(?:>[ \t]*|(?::|[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$')
 # A closing fence carries no list or ':' marker, so a line such as '- ```' inside a block is
 # code. Any indent is allowed because markdownify indents a closer under its list or <dd> item.
 _CODE_FENCE_CLOSE = re.compile(r'^[ \t]*((?:>[ \t]*)*)(`{3,}|~{3,})(.*)$')
