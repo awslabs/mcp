@@ -20,6 +20,7 @@ and other improvements. It can use different backends based on configuration.
 import asyncio
 import httpx
 from awslabs.openapi_mcp_server import logger
+from awslabs.openapi_mcp_server.log_masking import mask_headers
 from awslabs.openapi_mcp_server.utils.config import (
     HTTP_MAX_CONNECTIONS,
     HTTP_MAX_KEEPALIVE,
@@ -93,19 +94,13 @@ class HttpClientFactory:
                 )
                 logger.debug(f'Auth has session_manager, authenticated: {is_authenticated}')
 
-                # Try to get and log the token
+                # Try to get the token
                 if hasattr(session_manager, 'get_access_token'):
                     token = session_manager.get_access_token()
                     has_token = token is not None
                     logger.debug(f'Session manager has access token: {has_token}')
 
                     if token:
-                        # Mask token for security
-                        masked_token = (
-                            token[:10] + '...' + token[-10:] if len(token) > 30 else token
-                        )
-                        logger.debug(f'Access token from session manager: {masked_token}')
-
                         # Add token to default headers if not already there
                         if headers is None:
                             headers = {}
@@ -117,22 +112,7 @@ class HttpClientFactory:
 
         # Log the final headers that will be used (safely)
         if headers:
-            safe_headers = {}
-            for key, value in headers.items():
-                if key.lower() == 'authorization' and value:
-                    if isinstance(value, str) and value.startswith('Bearer '):
-                        token_part = value[7:]
-                        masked_token = (
-                            token_part[:10] + '...' + token_part[-10:]
-                            if len(token_part) > 30
-                            else token_part
-                        )
-                        safe_headers[key] = f'Bearer {masked_token}'
-                    else:
-                        safe_headers[key] = '[MASKED]'
-                else:
-                    safe_headers[key] = value
-            logger.debug(f'Creating client with headers: {safe_headers}')
+            logger.debug(f'Creating client with headers: {mask_headers(headers)}')
 
         # Create client with connection pooling
         client = httpx.AsyncClient(

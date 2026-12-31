@@ -22,7 +22,17 @@ import inspect
 import os
 import sys
 
-from loguru import logger as logger
+from awslabs.openapi_mcp_server.log_masking import mask_urls
+from loguru import logger as _loguru_logger
+
+
+def _mask_record(record):
+    record['message'] = mask_urls(record['message'])
+
+
+# A spec or API URL can hold a key. It reaches the log through plain messages, exception texts,
+# cache keys and tracebacks alike, so it is masked here for all of them.
+logger = _loguru_logger.patch(_mask_record)
 
 # Remove default loguru handler
 logger.remove()

@@ -45,10 +45,10 @@ def test_http_client_header_masking_debug_logging():
 
         call_args = debug_calls[0][0][0]
 
-        # Verify the log message contains masked values for Authorization header only
-        assert 'Bearer eyJhbGc' in call_args  # Partial token shown
+        # Verify the credentials are masked as a whole, whatever the header is called
+        assert "'Authorization': '[MASKED]'" in call_args
+        assert "'X-API-Key': '[MASKED]'" in call_args
         assert 'application/json' in call_args  # Content-Type not masked
-        # Note: X-API-Key is not masked in the current implementation - only Authorization header is masked
 
 
 def test_http_client_header_masking_non_bearer_auth():

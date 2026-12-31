@@ -16,6 +16,7 @@
 import httpx
 import json
 from awslabs.openapi_mcp_server import logger
+from awslabs.openapi_mcp_server.log_masking import MASK, mask_headers
 from typing import Any, Dict, Optional, Type
 
 
@@ -292,29 +293,11 @@ async def safe_request(
 
         # Log headers (safely) if present in kwargs
         if 'headers' in kwargs and kwargs['headers']:
-            sanitized_headers = {}
-            for header, value in kwargs['headers'].items():
-                if header.lower() == 'authorization' and value:
-                    # Mask authorization header for security
-                    if value.startswith('Bearer ') and len(value) > 15:
-                        sanitized_headers[header] = (
-                            'Bearer ' + value[7:15] + '...' + value[-8:]
-                            if len(value) > 30
-                            else 'Bearer ****'
-                        )
-                    else:
-                        sanitized_headers[header] = '[MASKED]'
-                else:
-                    sanitized_headers[header] = str(value)
-            request_details['headers'] = sanitized_headers
+            request_details['headers'] = mask_headers(kwargs['headers'])
 
-        # Log query params if present
+        # Log query param names if present, any of them can be the API key
         if 'params' in kwargs and kwargs['params']:
-            # Convert all values to strings to avoid type issues
-            params_dict = {}
-            for k, v in kwargs['params'].items():
-                params_dict[k] = str(v) if v is not None else None
-            request_details['params'] = params_dict
+            request_details['params'] = dict.fromkeys(kwargs['params'].keys(), MASK)
 
         logger.debug(f'Making HTTP request: {request_details}')
 

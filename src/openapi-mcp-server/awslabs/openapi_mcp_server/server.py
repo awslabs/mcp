@@ -287,7 +287,9 @@ async def create_mcp_server_async(config: Config) -> FastMCP:
                     extra_specs = []
                 for entry in extra_specs:
                     if not isinstance(entry, dict):
-                        logger.warning(f'Skipping non-dict additional spec entry: {entry}')
+                        logger.warning(
+                            f'Skipping non-dict additional spec entry: {type(entry).__name__}'
+                        )
                         continue
                     extra_name = entry.get('name', 'unknown')
                     extra_base_url = entry.get('base_url', '')
