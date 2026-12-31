@@ -67,7 +67,7 @@ from collections.abc import Generator
 from difflib import SequenceMatcher
 from jmespath.exceptions import ParseError
 from typing import Any, NamedTuple, cast
-from urllib.parse import urlparse
+from urllib3.util import parse_url
 
 
 ARN_PATTERN = re.compile(
@@ -856,12 +856,11 @@ def _validate_endpoint(endpoint: str | None):
         return
 
     try:
-        url = urlparse(endpoint if '://' in endpoint else f'http://{endpoint}')
-        url.port  # will throw an exception if the port is not a number
+        url = parse_url(endpoint if '://' in endpoint else f'http://{endpoint}')
     except Exception as e:
         raise ValueError(f'Invalid endpoint or port: {endpoint}') from e
 
-    hostname = url.hostname
+    hostname = (url.host or '').strip('[]')
     if not hostname:
         raise ValueError(f'Could not find hostname {endpoint}')
 
@@ -895,8 +894,10 @@ def _construct_command(
     default_region_override: str | None = None,
 ) -> IRCommand:
     _validate_outfile(command_metadata, parsed_args)
-    endpoint_url = getattr(global_args, 'endpoint_url', None)
-    _validate_endpoint(endpoint_url)
+    _validate_endpoint(getattr(global_args, 'endpoint_url', None))
+    # awscli customizations (dlm/emr create-default-role(s), emr-containers update-role-trust-policy)
+    # send signed IAM requests to this endpoint
+    _validate_endpoint(parameters.get('--iam-endpoint'))
 
     explicitly_passed_arguments = list(parameters.values()) + (
         parsed_args.given_args if parsed_args else []
