@@ -254,6 +254,10 @@ class TestS3File:
         with pytest.raises(ValueError, match='Missing object key'):
             S3File.from_uri('s3://bucket-only/')
 
+        # Keys containing # or ? are legal S3 keys, not URI fragment/query parts
+        assert S3File.from_uri('s3://bucket/dir/sample#1.bam').key == 'dir/sample#1.bam'
+        assert S3File.from_uri('s3://bucket/run?x/sample.bam').key == 'run?x/sample.bam'
+
     def test_s3_file_properties(self):
         """Test S3File properties and methods."""
         s3_file = S3File(
@@ -401,6 +405,16 @@ class TestS3Utilities:
         parsed_bucket, parsed_key = parse_s3_uri(uri)
         assert parsed_bucket == bucket
         assert parsed_key == key
+
+        # Keys containing # or ? round-trip intact (not parsed as fragment/query)
+        assert parse_s3_uri('s3://my-bucket/dir/sample#1.bam') == (
+            'my-bucket',
+            'dir/sample#1.bam',
+        )
+        assert parse_s3_uri('s3://my-bucket/run?x/sample.bam') == (
+            'my-bucket',
+            'run?x/sample.bam',
+        )
 
         # Test error cases
         with pytest.raises(ValueError, match='Bucket name cannot be empty'):
