@@ -84,11 +84,12 @@ async def list_invoice_units(
         invoice_receivers: Return only invoice units whose receiver is one of
             these AWS account IDs (12 digits).
         accounts: Return only invoice units that reference one of these AWS
-            account IDs as the receiver or as a linked (member) account. An
-            empty result does not establish that the account belongs to no
-            invoice unit: bill-source membership is filtered by
-            ``bill_source_accounts`` and reported in
-            ``Rule.BillSourceAccounts``.
+            account IDs as the receiver, a linked (member) account, or a
+            bill-source account. ``bill_source_accounts`` matches bill-source
+            accounts only. An empty result alone does not establish that the
+            account belongs to no invoice unit, and a result shows only the
+            definitions as of ``as_of``. Also check ``bill_source_accounts``
+            in a separate call, because filters on different keys are ANDed.
         bill_source_accounts: Return only invoice units with one of these AWS
             account IDs as a bill-source account.
         as_of: Return the invoice unit definitions as they existed at this
