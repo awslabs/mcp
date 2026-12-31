@@ -134,13 +134,24 @@ class RDSDataAPIConnection(AbstractDBConnection):
             )
             return result
         except Exception:
+            rolled_back = False
             if tx_id:
-                self.data_client.rollback_transaction(
-                    resourceArn=self.cluster_arn,
-                    secretArn=self.secret_arn,
-                    transactionId=tx_id,
-                )
-            logger.exception('RDS Data API query failed, transaction rolled back')
+                try:
+                    self.data_client.rollback_transaction(
+                        resourceArn=self.cluster_arn,
+                        secretArn=self.secret_arn,
+                        transactionId=tx_id,
+                    )
+                    rolled_back = True
+                except Exception as rollback_err:
+                    # Preserve the original failure rather than masking it with a rollback error.
+                    logger.warning(
+                        f'Failed to roll back RDS Data API transaction {tx_id}: {rollback_err}'
+                    )
+            if rolled_back:
+                logger.exception('RDS Data API query failed, transaction rolled back')
+            else:
+                logger.exception('RDS Data API query failed')
             raise
 
     async def close(self) -> None:
