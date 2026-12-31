@@ -1184,3 +1184,43 @@ class TestValidationUtils:
 
 if __name__ == '__main__':
     pytest.main([__file__])
+
+
+def test_validators_reject_trailing_newline():
+    """Ensure regex validators reject trailing newlines (issue #5310)."""
+    with pytest.raises(ValueError):
+        validate_control_characters('Pump\n', 'Name')
+    with pytest.raises(ValueError):
+        validate_retraining_frequency('P5D\n')
+    with pytest.raises(ValueError):
+        validate_retraining_frequency('P30D\n')
+    with pytest.raises(ValueError):
+        validate_iso8601_duration('P30D\n')
+    with pytest.raises(ValueError):
+        validate_next_token('YWJjZA==\n')
+    with pytest.raises(ValueError):
+        validate_iana_timezone('UTC\n')
+    with pytest.raises(ValueError):
+        validate_iana_timezone('America/Chicago\n')
+    with pytest.raises(ValueError):
+        validate_time_range('09:00-17:00\n')
+    with pytest.raises(ValueError):
+        validate_uuid_format('12345678-1234-1234-1234-123456789abc\n')
+    with pytest.raises(ValueError):
+        validate_asset_or_model_id('12345678-1234-1234-1234-123456789abc\n')
+    with pytest.raises(ValueError):
+        validate_asset_or_model_id('externalId:asset_01\n')
+    with pytest.raises(ValueError):
+        validate_external_id('asset_01\n')
+    with pytest.raises(ValueError):
+        validate_s3_bucket_name('my-bucket\n')
+    with pytest.raises(ValueError):
+        validate_action_type('aws.iot.sitewise\n')
+
+
+def test_validate_client_token_rejects_extra_text_and_trailing_newline():
+    r"""Ensure validate_client_token requires the entire token to match \S{36,64}."""
+    with pytest.raises(ValueError):
+        validate_client_token('a' * 36 + ' bad')
+    with pytest.raises(ValueError):
+        validate_client_token('a' * 36 + '\n')

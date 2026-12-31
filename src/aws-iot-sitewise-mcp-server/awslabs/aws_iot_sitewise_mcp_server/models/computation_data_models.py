@@ -606,7 +606,7 @@ class InferencePayload(BaseModel):
                     if not isinstance(time_range, str):
                         raise ValueError(f'Time range "{time_range}" for "{day}" must be a string')
 
-                    if not time_range_pattern.match(time_range):
+                    if not time_range_pattern.fullmatch(time_range):
                         raise ValueError(
                             f'Time range "{time_range}" for "{day}" must be in 24-hour format "HH:MM-HH:MM"'
                         )
