@@ -83,6 +83,10 @@ not always obvious from the entries below.
 
 ### Fixed
 
+- `--help` now describes `--allow_write_query` correctly. It said
+  "Enforce readonly SQL statements", the opposite of what the flag does: it
+  allows write statements. Without it the server rejects SQL that it detects
+  as a write, on a best-effort basis (see the README's security section).
 - `create_cluster` no longer saves an unchecked master connection, which let
   later queries run as an `rds_superuser` member even under `--privilege_check
   enforce`.
