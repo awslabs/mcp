@@ -201,7 +201,7 @@ class TestRegion:
         monkeypatch.setattr(server.mcp, 'run', lambda: None)
         with patch.object(server, 'validate_secret_arn_at_startup') as check:
             server.main()
-        check.assert_called_once_with(other_secret, OTHER_REGION)
+        check.assert_called_once_with(other_secret, OTHER_REGION, require_password=False)
 
 
 async def test_connection_info_reports_the_real_port(env):
