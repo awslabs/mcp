@@ -138,6 +138,7 @@ async def get_all_tgw_routes(
 
         while tg_rt_resp.get('NextToken', None):
             tg_rt_resp = transit_gateway_client.describe_transit_gateway_route_tables(
+                NextToken=tg_rt_resp['NextToken'],
                 Filters=[
                     {
                         'Name': 'transit-gateway-id',
@@ -147,7 +148,7 @@ async def get_all_tgw_routes(
                         'Name': 'state',
                         'Values': ['available'],
                     },
-                ]
+                ],
             )
             tg_rts += tg_rt_resp['TransitGatewayRouteTables']
 
