@@ -516,9 +516,9 @@ Unified troubleshooting tool that diagnoses and resolves Kafka ESM issues includ
 
 ##### esm_optimize
 Comprehensive ESM optimization tool that combines multiple functions:
-- `esm_get_config_tradeoff`: Analyzes ESM configurations and recommends performance improvements
-- `esm_validate_configs`: Validates ESM parameters against AWS service limits and best practices
-- `esm_generate_update_template`: Creates complete SAM templates with optimized ESM configurations
+- `esm_optimize` with `action="analyze"`: Analyzes ESM configurations and recommends performance improvements
+- `esm_optimize` with `action="validate"`: Validates ESM parameters against AWS service limits and best practices
+- `esm_optimize` with `action="generate_template"`: Creates complete SAM templates with optimized ESM configurations
 
 **Parameters:**
 - `action`: Optimization action ("analyze", "validate", "generate_template") - default: "analyze"
@@ -582,7 +582,7 @@ This prompt triggers LLM to initial ESM setup:
 1. Use `esm_guidance` to get step-by-step deployment instructions
 2. Generate required IAM policies and security group configurations
 3. Deploy infrastructure using generated SAM templates
-4. Validate configuration with `esm_validate_configs`
+4. Validate configuration using `esm_optimize` with `action="validate"`
 
 ### 🔍 Troubleshooting ESM Issues
 
@@ -593,8 +593,8 @@ I have a cluster called <your-cluster-name> and a consumer lambda function named
 ```
 
 This prompt triggers LLM to troubleshoot ESM issues:
-1. Use `esm_kafka_diagnosis` to identify timeout scenarios
-2. Get targeted resolution steps with `esm_kafka_resolution`
+1. Use `esm_kafka_troubleshoot` with `issue_type="diagnosis"` to identify timeout scenarios
+2. Get targeted resolution steps with `esm_kafka_troubleshoot` with the identified `issue_type`
 3. Apply fixes to network, security, or authentication configurations
 
 ### Optimizing ESM Configurations:
@@ -606,9 +606,9 @@ I have an ESM with UUID <your-esm-uuid> in <your-aws-region>. My target throughp
 ```
 
 This prompt triggers LLM to optimize ESM:
-1. Analyze current configuration trade-offs with `esm_get_config_tradeoff`
+1. Analyze current configuration trade-offs with `esm_optimize` with `action="analyze"`
 2. Identify optimization opportunities based on your goals
-3. Validate proposed changes before deployment by `esm_validate_configs`
+3. Validate proposed changes before deployment using `esm_optimize` with `action="validate"`
 
 ### Additional ESM Optimization Examples
 

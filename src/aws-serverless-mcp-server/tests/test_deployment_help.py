@@ -14,6 +14,7 @@
 """Tests for the webapp_deployment_help module."""
 
 import pytest
+import re
 from awslabs.aws_serverless_mcp_server.tools.webapps.webapp_deployment_help import (
     WebappDeploymentHelpTool,
 )
@@ -52,7 +53,9 @@ class TestDeploymentHelp:
 
         # Check that workflow steps are included
         assert len(content['workflow']) > 0
-        assert any('deploy_web_app_tool' in step for step in content['workflow'])
+        workflow = ' '.join(content['workflow'])
+        for name in ('deploy_webapp', 'configure_domain', 'update_webapp_frontend', 'get_metrics'):
+            assert re.search(rf'\b{name}\b', workflow), name
 
     @pytest.mark.asyncio
     async def test_deployment_help_backend(self):
