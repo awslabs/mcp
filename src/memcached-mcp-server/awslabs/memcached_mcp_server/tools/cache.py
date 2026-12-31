@@ -317,10 +317,8 @@ async def cache_delete_many(keys: List[str]) -> str:
 
     try:
         client = MemcachedConnectionManager.get_connection()
-        failed = client.delete_many(keys)
-        if not failed:
-            return f'Successfully deleted {len(keys)} keys'
-        return f'Failed to delete keys: {failed}'
+        client.delete_many(keys)
+        return f'Requested deletion of {len(keys)} keys'
     except MemcacheError as e:
         return f'Error deleting multiple keys: {str(e)}'
 
