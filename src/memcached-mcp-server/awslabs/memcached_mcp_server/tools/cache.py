@@ -112,7 +112,7 @@ async def cache_set(key: str, value: Any, expire: Optional[int] = None) -> str:
 
     try:
         client = MemcachedConnectionManager.get_connection()
-        client.set(key, value, expire=expire)
+        client.set(key, value, expire=expire or 0)
         expiry_msg = f' with {expire}s expiry' if expire else ''
         return f"Successfully set key '{key}'{expiry_msg}"
     except MemcacheError as e:
@@ -137,7 +137,7 @@ async def cache_cas(key: str, value: Any, cas: int, expire: Optional[int] = None
 
     try:
         client = MemcachedConnectionManager.get_connection()
-        if client.cas(key, value, cas, expire=expire):
+        if client.cas(key, value, cas, expire=expire or 0):
             expiry_msg = f' with {expire}s expiry' if expire else ''
             return f"Successfully set key '{key}' using CAS{expiry_msg}"
         return f"CAS operation failed for key '{key}' (value changed)"
@@ -161,7 +161,7 @@ async def cache_set_many(mapping: Dict[str, Any], expire: Optional[int] = None) 
 
     try:
         client = MemcachedConnectionManager.get_connection()
-        failed = client.set_many(mapping, expire=expire)
+        failed = client.set_many(mapping, expire=expire or 0)
         if not failed:
             expiry_msg = f' with {expire}s expiry' if expire else ''
             return f'Successfully set {len(mapping)} keys{expiry_msg}'
@@ -201,7 +201,7 @@ async def cache_add(key: str, value: Any, expire: Optional[int] = None) -> str:
 
     try:
         client = MemcachedConnectionManager.get_connection()
-        if client.add(key, value, expire=expire):
+        if client.add(key, value, expire=expire or 0):
             expiry_msg = f' with {expire}s expiry' if expire else ''
             return f"Successfully added key '{key}'{expiry_msg}"
         return f"Key '{key}' already exists"
@@ -226,7 +226,7 @@ async def cache_replace(key: str, value: Any, expire: Optional[int] = None) -> s
 
     try:
         client = MemcachedConnectionManager.get_connection()
-        if client.replace(key, value, expire=expire):
+        if client.replace(key, value, expire=expire or 0):
             expiry_msg = f' with {expire}s expiry' if expire else ''
             return f"Successfully replaced key '{key}'{expiry_msg}"
         return f"Key '{key}' not found"

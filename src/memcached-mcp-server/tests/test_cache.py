@@ -1,7 +1,10 @@
 """Unit tests for cache operations."""
 
 import pytest
+import socketserver
+import threading
 from awslabs.memcached_mcp_server.tools import cache
+from pymemcache.client.base import Client
 from pymemcache.exceptions import MemcacheError
 from unittest.mock import Mock, patch
 
@@ -76,7 +79,7 @@ async def test_cache_set_success(mock_client):
     mock_client.set.return_value = True
     result = await cache.cache_set('test_key', 'test_value')
     assert result == "Successfully set key 'test_key'"
-    mock_client.set.assert_called_once_with('test_key', 'test_value', expire=None)
+    mock_client.set.assert_called_once_with('test_key', 'test_value', expire=0)
 
 
 @pytest.mark.asyncio
@@ -170,7 +173,7 @@ async def test_cache_cas_success(mock_client):
     mock_client.cas.return_value = True
     result = await cache.cache_cas('test_key', 'test_value', 123)
     assert result == "Successfully set key 'test_key' using CAS"
-    mock_client.cas.assert_called_once_with('test_key', 'test_value', 123, expire=None)
+    mock_client.cas.assert_called_once_with('test_key', 'test_value', 123, expire=0)
 
 
 @pytest.mark.asyncio
@@ -220,7 +223,7 @@ async def test_cache_add_success(mock_client):
     mock_client.add.return_value = True
     result = await cache.cache_add('test_key', 'test_value')
     assert result == "Successfully added key 'test_key'"
-    mock_client.add.assert_called_once_with('test_key', 'test_value', expire=None)
+    mock_client.add.assert_called_once_with('test_key', 'test_value', expire=0)
 
 
 @pytest.mark.asyncio
@@ -245,7 +248,7 @@ async def test_cache_replace_success(mock_client):
     mock_client.replace.return_value = True
     result = await cache.cache_replace('test_key', 'test_value')
     assert result == "Successfully replaced key 'test_key'"
-    mock_client.replace.assert_called_once_with('test_key', 'test_value', expire=None)
+    mock_client.replace.assert_called_once_with('test_key', 'test_value', expire=0)
 
 
 @pytest.mark.asyncio
@@ -474,3 +477,72 @@ async def test_cache_version_success(mock_client):
     result = await cache.cache_version()
     assert result == '1.6.9'
     mock_client.version.assert_called_once()
+
+
+class _FakeMemcachedHandler(socketserver.StreamRequestHandler):
+    """Speak just enough of the memcached text protocol for the store commands."""
+
+    def handle(self):
+        store = self.server.store
+        while line := self.rfile.readline():
+            cmd, *args = line.split()
+            if cmd in (b'set', b'add', b'replace', b'cas'):
+                key, size = args[0], int(args[3])
+                data = self.rfile.read(size + 2)[:-2]
+                exists = key in store
+                if cmd == b'add' and exists:
+                    reply = b'NOT_STORED'
+                elif cmd == b'replace' and not exists:
+                    reply = b'NOT_STORED'
+                elif cmd == b'cas' and not exists:
+                    reply = b'NOT_FOUND'
+                else:
+                    store[key] = data
+                    reply = b'STORED'
+                if args[-1] != b'noreply':
+                    self.wfile.write(reply + b'\r\n')
+            elif cmd in (b'get', b'gets'):
+                for key in args:
+                    if key in store:
+                        value = store[key]
+                        cas_id = b' 1' if cmd == b'gets' else b''
+                        self.wfile.write(
+                            b'VALUE %s 0 %d%s\r\n%s\r\n' % (key, len(value), cas_id, value)
+                        )
+                self.wfile.write(b'END\r\n')
+
+
+@pytest.fixture
+def memcached_client():
+    """Real pymemcache client talking to an in-process fake server."""
+    server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), _FakeMemcachedHandler)
+    server.daemon_threads = True
+    server.store = {}
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = Client(server.server_address)
+    with patch(
+        'awslabs.memcached_mcp_server.common.connection.MemcachedConnectionManager.get_connection',
+        return_value=client,
+    ):
+        yield client
+    client.close()
+    server.shutdown()
+    server.server_close()
+
+
+# pymemcache rejects expire=None ("expire must be integer"), so a write that
+# leaves out the optional expire argument has to send 0 (no expiry).
+@pytest.mark.asyncio
+async def test_cache_writes_without_expire_reach_the_server(memcached_client):
+    """Set, add, replace, cas and set_many succeed when expire is omitted."""
+    assert await cache.cache_set('k', 'v1') == "Successfully set key 'k'"
+    assert await cache.cache_add('k2', 'v') == "Successfully added key 'k2'"
+    assert await cache.cache_replace('k', 'v2') == "Successfully replaced key 'k'"
+    assert await cache.cache_cas('k', 'v3', 1) == "Successfully set key 'k' using CAS"
+    assert await cache.cache_set_many({'a': '1', 'b': '2'}) == 'Successfully set 2 keys'
+    assert memcached_client.get_many(['k', 'k2', 'a', 'b']) == {
+        'k': b'v3',
+        'k2': b'v',
+        'a': b'1',
+        'b': b'2',
+    }
