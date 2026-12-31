@@ -17,7 +17,7 @@
 Updated to use shared utility functions.
 """
 
-from ..utilities.aws_service_base import format_response, handle_aws_error
+from ..utilities.aws_service_base import empty_json_as_text, format_response, handle_aws_error
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 
 # Import operation handlers from local module
@@ -29,7 +29,7 @@ from .aws_pricing_operations import (
     get_service_codes,
 )
 from fastmcp import Context, FastMCP
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 aws_pricing_server = FastMCP(
@@ -68,7 +68,7 @@ ARGS:
       operation: The pricing operation to perform ('get_service_codes', 'get_service_attributes', 'get_attribute_values', 'get_pricing_from_api')
       service_code: AWS service code (e.g., 'AmazonEC2', 'AmazonS3', 'AmazonES'). Required for get_service_attributes, get_attribute_values, and get_pricing_from_api operations.
       attribute_name: Attribute name (e.g., 'instanceType', 'location', 'storageClass'). Required for get_attribute_values operation.
-      filters: Optional filters for pricing queries, as a JSON object or list. Object format: {'instanceType': 'm5.large', 'regionCode': 'us-east-1', 'operatingSystem': 'Linux', 'tenancy': 'Shared', 'preInstalledSw': 'NA', 'capacitystatus': 'Used'} returns one product, Linux m5.large in us-east-1: its terms.OnDemand entry is the on-demand price and terms.Reserved holds its Reserved Instance prices. Each attribute you leave out multiplies the products: instanceType and region alone return about 100 EC2 products (other operating systems, tenancies, pre-installed SQL Server, capacity reservation states), each priced separately, some at $0.00. For Windows, also pass licenseModel: 'No License required' is the standard Windows On-Demand price, and the other licenseModel values are separate, cheaper products. For RDS (AmazonRDS), pass databaseEngine and deploymentOption, e.g. {'instanceType': 'db.r6g.large', 'regionCode': 'us-east-1', 'databaseEngine': 'PostgreSQL', 'deploymentOption': 'Single-AZ'}. Several products can still match: skip the one whose usagetype contains UnusedBox (same price, no hardware attributes), and for Aurora engines InstanceUsageIOOptimized is a separate, higher-priced product. For SQL Server and Oracle, also pass licenseModel and databaseEdition, and skip products with deploymentModel 'Custom' (RDS Custom) unless the case is RDS Custom. In the object format, a string or number must equal the whole attribute value, ignoring case (TERM_MATCH), so a comma-separated string usually matches nothing. A list such as {'instanceType': ['m5.large', 'm5.xlarge']} matches any of its values (ANY_OF). For the other match types, use the API's list format: [{'Field': 'instanceType', 'Type': 'NONE_OF', 'Value': 'm5.large,m5.xlarge'}]. Type is TERM_MATCH or EQUALS (whole value, case-insensitive), CONTAINS (substring), ANY_OF or NONE_OF (Value is a comma-separated string or a list). NONE_OF also returns products that do not have the field (for example EBS volumes for instanceType), so pair it with productFamily or another filter. ANY_OF and NONE_OF split on commas, so a value that contains a comma needs TERM_MATCH, EQUALS or CONTAINS. 'location' takes the Price List location name ('US East (N. Virginia)', 'EU (Ireland)'), not a region code. To filter by a region code such as 'us-east-1', use 'regionCode' when get_service_attributes lists it for the service (most services do). Services that list only 'location' take its values as get_attribute_values returns them (for example AWSBudgets, location 'Any'); AWSDataTransfer lists neither and uses fromRegionCode/toRegionCode. An unknown field or value returns no products, not an error.
+      filters: Optional filters for pricing queries, as an object or a list. Object format: {'instanceType': 'm5.large', 'regionCode': 'us-east-1', 'operatingSystem': 'Linux', 'tenancy': 'Shared', 'preInstalledSw': 'NA', 'capacitystatus': 'Used'} returns one product, Linux m5.large in us-east-1: its terms.OnDemand entry is the on-demand price and terms.Reserved holds its Reserved Instance prices. Each attribute you leave out multiplies the products: instanceType and region alone return about 100 EC2 products (other operating systems, tenancies, pre-installed SQL Server, capacity reservation states), each priced separately, some at $0.00. For Windows, also pass licenseModel: 'No License required' is the standard Windows On-Demand price, and the other licenseModel values are separate, cheaper products. For RDS (AmazonRDS), pass databaseEngine and deploymentOption, e.g. {'instanceType': 'db.r6g.large', 'regionCode': 'us-east-1', 'databaseEngine': 'PostgreSQL', 'deploymentOption': 'Single-AZ'}. Several products can still match: skip the one whose usagetype contains UnusedBox (same price, no hardware attributes), and for Aurora engines InstanceUsageIOOptimized is a separate, higher-priced product. For SQL Server and Oracle, also pass licenseModel and databaseEdition, and skip products with deploymentModel 'Custom' (RDS Custom) unless the case is RDS Custom. In the object format, a string or number must equal the whole attribute value, ignoring case (TERM_MATCH), so a comma-separated string usually matches nothing. A list such as {'instanceType': ['m5.large', 'm5.xlarge']} matches any of its values (ANY_OF). For the other match types, use the API's list format: [{'Field': 'instanceType', 'Type': 'NONE_OF', 'Value': 'm5.large,m5.xlarge'}]. Type is TERM_MATCH or EQUALS (whole value, case-insensitive), CONTAINS (substring), ANY_OF or NONE_OF (Value is a comma-separated string or a list). NONE_OF also returns products that do not have the field (for example EBS volumes for instanceType), so pair it with productFamily or another filter. ANY_OF and NONE_OF split on commas, so a value that contains a comma needs TERM_MATCH, EQUALS or CONTAINS. 'location' takes the Price List location name ('US East (N. Virginia)', 'EU (Ireland)'), not a region code. To filter by a region code such as 'us-east-1', use 'regionCode' when get_service_attributes lists it for the service (most services do). Services that list only 'location' take its values as get_attribute_values returns them (for example AWSBudgets, location 'Any'); AWSDataTransfer lists neither and uses fromRegionCode/toRegionCode. An unknown field or value returns no products, not an error.
       max_items: Total items to return (get_service_codes, get_attribute_values, get_pricing_from_api). If it is omitted, the tool fetches every page for """
     + PAGINATION_LIMIT_TEXT
     + """, then returns a partial result. Pass it, or narrow filters, for queries that can be large: an unfiltered get_pricing_from_api call can return hundreds of thousands of products.
@@ -80,14 +80,16 @@ PAGINATION:
 - get_service_attributes is not paginated and ignores max_items and next_token.
 
 RETURNS:
-        Dict containing the pricing information""",
+        Dict containing the pricing information
+
+`filters`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def aws_pricing(
     ctx: Context,
     operation: str,
     service_code: Optional[str] = None,
     attribute_name: Optional[str] = None,
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, Dict[str, Any], List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -98,13 +100,14 @@ async def aws_pricing(
         operation: The pricing operation to perform ('get_service_codes', 'get_service_attributes', 'get_attribute_values', 'get_pricing_from_api')
         service_code: AWS service code (e.g., 'AmazonEC2', 'AmazonS3', 'AmazonES'). Required for get_service_attributes, get_attribute_values, and get_pricing_from_api operations.
         attribute_name: Attribute name (e.g., 'instanceType', 'location', 'storageClass'). Required for get_attribute_values operation.
-        filters: Optional filters for pricing queries as a JSON string: an object of whole-value, case-insensitive matches, where a list value matches any of its values ('{"instanceType": ["m5.large", "m5.xlarge"], "regionCode": "us-east-1"}'), or the API's list of {"Field", "Type", "Value"} filters.
+        filters: Optional filters for pricing queries as an object or a list: an object of whole-value, case-insensitive matches, where a list value matches any of its values ({"instanceType": ["m5.large", "m5.xlarge"], "regionCode": "us-east-1"}), or the API's list of {"Field", "Type", "Value"} filters.
         max_items: Total items to return for the paginated operations. None fetches every page.
         next_token: Continuation token from a previous response of the same operation.
 
     Returns:
         Dict containing the pricing information
     """
+    filters = empty_json_as_text(filters)
     try:
         await ctx.info(f'AWS Pricing operation: {operation}')
 

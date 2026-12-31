@@ -18,6 +18,7 @@ Provides MCP tool definitions for AWS Billing preference operations, one tool pe
 API operation (mirroring the billing-conductor and bvs tools).
 """
 
+from ..utilities.aws_service_base import empty_json_as_text
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from .billing_preferences_operations import (
     get_billing_preferences as _get_billing_preferences,
@@ -47,7 +48,7 @@ are also valid.
 
 Parameters:
 - features: the single feature to retrieve (required).
-- filters: JSON, one PREFERENCE_KEY filter whose values are `credit/{creditId}` (digits only; `creditId`
+- filters: a list with one PREFERENCE_KEY filter whose values are `credit/{creditId}` (digits only; `creditId`
   comes from the `credits` tool). Whether it is allowed depends on the feature:
   - CREDIT_PREFERENCE_OPTIONS: REQUIRED (without it the call fails with ValidationException). Only the
     first value is read and the rest are ignored, so it returns one credit per call.
@@ -123,12 +124,14 @@ Example 1: {"features": "RI_SHARING"}
 Example 2 (history): {"features": "RI_SHARING_HISTORY"}
 Example 3 (credit sharing): {"features": "CREDIT_SHARING"}
 Example 4 (one credit): {"features": "CREDIT_PREFERENCE_OPTIONS",
-  "filters": "[{\\"name\\": \\"PREFERENCE_KEY\\", \\"value\\": [\\"credit/4242\\"]}]"}""",
+  "filters": [{"name": "PREFERENCE_KEY", "value": ["credit/4242"]}]}
+
+`filters`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def get_billing_preferences(
     ctx: Context,
     features: Union[str, List[str]],
-    filters: Optional[str] = None,
+    filters: Optional[Union[str, List[Dict[str, Any]]]] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -137,7 +140,7 @@ async def get_billing_preferences(
     Args:
         ctx: The MCP context object.
         features: The single billing feature to retrieve (required).
-        filters: PREFERENCE_KEY filter as a JSON string. Required for CREDIT_PREFERENCE_OPTIONS,
+        filters: PREFERENCE_KEY filter as a list. Required for CREDIT_PREFERENCE_OPTIONS,
             optional for CREDIT_LEVEL_SHARING, rejected by every other feature.
         max_items: Optional total number of rows to return. Omit it to fetch every page.
         next_token: Pagination token from a previous response.
@@ -145,6 +148,7 @@ async def get_billing_preferences(
     Returns:
         Dict containing the billing preferences.
     """
+    filters = empty_json_as_text(filters)
     return await _get_billing_preferences(
         ctx,
         features=features,

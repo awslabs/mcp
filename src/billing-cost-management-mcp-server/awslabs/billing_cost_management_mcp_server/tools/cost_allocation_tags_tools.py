@@ -18,6 +18,7 @@ import json
 from ..utilities.aws_service_base import (
     PageSpec,
     create_aws_client,
+    empty_json_as_text,
     format_response,
     handle_aws_error,
     paginate_aws_items,
@@ -25,7 +26,7 @@ from ..utilities.aws_service_base import (
 )
 from ..utilities.constants import PAGINATION_LIMIT_TEXT
 from fastmcp import Context, FastMCP
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 
 cost_allocation_tags_server = FastMCP(
@@ -162,7 +163,7 @@ The tool returns CostAllocationTag objects containing:
 
 You can filter tags by:
 - status: Active or Inactive (any case).
-- tag_keys: JSON array of tag keys to look up. Example: '["Environment", "Team"]'
+- tag_keys: a list of tag keys to look up. Example: ["Environment", "Team"]
   - Cost allocation report and Cost and Usage Report columns add user: to user-defined
     keys (resourceTags/user:Team is the key Team); the stored key normally has no prefix. The
     tool sends a key starting with user: as given and also without the prefix, and adds a
@@ -188,13 +189,15 @@ Limits: 500 active cost allocation tag keys per payer account (adjustable via Se
 up to 1,000). Max 20 tags per UpdateCostAllocationTagsStatus request.
 
 Example 1 - List active user-defined tags: {"status": "Active", "tag_type": "UserDefined"}
-Example 2 - Check specific tag keys: {"tag_keys": "[\\"Environment\\", \\"Team\\"]"}
-Example 3 - List all tags with no filters: {}""",
+Example 2 - Check specific tag keys: {"tag_keys": ["Environment", "Team"]}
+Example 3 - List all tags with no filters: {}
+
+`tag_keys`: pass the object or list itself; the same value as a JSON string is also accepted.""",
 )
 async def list_cost_allocation_tags(
     ctx: Context,
     status: Optional[str] = None,
-    tag_keys: Optional[str] = None,
+    tag_keys: Optional[Union[str, List[str]]] = None,
     tag_type: Optional[str] = None,
     max_items: Optional[int] = None,
     next_token: Optional[str] = None,
@@ -204,7 +207,7 @@ async def list_cost_allocation_tags(
     Args:
         ctx: The MCP context object
         status: Filter by tag status (Active, Inactive; any case)
-        tag_keys: JSON array of tag key strings to filter by (max 100 distinct). If adding the
+        tag_keys: List of tag key strings to filter by (max 100 distinct). If adding the
             stripped form of each user:-prefixed key would exceed 100, the keys are sent as given.
         tag_type: Filter by tag type (AWSGenerated, UserDefined; any case)
         max_items: Total tags to return. None fetches every page.
@@ -213,6 +216,7 @@ async def list_cost_allocation_tags(
     Returns:
         Dict containing the list of cost allocation tags
     """
+    tag_keys = empty_json_as_text(tag_keys)
     await ctx.info('Calling ListCostAllocationTags API')
 
     try:
@@ -226,7 +230,7 @@ async def list_cost_allocation_tags(
             params['Status'] = STATUS_VALUES.get(status.lower(), status)
         if tag_keys:
             try:
-                keys = json.loads(tag_keys)
+                keys = json.loads(tag_keys) if isinstance(tag_keys, str) else tag_keys
             except json.JSONDecodeError as e:
                 return _tag_keys_error(f'Invalid JSON for tag_keys parameter: {e}')
             if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):

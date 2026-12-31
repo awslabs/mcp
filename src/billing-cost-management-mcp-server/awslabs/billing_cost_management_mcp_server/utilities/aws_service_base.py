@@ -197,6 +197,17 @@ def create_aws_client(service_name: str, region_name: Optional[str] = None) -> A
     return session.client(service_name, config=config)
 
 
+def empty_json_as_text(value: Any) -> Any:
+    """Return an empty list or dict as its JSON text ('[]' or '{}'); return anything else as is.
+
+    Tools check a JSON parameter with ``if value:``, which skips an empty list or dict but
+    not its JSON text. Normalizing first gives both forms the same validation and request.
+    """
+    if isinstance(value, (list, dict)) and not value:
+        return json.dumps(value)
+    return value
+
+
 def parse_json(
     json_str: Optional[Union[str, List[Any], Dict[str, Any]]], parameter_name: str
 ) -> Any:
