@@ -14,7 +14,7 @@
 
 import boto3
 from botocore.exceptions import ClientError
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from pydantic import BaseModel
@@ -45,6 +45,25 @@ class EntityConfig:
     sk_builder: Callable[[Any], KeyType] | None = None
     sk_lookup_builder: Callable[..., KeyType] | None = None
     prefix_builder: Callable[..., str] | None = None  # Prefix is always string
+    # Fields whose values are joined into a key with literal delimiters, and the
+    # delimiter characters those values must not contain. Empty fields = no check.
+    pk_fields: tuple[str, ...] = ()
+    sk_fields: tuple[str, ...] = ()
+    pk_delimiters: str = '#'
+    sk_delimiters: str = '#'
+
+
+def _reject_key_delimiter(values: Iterable[Any], delimiters: str = '#') -> None:
+    """Reject field values whose rendered text contains a key template delimiter."""
+    if not delimiters:
+        return
+    for value in values:
+        # Check the text the f-string key builder renders, so Decimal('1.2') counts
+        # for a '.' delimiter just like '1.2' does.
+        if value is not None and any(char in f'{value}' for char in delimiters):
+            raise ValueError(
+                'Key field values cannot contain ' + ', '.join(repr(c) for c in delimiters)
+            )
 
 
 class ConfigurableEntity(BaseModel):
@@ -59,18 +78,28 @@ class ConfigurableEntity(BaseModel):
 
     def pk(self) -> KeyType:
         """Get partition key value"""
-        return self.get_config().pk_builder(self)
+        config = self.get_config()
+        _reject_key_delimiter(
+            (getattr(self, name) for name in config.pk_fields), config.pk_delimiters
+        )
+        return config.pk_builder(self)
 
     def sk(self) -> KeyType | None:
         """Get sort key value"""
         config = self.get_config()
         if config.sk_builder is None:
             return None
+        _reject_key_delimiter(
+            (getattr(self, name) for name in config.sk_fields), config.sk_delimiters
+        )
         return config.sk_builder(self)
 
     @classmethod
     def build_pk_for_lookup(cls, *args, **kwargs) -> KeyType:
         """Build partition key for lookups"""
+        config = cls.get_config()
+        if config.pk_fields:
+            _reject_key_delimiter((*args, *kwargs.values()), config.pk_delimiters)
         if args:
             return cls.get_config().pk_lookup_builder(*args)
         else:
@@ -82,6 +111,8 @@ class ConfigurableEntity(BaseModel):
         config = cls.get_config()
         if config.sk_lookup_builder is None:
             return None
+        if config.sk_fields:
+            _reject_key_delimiter((*args, *kwargs.values()), config.sk_delimiters)
         if args:
             return config.sk_lookup_builder(*args)
         else:

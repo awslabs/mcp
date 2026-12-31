@@ -93,6 +93,11 @@ class OrganizationMember(ConfigurableEntity):
 # OrganizationProject Entity Configuration
 ORGANIZATIONPROJECT_CONFIG = EntityConfig(
     entity_type='ORG_PROJECT',
+    sk_fields=(
+        'created_at',
+        'project_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'ORG#{entity.org_id}',
     pk_lookup_builder=lambda org_id: f'ORG#{org_id}',
     sk_builder=lambda entity: f'PROJECT#{entity.created_at}#{entity.project_id}',
@@ -180,6 +185,12 @@ class ProjectMilestone(ConfigurableEntity):
 # ProjectTask Entity Configuration
 PROJECTTASK_CONFIG = EntityConfig(
     entity_type='PROJECT_TASK',
+    sk_fields=(
+        'status',
+        'priority',
+        'task_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'PROJECT#{entity.project_id}',
     pk_lookup_builder=lambda project_id: f'PROJECT#{project_id}',
     sk_builder=lambda entity: f'TASK#{entity.status}#{entity.priority}#{entity.task_id}',
@@ -241,6 +252,11 @@ class Task(ConfigurableEntity):
 # TaskComment Entity Configuration
 TASKCOMMENT_CONFIG = EntityConfig(
     entity_type='COMMENT',
+    sk_fields=(
+        'created_at',
+        'comment_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'TASK#{entity.task_id}',
     pk_lookup_builder=lambda task_id: f'TASK#{task_id}',
     sk_builder=lambda entity: f'COMMENT#{entity.created_at}#{entity.comment_id}',
@@ -268,6 +284,12 @@ class TaskComment(ConfigurableEntity):
 # UserTask Entity Configuration
 USERTASK_CONFIG = EntityConfig(
     entity_type='USER_TASK',
+    sk_fields=(
+        'status',
+        'due_date',
+        'task_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'USER#{entity.user_id}',
     pk_lookup_builder=lambda user_id: f'USER#{user_id}',
     sk_builder=lambda entity: f'TASK#{entity.status}#{entity.due_date}#{entity.task_id}',

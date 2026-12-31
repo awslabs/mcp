@@ -8,6 +8,11 @@ from decimal import Decimal
 # Delivery Entity Configuration
 DELIVERY_CONFIG = EntityConfig(
     entity_type='DELIVERY',
+    sk_fields=(
+        'order_date',
+        'delivery_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'CUSTOMER#{entity.customer_id}',
     pk_lookup_builder=lambda customer_id: f'CUSTOMER#{customer_id}',
     sk_builder=lambda entity: f'DELIVERY#{entity.order_date}#{entity.delivery_id}',
@@ -40,6 +45,11 @@ class Delivery(ConfigurableEntity):
 # DeliveryEvent Entity Configuration
 DELIVERYEVENT_CONFIG = EntityConfig(
     entity_type='DELIVERY_EVENT',
+    sk_fields=(
+        'event_timestamp',
+        'event_id',
+    ),
+    sk_delimiters='#',
     pk_builder=lambda entity: f'DELIVERY#{entity.delivery_id}',
     pk_lookup_builder=lambda delivery_id: f'DELIVERY#{delivery_id}',
     sk_builder=lambda entity: f'EVENT#{entity.event_timestamp}#{entity.event_id}',
