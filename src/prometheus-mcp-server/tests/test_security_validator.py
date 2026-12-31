@@ -89,3 +89,64 @@ class TestSecurityValidator:
         for pattern in DANGEROUS_PATTERNS:
             unsafe_query = f'rate(http_requests_total{pattern}[5m])'
             assert SecurityValidator.validate_query(unsafe_query) is False
+
+
+class TestPromQLStringLiterals:
+    """A label value is data: shell-syntax patterns inside one are not dangerous.
+
+    The management API is reached over HTTP with SigV4, so nothing in a query is ever
+    handed to a shell. Scanning the query syntax only keeps the pattern check working
+    without rejecting the ordinary queries below.
+    """
+
+    def test_urls_and_paths_in_label_values_are_allowed(self):
+        """Test that patterns inside PromQL string literals do not reject a valid query."""
+        queries = [
+            'probe_success{instance="https://example.com"}',
+            'probe_http_duration_seconds{instance="http://internal-svc:8080/health", job="blackbox"}',
+            'node_filesystem_avail_bytes{mountpoint="/var/log"}',
+            'node_filesystem_size_bytes{mountpoint="/etc/", fstype="ext4"}',
+            "probe_success{instance='https://example.com'}",
+            'probe_success{instance=`https://example.com`}',
+            'probe_success{instance=~"https://.*\\.example\\.com"}',
+            'label_replace(up, "dst", "$1", "instance", "(.*):.*")',
+        ]
+        for query in queries:
+            assert SecurityValidator.validate_query(query) is True
+
+    def test_patterns_outside_literals_are_still_rejected(self):
+        """Test that the patterns still reject the query syntax itself."""
+        queries = [
+            'rate(http_requests_total[5m]); drop',
+            'up && down',
+            'up || down',
+            'up`',
+            'up$(id)',
+            'up${HOME}',
+            'file:///etc/passwd',
+            'up /etc/',
+            'up /var/log',
+            'up https://example.com',
+        ]
+        for query in queries:
+            assert SecurityValidator.validate_query(query) is False
+
+    def test_unterminated_literal_is_still_scanned(self):
+        """Test that a literal that is never closed does not hide the rest of the query."""
+        assert (
+            SecurityValidator.validate_query('probe_success{instance="https://example.com}')
+            is False
+        )
+        assert SecurityValidator.validate_query('probe_success{instance="up} && down') is False
+
+    def test_validate_params_scans_the_query_as_promql(self):
+        """Test that make_request's parameter check treats the query as PromQL."""
+        assert (
+            SecurityValidator.validate_params(
+                {'query': 'probe_success{instance="https://example.com"}', 'time': '1700000000'}
+            )
+            is True
+        )
+        assert SecurityValidator.validate_params({'query': 'up && down'}) is False
+        # Every other parameter keeps the plain scan
+        assert SecurityValidator.validate_params({'step': 'https://example.com'}) is False
