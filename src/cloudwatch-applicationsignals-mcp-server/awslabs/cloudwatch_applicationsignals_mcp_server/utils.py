@@ -14,6 +14,8 @@
 
 """CloudWatch Application Signals MCP Server - Utility functions."""
 
+import os
+import stat
 from datetime import datetime, timedelta, timezone
 from loguru import logger
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,6 +38,39 @@ ERROR_THRESHOLD_CRITICAL = 5.0  # Error rate >= 5% triggers CRITICAL
 # Latency thresholds (P99 latency in milliseconds)
 LATENCY_P99_THRESHOLD_WARNING = 1000.0  # P99 >= 1000ms (1s) triggers WARNING
 LATENCY_P99_THRESHOLD_CRITICAL = 5000.0  # P99 >= 5000ms (5s) triggers CRITICAL
+
+
+def open_owner_only(path: str, flags: int) -> int:
+    """Open a log file with owner-only permissions, for use as the `opener` of `open`.
+
+    On POSIX systems a file of the current user gets mode 0600, also when an earlier version left
+    it with wider permissions. The default log directory is shared with other users, so a symlink
+    at the path is not followed, and a file of another user is refused where everybody can create
+    files. Elsewhere such a file was prepared by an administrator, and it keeps its mode. On
+    Windows the file inherits the ACL of its directory.
+
+    Args:
+        path: The file to open
+        flags: The os.open flags; O_NOFOLLOW is added where the platform has it
+
+    Returns:
+        The open file descriptor
+    """
+    fd = os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    if hasattr(os, 'geteuid'):
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != os.geteuid():
+                # Only the owner or root can change the mode, and the owner can always read the file
+                if os.stat(os.path.dirname(path) or '.').st_mode & stat.S_IWOTH:
+                    raise PermissionError(f'{path} belongs to another user')
+            elif not stat.S_ISCHR(info.st_mode):
+                # Not for a device: AUDITOR_LOG_PATH=/dev/null must not change its mode
+                os.fchmod(fd, 0o600)
+        except OSError:
+            os.close(fd)
+            raise
+    return fd
 
 
 def remove_null_values(data: dict) -> dict:

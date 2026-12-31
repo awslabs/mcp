@@ -71,7 +71,7 @@ from .service_tools import (
 )
 from .slo_tools import get_slo, list_slos
 from .trace_tools import get_xray_trace, list_slis, search_transaction_spans
-from .utils import parse_timestamp
+from .utils import open_owner_only, parse_timestamp
 from datetime import datetime, timedelta, timezone
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
@@ -107,18 +107,31 @@ except Exception:
     os.makedirs(temp_dir, exist_ok=True)
     aws_cli_log_path = os.path.join(temp_dir, 'aws_cli.log')
 
-# Add file handler for all logs
-logger.add(
-    aws_cli_log_path,
-    level=log_level,
-    rotation='10 MB',  # Rotate when file reaches 10MB
-    retention='7 days',  # Keep logs for 7 days
-    format='{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} - {message}',
-    enqueue=True,  # Thread-safe logging
-)
+
+def _add_log_file(path: str) -> None:
+    """Add a file handler for all logs, or go on without it when the file cannot be opened.
+
+    Args:
+        path: The log file
+    """
+    try:
+        logger.add(
+            path,
+            level=log_level,
+            rotation='10 MB',  # Rotate when file reaches 10MB
+            retention='7 days',  # Keep logs for 7 days
+            format='{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} - {message}',
+            enqueue=True,  # Thread-safe logging
+            opener=open_owner_only,
+        )
+        logger.debug(f'File logging enabled: {path}')
+    except OSError as e:
+        logger.warning(f'File logging disabled, set AUDITOR_LOG_PATH to another location: {e}')
+
+
+_add_log_file(aws_cli_log_path)
 
 logger.debug(f'CloudWatch applicationsignals MCP Server initialized with log level: {log_level}')
-logger.debug(f'File logging enabled: {aws_cli_log_path}')
 
 logger.debug(f'Using AWS region: {AWS_REGION}')
 

@@ -16,6 +16,8 @@
 
 import os
 import pytest
+import stat
+import sys
 from awslabs.cloudwatch_applicationsignals_mcp_server.audit_utils import (
     _compile_wildcard_pattern,
     _fetch_instrumented_services_with_pagination,
@@ -204,6 +206,27 @@ class TestExecuteAuditApi:
                         # Should fallback to temp directory
                         assert result is not None
                         assert len(makedirs_calls) == 2  # First failed, second succeeded
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX permission bits')
+    @pytest.mark.parametrize('existing', [False, True], ids=['new-file', 'existing-file'])
+    @pytest.mark.asyncio
+    async def test_execute_audit_api_log_is_owner_only(
+        self, mock_applicationsignals_client, sample_input_obj, tmp_path, existing
+    ):
+        """Test that only the owner can read the log with API payloads and responses."""
+        log_file = tmp_path / 'aws_api.log'
+        if existing:
+            log_file.write_text('written by an earlier version')
+            log_file.chmod(0o644)
+        mock_applicationsignals_client.list_audit_findings.return_value = {
+            'AuditFindings': [{'FindingId': 'finding-1'}]
+        }
+
+        with patch.dict(os.environ, {'AUDITOR_LOG_PATH': str(tmp_path)}):
+            await execute_audit_api(sample_input_obj, 'us-east-1', 'Test Banner\n')
+
+        assert 'finding-1' in log_file.read_text()
+        assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
 
 
 class TestParseAuditors:

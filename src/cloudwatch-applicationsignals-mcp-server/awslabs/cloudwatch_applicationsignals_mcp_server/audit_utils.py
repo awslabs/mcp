@@ -18,6 +18,7 @@ import json
 import os
 import re
 import tempfile
+from .utils import open_owner_only
 from datetime import datetime, timezone
 from loguru import logger
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -113,7 +114,7 @@ async def execute_audit_api(input_obj: Dict[str, Any], region: str, banner: str)
 
         # Write detailed payload to log file
         try:
-            with open(log_path, 'a') as f:
+            with open(log_path, 'a', opener=open_owner_only) as f:
                 f.write('═' * 80 + '\n')
                 f.write(
                     f'BATCH {batch_idx}/{len(target_batches)} - {datetime.now(timezone.utc).isoformat()}\n'
@@ -139,7 +140,7 @@ async def execute_audit_api(input_obj: Dict[str, Any], region: str, banner: str)
 
             if not response.get('AuditFindings'):
                 try:
-                    with open(log_path, 'a') as f:
+                    with open(log_path, 'a', opener=open_owner_only) as f:
                         f.write(f'📭 Batch {batch_idx}: No findings returned.\n')
                         f.write('---- END RESPONSE ----\n\n')
                 except Exception as log_error:
@@ -147,7 +148,7 @@ async def execute_audit_api(input_obj: Dict[str, Any], region: str, banner: str)
                 logger.info(f'📭 Batch {batch_idx}: No findings returned.\n---- END RESPONSE ----')
             else:
                 try:
-                    with open(log_path, 'a') as f:
+                    with open(log_path, 'a', opener=open_owner_only) as f:
                         f.write(f'---- BATCH {batch_idx} API RESPONSE (JSON) ----\n')
                         f.write(observation_text + '\n')
                         f.write('---- END RESPONSE ----\n\n')
@@ -162,7 +163,7 @@ async def execute_audit_api(input_obj: Dict[str, Any], region: str, banner: str)
         except Exception as e:
             error_msg = str(e)
             try:
-                with open(log_path, 'a') as f:
+                with open(log_path, 'a', opener=open_owner_only) as f:
                     f.write(f'---- BATCH {batch_idx} API ERROR ----\n')
                     f.write(error_msg + '\n')
                     f.write('---- END ERROR ----\n\n')
