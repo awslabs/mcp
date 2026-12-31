@@ -594,7 +594,9 @@ def _tokenize(text: str) -> list[str]:
 
     Splits on whitespace and punctuation boundaries, preserving hyphenated
     terms (e.g., 'us-east-1') and version numbers (e.g., 'v2') as single tokens.
-    Also generates sub-tokens from hyphenated/dotted terms so that 'east' matches 'us-east-1'.
+    Also generates sub-tokens from hyphenated/dotted terms so that 'east' matches 'us-east-1',
+    plus trailing compounds so that 'east-1' matches 'us-east-1' and 'm5.xlarge'
+    matches 'ml.m5.xlarge'.
     Normalizes thousands separators so '6,000' and '6000' both match.
     """
     # Normalize thousands separators (e.g., '6,000' -> '6000')
@@ -603,5 +605,18 @@ def _tokenize(text: str) -> list[str]:
     result = list(tokens)
     for token in tokens:
         if '-' in token or '.' in token or '_' in token:
-            result.extend(re.split(r'[-_.]', token))
+            # Split keeping the separators so trailing compounds can be
+            # rebuilt with their original separators (e.g. 'a-b.c' -> 'b.c').
+            pieces = re.split(r'([-_.])', token)
+            parts = pieces[0::2]
+            separators = pieces[1::2]
+            result.extend(parts)
+            # Every trailing compound of two or more parts, e.g.
+            # 'ml.m5.xlarge' -> 'm5.xlarge'; the full token and the final
+            # single part are already emitted above.
+            for start in range(1, len(parts) - 1):
+                compound = parts[start]
+                for separator, part in zip(separators[start:], parts[start + 1 :]):
+                    compound += separator + part
+                result.append(compound)
     return result
