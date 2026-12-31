@@ -18,6 +18,7 @@ Handles discovery and management of deployment templates.
 """
 
 import os
+import sys
 from enum import Enum
 from loguru import logger
 from pathlib import Path
@@ -77,6 +78,7 @@ def get_templates_path() -> str:
 
     # Try to find templates in standard locations
     # The order is important - we want to prioritize the templates that come with the package
+    python_version = f'python{sys.version_info.major}.{sys.version_info.minor}'
     possible_paths = [
         # 1. When running from source (development mode)
         os.path.join(os.path.dirname(__file__), 'templates'),
@@ -85,13 +87,15 @@ def get_templates_path() -> str:
             os.getcwd(),
             'venv',
             'lib',
-            'python3.9',
+            python_version,
             'site-packages',
+            'awslabs',
             'aws_serverless_mcp_server',
+            'template',
             'templates',
         ),
         # 3. When installed globally
-        '/usr/local/lib/python3.9/site-packages/aws_lambda_mcp_server/templates',
+        f'/usr/local/lib/{python_version}/site-packages/awslabs/aws_serverless_mcp_server/template/templates',
         # 4. Check if there's a templates directory in the current working directory (least preferred)
         os.path.join(os.getcwd(), 'templates'),
     ]
