@@ -14,7 +14,11 @@
 """Test cases for the aws_common utils module."""
 
 import pytest
-from awslabs.aws_network_mcp_server.utils.aws_common import get_account_id, get_aws_client
+from awslabs.aws_network_mcp_server.utils.aws_common import (
+    get_account_id,
+    get_all_network_routes,
+    get_aws_client,
+)
 from unittest.mock import MagicMock, patch
 
 
@@ -172,3 +176,45 @@ class TestAwsCommon:
             get_account_id('invalid-profile')
 
         assert 'ProfileNotFound' in str(exc_info.value)
+
+    def test_get_all_network_routes_follows_next_token(self):
+        """Test every page of a route table is returned, not just the first."""
+        client = MagicMock()
+        client.get_network_routes.side_effect = [
+            {'NetworkRoutes': [{'DestinationCidrBlock': '10.0.0.0/16'}], 'NextToken': 'page-2'},
+            {'NetworkRoutes': [{'DestinationCidrBlock': '10.1.0.0/16'}], 'NextToken': 'page-3'},
+            {'NetworkRoutes': [{'DestinationCidrBlock': '10.2.0.0/16'}]},
+        ]
+
+        routes = get_all_network_routes(client, GlobalNetworkId='global-1')
+
+        assert [route['DestinationCidrBlock'] for route in routes] == [
+            '10.0.0.0/16',
+            '10.1.0.0/16',
+            '10.2.0.0/16',
+        ]
+        assert client.get_network_routes.call_count == 3
+        first, second, third = [call.kwargs for call in client.get_network_routes.call_args_list]
+        assert 'NextToken' not in first
+        assert second['NextToken'] == 'page-2'
+        assert third['NextToken'] == 'page-3'
+
+    def test_get_all_network_routes_single_page(self):
+        """Test one page is returned without a second request."""
+        client = MagicMock()
+        client.get_network_routes.return_value = {
+            'NetworkRoutes': [{'DestinationCidrBlock': '10.0.0.0/16'}]
+        }
+
+        routes = get_all_network_routes(client, GlobalNetworkId='global-1')
+
+        assert len(routes) == 1
+        assert client.get_network_routes.call_count == 1
+
+    def test_get_all_network_routes_propagates_client_errors(self):
+        """Test a client error reaches the caller instead of looking like an empty table."""
+        client = MagicMock()
+        client.get_network_routes.side_effect = Exception('Access denied')
+
+        with pytest.raises(Exception, match='Access denied'):
+            get_all_network_routes(client, GlobalNetworkId='global-1')

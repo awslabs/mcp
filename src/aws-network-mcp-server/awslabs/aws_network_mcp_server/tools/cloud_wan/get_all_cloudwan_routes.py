@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from awslabs.aws_network_mcp_server.utils.aws_common import get_aws_client
+from awslabs.aws_network_mcp_server.utils.aws_common import (
+    get_all_network_routes,
+    get_aws_client,
+)
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 from typing import Annotated, Any, Dict, Optional
@@ -55,6 +58,10 @@ async def get_all_cwan_routes(
             - regions: Dict keyed by edge location containing:
                 - segments: Dict keyed by segment name containing:
                     - routes: List of route entries with destination, target, type, and state
+                    - error: Present only when that segment's routes could not be read; the
+                      routes list is then empty, and the message says why (for example a
+                      throttled or denied call). An empty routes list without an error means
+                      the segment has no routes.
 
     Example workflow:
     1. Call get_cloudwan_details() to understand network structure
@@ -81,7 +88,8 @@ async def get_all_cwan_routes(
             segment_name = segment['Name']
 
             try:
-                routes_response = cloudwan_client.get_network_routes(
+                network_routes = get_all_network_routes(
+                    cloudwan_client,
                     GlobalNetworkId=core_network['CoreNetwork']['GlobalNetworkId'],
                     RouteTableIdentifier={
                         'CoreNetworkSegmentEdge': {
@@ -93,7 +101,7 @@ async def get_all_cwan_routes(
                 )
 
                 routes = []
-                for route in routes_response.get('NetworkRoutes', []):
+                for route in network_routes:
                     target = None
                     if route.get('Destinations'):
                         dest = route['Destinations'][0]
@@ -110,7 +118,12 @@ async def get_all_cwan_routes(
 
                 result['regions'][edge_location]['segments'][segment_name] = {'routes': routes}
 
-            except Exception:
-                result['regions'][edge_location]['segments'][segment_name] = {'routes': []}
+            except Exception as e:
+                # A failed read is not an empty route table: say so, so a segment
+                # whose routes could not be fetched is not read as one with no routes.
+                result['regions'][edge_location]['segments'][segment_name] = {
+                    'routes': [],
+                    'error': str(e),
+                }
 
     return result

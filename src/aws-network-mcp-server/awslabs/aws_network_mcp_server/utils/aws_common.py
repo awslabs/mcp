@@ -14,6 +14,7 @@
 
 from boto3 import Session, client
 from os import getenv
+from typing import Any
 
 
 def get_aws_client(
@@ -42,3 +43,24 @@ def get_account_id(profile_name: str | None = None) -> str:
         return session.client('sts').get_caller_identity()['Account']
     else:
         return client('sts').get_caller_identity()['Account']
+
+
+def get_all_network_routes(networkmanager_client: Any, **kwargs: Any) -> list[dict]:
+    """Return every route in a Cloud WAN route table.
+
+    GetNetworkRoutes returns one page of routes and puts the rest behind
+    NextToken, so a single call can report part of a route table as if it were
+    the whole one. This follows NextToken to the end and returns the routes of
+    every page. Exceptions from the client are left to the caller.
+    """
+    routes: list[dict] = []
+    next_token = None
+    while True:
+        page_kwargs = dict(kwargs)
+        if next_token:
+            page_kwargs['NextToken'] = next_token
+        response = networkmanager_client.get_network_routes(**page_kwargs)
+        routes.extend(response.get('NetworkRoutes', []))
+        next_token = response.get('NextToken')
+        if not next_token:
+            return routes
