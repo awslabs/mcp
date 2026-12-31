@@ -17,6 +17,7 @@ from awslabs.aws_api_mcp_server.core.common.errors import (
     ParameterValidationErrorRecord,
     ServiceNotAllowedError,
     ShortHandParserError,
+    UnknownArgumentsError,
 )
 from awslabs.aws_api_mcp_server.core.parser.parser import (
     _validate_endpoint,
@@ -77,6 +78,58 @@ def test_invalid_operation(command, operation):
     """Test that an invalid operation raises InvalidServiceOperationError."""
     with pytest.raises(InvalidServiceOperationError, match=operation):
         parse(command)
+
+
+@pytest.mark.parametrize(
+    'command,operation',
+    [
+        ('aws s3api list-buckets;ls', 'list-buckets;ls'),
+        ('aws s3api list-buckets|cat', 'list-buckets|cat'),
+        ('aws s3api list-buckets>out', 'list-buckets>out'),
+        ('aws s3api list-buckets<in', 'list-buckets<in'),
+    ],
+)
+def test_operator_characters_attached_to_the_operation_are_invalid(command, operation):
+    """Test that operator characters attached to the operation name are not a valid operation."""
+    with pytest.raises(InvalidServiceOperationError, match=re.escape(operation)):
+        parse(command)
+
+
+@pytest.mark.parametrize(
+    'command,extra_argument',
+    [
+        ('aws s3api list-buckets 2>&1', '2>&1'),
+        ('aws s3api list-buckets |& cat', 'cat'),
+        ('aws s3api list-buckets ;; ls', 'ls'),
+        ('aws s3api list-buckets ls;ls', 'ls;ls'),
+        ('aws s3api list-buckets $(whoami)', '$(whoami)'),
+        ('aws s3api list-buckets `whoami`', '`whoami`'),
+    ],
+)
+def test_operator_characters_in_extra_arguments_are_rejected(command, extra_argument):
+    """Test that operator characters passed as extra arguments are rejected, not run or dropped."""
+    with pytest.raises(UnknownArgumentsError, match=re.escape(extra_argument)):
+        parse(command)
+
+
+@pytest.mark.parametrize(
+    'command,literal',
+    [
+        ('aws s3api list-buckets --prefix a;b', 'a;b'),
+        ('aws s3api list-buckets --prefix a|b', 'a|b'),
+        ('aws s3api list-buckets --prefix a>b', 'a>b'),
+        ('aws s3api list-buckets --prefix 2>&1', '2>&1'),
+        ('aws s3api list-buckets --prefix $(whoami)', '$(whoami)'),
+        ('aws s3api list-buckets --prefix `whoami`', '`whoami`'),
+    ],
+)
+def test_operator_characters_in_a_parameter_value_stay_a_literal_value(command, literal):
+    """Test that operator characters inside a parameter value are kept as one literal value."""
+    ir = parse(command)
+
+    assert ir.service_name == 's3'
+    assert ir.operation_cli_name == 'list-buckets'
+    assert ir.parameters['Prefix'] == literal
 
 
 @pytest.mark.parametrize(
