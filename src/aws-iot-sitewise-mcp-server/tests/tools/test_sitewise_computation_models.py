@@ -683,8 +683,18 @@ class TestSiteWiseComputationModels:
         mock_boto_client.return_value = mock_client
 
         mock_response = {
-            'computationModelSummaries': [
-                {'computationModelId': 'model-1', 'computationModelName': 'Model 1'},
+            'dataBindingUsageSummaries': [
+                {
+                    'computationModelIds': ['12345678-1234-1234-1234-123456789012'],
+                    'matchedDataBinding': {
+                        'value': {
+                            'assetProperty': {
+                                'assetId': '12345678-1234-1234-1234-123456789012',
+                                'propertyId': '87654321-4321-4321-4321-210987654321',
+                            }
+                        }
+                    },
+                }
             ],
             'nextToken': 'next-token-123',
         }
@@ -698,7 +708,7 @@ class TestSiteWiseComputationModels:
         )
 
         assert result['success'] is True
-        assert len(result['computationModelSummaries']) == 1
+        assert result['dataBindingUsageSummaries'] == mock_response['dataBindingUsageSummaries']
         assert result['nextToken'] == 'next-token-123'
         mock_client.list_computation_model_data_binding_usages.assert_called_once()
 
@@ -711,9 +721,29 @@ class TestSiteWiseComputationModels:
         mock_boto_client.return_value = mock_client
 
         mock_response = {
-            'computationModelSummaries': [
-                {'computationModelId': 'model-1', 'computationModelName': 'Model 1'},
-                {'computationModelId': 'model-2', 'computationModelName': 'Model 2'},
+            'dataBindingUsageSummaries': [
+                {
+                    'computationModelIds': ['12345678-1234-1234-1234-123456789012'],
+                    'matchedDataBinding': {
+                        'value': {
+                            'assetProperty': {
+                                'assetId': '12345678-1234-1234-1234-123456789012',
+                                'propertyId': '87654321-4321-4321-4321-210987654321',
+                            }
+                        }
+                    },
+                },
+                {
+                    'computationModelIds': ['87654321-4321-4321-4321-210987654321'],
+                    'matchedDataBinding': {
+                        'value': {
+                            'assetProperty': {
+                                'assetId': '12345678-1234-1234-1234-123456789012',
+                                'propertyId': '87654321-4321-4321-4321-210987654321',
+                            }
+                        }
+                    },
+                },
             ],
             'nextToken': None,
         }
@@ -734,13 +764,53 @@ class TestSiteWiseComputationModels:
         )
 
         assert result['success'] is True
-        assert len(result['computationModelSummaries']) == 2
+        assert len(result['dataBindingUsageSummaries']) == 2
         assert result['nextToken'] is None
         mock_client.list_computation_model_data_binding_usages.assert_called_once_with(
             dataBindingValueFilter=data_binding_value_filter,
             maxResults=50,
             nextToken='cHJldi10b2tlbg==',
         )
+
+    @patch(
+        'awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_computation_models.create_sitewise_client'
+    )
+    def test_list_computation_model_data_binding_usages_returns_api_summaries(
+        self, mock_boto_client
+    ):
+        """The API returns dataBindingUsageSummaries; the tool must not drop them."""
+        mock_client = Mock()
+        mock_boto_client.return_value = mock_client
+
+        api_summaries = [
+            {
+                'computationModelIds': ['12345678-1234-1234-1234-123456789012'],
+                'matchedDataBinding': {
+                    'value': {
+                        'assetProperty': {
+                            'assetId': '12345678-1234-1234-1234-123456789012',
+                            'propertyId': '87654321-4321-4321-4321-210987654321',
+                        }
+                    }
+                },
+            }
+        ]
+        mock_response = {'dataBindingUsageSummaries': api_summaries, 'nextToken': None}
+        mock_client.list_computation_model_data_binding_usages.return_value = mock_response
+
+        result = list_computation_model_data_binding_usages(
+            data_binding_value_filter={
+                'assetProperty': {
+                    'assetId': '12345678-1234-1234-1234-123456789012',
+                    'propertyId': '87654321-4321-4321-4321-210987654321',
+                }
+            },
+            region='us-east-1',
+        )
+
+        assert result['success'] is True
+        assert result['dataBindingUsageSummaries'] == api_summaries
+        assert result['nextToken'] is None
 
     @patch(
         'awslabs.aws_iot_sitewise_mcp_server.tools.sitewise_computation_models.create_sitewise_client'
@@ -1166,7 +1236,7 @@ class TestSiteWiseComputationModels:
         mock_boto_client.return_value = mock_client
 
         mock_response = {
-            'computationModelSummaries': [],
+            'dataBindingUsageSummaries': [],
             'nextToken': None,
         }
         mock_client.list_computation_model_data_binding_usages.return_value = mock_response
@@ -1178,7 +1248,7 @@ class TestSiteWiseComputationModels:
         )
 
         assert result['success'] is True
-        assert len(result['computationModelSummaries']) == 0
+        assert result['dataBindingUsageSummaries'] == []
         assert result['nextToken'] is None
 
     @patch(

@@ -777,7 +777,11 @@ def list_computation_model_data_binding_usages(
         next_token: Optional token for pagination to get the next set of results
 
     Returns:
-        Dictionary containing the list of computation models that use the specified resource.
+        Dictionary containing:
+        - success: Boolean indicating if the operation succeeded
+        - dataBindingUsageSummaries: List of data binding usage summaries returned by the
+          SiteWise API, each with the computation model IDs and the matched data binding
+        - nextToken: Token for pagination (if more results available)
 
     Filter Examples:
         # Find computation models using any property from a specific asset
@@ -857,7 +861,7 @@ def list_computation_model_data_binding_usages(
 
         return {
             'success': True,
-            'computationModelSummaries': response.get('computationModelSummaries', []),
+            'dataBindingUsageSummaries': response.get('dataBindingUsageSummaries', []),
             'nextToken': response.get('nextToken'),
         }
 
