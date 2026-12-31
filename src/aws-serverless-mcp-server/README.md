@@ -178,7 +178,7 @@ To make changes to this MCP locally and run it:
         "command": "mcp/src/aws-serverless-mcp-server/bin/awslabs.aws-serverless-mcp-server/",
         "env": {
           "AWS_PROFILE": "your-aws-profile",
-          "AWS_REGION": "us-east-1",
+          "AWS_REGION": "us-east-1"
         },
         "disabled": false,
         "autoApprove": []
