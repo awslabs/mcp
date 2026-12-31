@@ -102,6 +102,11 @@ SUSPICIOUS_PATTERNS = [
 
 READONLY_SUSPICIOUS_PATTERNS = [
     r'(?i)\b(v\$|gv\$|dba_)\w+',  # Sensitive dictionary views — instance metadata, user credentials
+    # Inline PL/SQL declared in a WITH clause. A function or procedure declared this way can carry
+    # PRAGMA AUTONOMOUS_TRANSACTION, which runs outside the read-only transaction wrapper and its
+    # rollback. Blocking the declaration removes that escape regardless of how any literal inside
+    # it is quoted.
+    r'(?i)\bwith\s+(function|procedure)\b',
 ]
 
 COMPILED_SUSPICIOUS_PATTERNS = [re.compile(p) for p in SUSPICIOUS_PATTERNS]
@@ -109,7 +114,10 @@ COMPILED_READONLY_SUSPICIOUS_PATTERNS = [re.compile(p) for p in READONLY_SUSPICI
 
 # Patterns checked against raw SQL (before string stripping) to detect obfuscation mechanisms
 RAW_SQL_SUSPICIOUS_PATTERNS = [
-    r"(?i)q'[\[{(<|!]",  # Oracle alternative quoting — can hide injection from pattern matching
+    # Oracle alternative quoting, standard (q'...') and national (nq'...'/NQ'...') forms, with any
+    # delimiter — can hide injection from pattern matching. [\[{(<|!] matched only a fixed
+    # delimiter set; \S matches any non-space delimiter character instead.
+    r"(?i)n?q'\S",
 ]
 COMPILED_RAW_SUSPICIOUS_PATTERNS = [re.compile(p) for p in RAW_SQL_SUSPICIOUS_PATTERNS]
 
@@ -154,22 +162,33 @@ def _strip_sql_comments(sql_text: str) -> str:
 
         # --- single-quoted string literal ---
         if sql_text[i] == "'":
-            # Check for Oracle alternative quoting: q'<delim>...<delim>'
-            # Require the character before q/Q to be non-alphanumeric so that
-            # identifiers ending in 'q' (e.g. seq'...') are not misread.
-            if (
-                i >= 1
+            # Check for Oracle alternative quoting: q'<delim>...<delim>' or the national form
+            # nq'<delim>...<delim>'/NQ'<delim>...<delim>'. Require the character before the q/Q
+            # (or before the n/N of nq/NQ) to be non-alphanumeric, so that identifiers ending in
+            # 'q' or 'nq' (e.g. seq'...', freq'...') are not misread.
+            is_q = i >= 1 and sql_text[i - 1] in ('q', 'Q')
+            is_nq = (
+                i >= 2
                 and sql_text[i - 1] in ('q', 'Q')
-                and (i < 2 or not sql_text[i - 2].isalnum())
-            ):
+                and sql_text[i - 2] in ('n', 'N')
+                and (i < 3 or not sql_text[i - 3].isalnum())
+            )
+            if is_nq:
+                prefix_before_alt_quote = 2
+            elif is_q and (i < 2 or not sql_text[i - 2].isalnum()):
+                prefix_before_alt_quote = 1
+            else:
+                prefix_before_alt_quote = 0
+            if prefix_before_alt_quote:
                 open_delim = sql_text[i + 1] if i + 1 < n else None
                 close_delim = (
                     {'[': ']', '{': '}', '(': ')', '<': '>'}.get(open_delim, open_delim)
                     if open_delim
                     else None
                 )
-                # Remove the 'q' we already appended and replace with empty q-literal
-                result.pop()
+                # Remove the 'q'/'nq' we already appended and replace with empty q-literal
+                for _ in range(prefix_before_alt_quote):
+                    result.pop()
                 i += 2  # skip past quote + open delimiter
                 while i < n:
                     if sql_text[i] == close_delim and i + 1 < n and sql_text[i + 1] == "'":
