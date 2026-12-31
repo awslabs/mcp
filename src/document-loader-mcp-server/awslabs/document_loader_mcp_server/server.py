@@ -18,6 +18,7 @@ import contextlib
 import functools
 import ntpath
 import os
+import pandas as pd
 import pdfplumber
 import secrets
 import shutil
@@ -28,11 +29,13 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime
 from fastmcp import FastMCP
 from fastmcp.server.context import Context
 from fastmcp.utilities.types import Image
 from loguru import logger
-from markitdown import MarkItDown
+from markitdown import DocumentConverter, DocumentConverterResult, MarkItDown, StreamInfo
+from markitdown.converters import HtmlConverter
 from pathlib import Path
 from pdf2image import convert_from_path
 from pdfminer.pdfdocument import PDFPasswordIncorrect
@@ -330,6 +333,56 @@ def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None
     return text_content.strip()
 
 
+def _format_excel_column(column: pd.Series) -> pd.Series:
+    """Write whole numbers in full, other numbers with 15 digits, and plain dates without a time."""
+    only_dates = all(
+        value.time() == datetime.min.time() for value in column if isinstance(value, datetime)
+    )
+
+    def format_cell(value: Any) -> Any:
+        if isinstance(value, int):
+            return str(value)
+        if isinstance(value, float) and pd.notna(value):  # pandas reads error cells as NaN
+            return f'{value:.15g}'
+        if isinstance(value, datetime) and only_dates:
+            return value.date()
+        return value
+
+    return column.map(format_cell)
+
+
+class _ExcelConverter(DocumentConverter):
+    """Convert .xlsx and .xls files to markdown tables without guessing column types.
+
+    markitdown's own converter lets pandas guess one type per column and round when printing,
+    so the text 012345678901 becomes 12345678901 and the number 1234567.891234 becomes
+    1.234568e+06. If this converter cannot read a file, markitdown tries its own converters.
+    """
+
+    def accepts(self, file_stream: BinaryIO, stream_info: StreamInfo, **kwargs: Any) -> bool:
+        """Accept files with an Excel extension."""
+        return (stream_info.extension or '').lower() in FILE_TYPE_EXTENSIONS['xlsx']
+
+    def convert(
+        self, file_stream: BinaryIO, stream_info: StreamInfo, **kwargs: Any
+    ) -> DocumentConverterResult:
+        """Convert every sheet to a heading and a table, like markitdown's own converter."""
+        # dtype=object keeps text as text, and keep_default_na=False keeps "NA" and blanks.
+        sheets = pd.read_excel(file_stream, sheet_name=None, dtype=object, keep_default_na=False)
+        sections = []
+        for name, sheet in sheets.items():
+            html = sheet.apply(_format_excel_column).to_html(index=False)
+            sections.append(f'## {name}\n{HtmlConverter().convert_string(html).markdown.strip()}')
+        return DocumentConverterResult(markdown='\n\n'.join(sections))
+
+
+def _markitdown_text(file_path: str) -> str:
+    """Convert a file to markdown with markitdown, reading Excel files with _ExcelConverter."""
+    converter = MarkItDown()
+    converter.register_converter(_ExcelConverter())
+    return converter.convert(file_path).text_content
+
+
 # Legacy binary Office files are OLE2 compound files, which start with this signature.
 _OLE2_SIGNATURE = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
 # markitdown has no reader for binary Word and PowerPoint files, so soffice converts them
@@ -393,7 +446,7 @@ def _convert_document_sync(file_path: str, cancel: Optional[_CancelToken] = None
     suffix = Path(file_path).suffix.lower()
     target = _LEGACY_OFFICE_TARGETS.get(suffix)
     if target is None:
-        return MarkItDown().convert(file_path).text_content
+        return _markitdown_text(file_path)
 
     temp_dir = tempfile.mkdtemp(prefix='docloader_soffice_')
     try:
@@ -414,13 +467,13 @@ def _convert_document_sync(file_path: str, cancel: Optional[_CancelToken] = None
                 source.seek(0)
                 _copy_with_size_limit(source, input_path, _get_max_file_size())
         if target is None:
-            return MarkItDown().convert(file_path).text_content
+            return _markitdown_text(file_path)
 
         _check_cancelled(cancel)
         with _short_soffice_errors():
             converted_path = _convert_with_soffice(input_path, temp_dir, target, cancel=cancel)
         _check_cancelled(cancel)
-        return MarkItDown().convert(converted_path).text_content
+        return _markitdown_text(converted_path)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 

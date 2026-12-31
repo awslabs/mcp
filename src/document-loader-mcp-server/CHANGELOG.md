@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `read_document` no longer changes text and numbers from Excel files. Text that
+  looks like a number keeps its leading zeros (`012345678901` was returned as
+  `12345678901`), and long numbers are no longer rounded to seven digits
+  (`1234567.891234` was returned as `1.234568e+06`). Blank cells are returned
+  blank instead of `NaN`, and text such as `NA` is kept.
 - `read_document` now reads legacy binary Word (`.doc`) and PowerPoint (`.ppt`)
   files. markitdown has no reader for them, so every such file failed with
   "No converter attempted a conversion". They are now converted to DOCX or PPTX
