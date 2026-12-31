@@ -1,5 +1,7 @@
 import pyarrow as pa
 import pytest
+from pyiceberg.schema import Schema
+from pyiceberg.types import LongType, NestedField, StringType, StructType
 from unittest.mock import MagicMock, patch
 
 
@@ -976,3 +978,69 @@ async def test_convert_temporal_fields_timestamptz_t_separator():
 
     expected = datetime(2025, 3, 15, 0, 10, 34, 123456, tzinfo=timezone.utc)
     assert converted[0]['tstz_col'] == expected
+
+
+def test_get_table_schema_preserves_column_documentation():
+    """Return current field docs, including nested fields, without scanning the table."""
+    from awslabs.s3_tables_mcp_server.engines.pyiceberg import PyIcebergConfig, PyIcebergEngine
+
+    schema = Schema(
+        NestedField(1, 'id', LongType(), required=True, doc='Customer identifier'),
+        NestedField(2, 'name', StringType(), required=False),
+        NestedField(
+            3,
+            'address',
+            StructType(NestedField(4, 'city', StringType(), doc='City of residence')),
+            doc='Customer address',
+        ),
+    )
+    config = PyIcebergConfig(
+        warehouse='arn:aws:s3tables:us-west-2:123456789012:bucket/test-bucket',
+        region='us-west-2',
+        namespace='test_namespace',
+    )
+    catalog = MagicMock()
+    table = catalog.load_table.return_value
+    table.schema.return_value = schema
+
+    with (
+        patch(
+            'awslabs.s3_tables_mcp_server.engines.pyiceberg.pyiceberg_load_catalog',
+            return_value=catalog,
+        ),
+        patch('awslabs.s3_tables_mcp_server.engines.pyiceberg.Session') as session,
+        patch('awslabs.s3_tables_mcp_server.engines.pyiceberg.DaftCatalog'),
+    ):
+        result = PyIcebergEngine(config).get_table_schema('customers')
+
+    catalog.load_table.assert_called_once_with(('test_namespace', 'customers'))
+    table.schema.assert_called_once_with()
+    table.scan.assert_not_called()
+    table.append.assert_not_called()
+    session.return_value.sql.assert_not_called()
+    fields = result['fields']
+    assert fields[0]['name'] == 'id'
+    assert fields[0]['type'] == 'long'
+    assert fields[0]['required'] is True
+    assert fields[0]['doc'] == 'Customer identifier'
+    assert fields[1]['name'] == 'name'
+    assert fields[1]['required'] is False
+    assert 'doc' not in fields[1]
+    assert fields[2]['doc'] == 'Customer address'
+    assert fields[2]['type']['fields'][0]['doc'] == 'City of residence'
+
+
+def test_get_table_schema_no_catalog():
+    """Fail clearly if a catalog is unavailable."""
+    from awslabs.s3_tables_mcp_server.engines.pyiceberg import PyIcebergConfig, PyIcebergEngine
+
+    config = PyIcebergConfig(
+        warehouse='arn:aws:s3tables:us-west-2:123456789012:bucket/test-bucket',
+        region='us-west-2',
+        namespace='test_namespace',
+    )
+    with patch.object(PyIcebergEngine, '_initialize_connection'):
+        engine = PyIcebergEngine(config)
+
+    with pytest.raises(ConnectionError, match='No active catalog'):
+        engine.get_table_schema('customers')

@@ -35,6 +35,7 @@ from awslabs.s3_tables_mcp_server.server import (
     get_maintenance_job_status,
     get_table_maintenance_config,
     get_table_metadata_location,
+    get_table_schema,
     import_csv_to_table,
     import_parquet_to_table,
     list_namespaces,
@@ -44,7 +45,9 @@ from awslabs.s3_tables_mcp_server.server import (
     rename_table,
     update_table_metadata_location,
 )
-from unittest.mock import AsyncMock, patch
+from pyiceberg.schema import Schema
+from pyiceberg.types import NestedField, StringType
+from unittest.mock import AsyncMock, MagicMock, patch
 
 
 # Fixtures
@@ -119,6 +122,7 @@ def mock_database():
     """Mock database module."""
     with patch('awslabs.s3_tables_mcp_server.server.database') as mock:
         mock.query_database_resource = AsyncMock(return_value={'status': 'success'})
+        mock.get_table_schema_resource = AsyncMock(return_value={'fields': []})
         mock.append_rows_to_table_resource = AsyncMock(return_value={'status': 'success'})
         yield mock
 
@@ -645,6 +649,7 @@ async def test_catalog_tools_hide_connection_configuration():
 
     for tool_name in {
         'query_database',
+        'get_table_schema',
         'import_csv_to_table',
         'import_parquet_to_table',
         'append_rows_to_table',
@@ -677,6 +682,12 @@ async def test_catalog_tools_reject_invalid_region_without_connecting(monkeypatc
             region=invalid_region,
             namespace='test-namespace',
             query='SELECT 1',
+        ),
+        'get_table_schema': lambda: server_mod.get_table_schema(
+            warehouse=warehouse,
+            region=invalid_region,
+            namespace='test-namespace',
+            table_name='test_table',
         ),
         'append_rows_to_table': lambda: server_mod.append_rows_to_table(
             warehouse=warehouse,
@@ -952,3 +963,54 @@ async def test_create_table_default_region(mock_tables):
         metadata=metadata,
         region_name=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_get_table_schema_readonly_mode(setup_app_readonly, mock_database):
+    """The schema tool is available without write permission."""
+    result = await get_table_schema(
+        warehouse='arn:aws:s3tables:us-west-2:123456789012:bucket/test-bucket',
+        region='us-west-2',
+        namespace='test_namespace',
+        table_name='customers',
+    )
+    assert result == {'fields': []}
+    mock_database.get_table_schema_resource.assert_awaited_once_with(
+        warehouse='arn:aws:s3tables:us-west-2:123456789012:bucket/test-bucket',
+        region='us-west-2',
+        namespace='test_namespace',
+        table_name='customers',
+        catalog_name='s3tablescatalog',
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_table_schema_mcp_call(setup_app_readonly):
+    """Verify column documentation survives the MCP tool response."""
+    catalog = MagicMock()
+    catalog.load_table.return_value.schema.return_value = Schema(
+        NestedField(1, 'city', StringType(), doc='City of residence')
+    )
+    with (
+        patch(
+            'awslabs.s3_tables_mcp_server.engines.pyiceberg.pyiceberg_load_catalog',
+            return_value=catalog,
+        ),
+        patch('awslabs.s3_tables_mcp_server.engines.pyiceberg.Session'),
+        patch('awslabs.s3_tables_mcp_server.engines.pyiceberg.DaftCatalog'),
+    ):
+        response = await app.call_tool(
+            'get_table_schema',
+            {
+                'warehouse': 'arn:aws:s3tables:us-west-2:123456789012:bucket/test-bucket',
+                'region': 'us-west-2',
+                'namespace': 'test_namespace',
+                'table_name': 'customers',
+            },
+        )
+
+    assert not response.is_error
+    fields = response.structured_content['result']['fields']
+    assert fields[0]['name'] == 'city'
+    assert fields[0]['doc'] == 'City of residence'
+    catalog.load_table.assert_called_once_with(('test_namespace', 'customers'))

@@ -18,6 +18,7 @@ import pytest
 from awslabs.s3_tables_mcp_server.database import (
     _get_query_operations,  # Added for direct testing
     append_rows_to_table_resource,
+    get_table_schema_resource,
     query_database_resource,
 )
 from unittest.mock import MagicMock, patch
@@ -294,3 +295,31 @@ class TestAppendRowsToTableResourceEdgeCases:
                     table_name='t',
                     rows=[{'id': 1}],
                 )
+
+
+@pytest.mark.asyncio
+async def test_get_table_schema_resource():
+    """Forward the schema request to the configured Iceberg engine."""
+    schema = {'fields': [{'name': 'id', 'doc': 'Customer identifier'}]}
+    with (
+        patch('awslabs.s3_tables_mcp_server.database.PyIcebergConfig') as config,
+        patch('awslabs.s3_tables_mcp_server.database.PyIcebergEngine') as engine,
+    ):
+        engine.return_value.get_table_schema.return_value = schema
+        result = await get_table_schema_resource(
+            warehouse='arn:aws:s3tables:us-west-2:123456789012:bucket/test-bucket',
+            region='us-west-2',
+            namespace='test_namespace',
+            table_name='customers',
+            catalog_name='custom_catalog',
+        )
+
+    assert result == schema
+    config.assert_called_once_with(
+        warehouse='arn:aws:s3tables:us-west-2:123456789012:bucket/test-bucket',
+        region='us-west-2',
+        namespace='test_namespace',
+        catalog_name='custom_catalog',
+    )
+    engine.assert_called_once_with(config.return_value)
+    engine.return_value.get_table_schema.assert_called_once_with('customers')

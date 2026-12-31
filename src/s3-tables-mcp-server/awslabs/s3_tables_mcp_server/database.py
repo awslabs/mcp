@@ -108,6 +108,23 @@ async def query_database_resource(
     return result
 
 
+async def get_table_schema_resource(
+    warehouse: str,
+    region: str,
+    namespace: str,
+    table_name: str,
+    catalog_name: str = 's3tablescatalog',
+) -> Dict[str, Any]:
+    """Retrieve the current Iceberg schema including column documentation."""
+    config = PyIcebergConfig(
+        warehouse=warehouse,
+        region=region,
+        namespace=namespace,
+        catalog_name=catalog_name,
+    )
+    return PyIcebergEngine(config).get_table_schema(table_name)
+
+
 async def append_rows_to_table_resource(
     warehouse: str,
     region: str,
