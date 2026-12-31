@@ -77,6 +77,21 @@ class TestRabbitMQAdmin:
         assert result == {'name': 'test-queue', 'messages': 5}
         mock_request.assert_called_once_with('GET', 'queues/%2F/test-queue')
 
+    @pytest.mark.parametrize(
+        'queue, expected_segment',
+        [
+            ('orders#eu', 'orders%23eu'),
+            ('jobs?high', 'jobs%3Fhigh'),
+            ('tenant-a/orders', 'tenant-a%2Forders'),
+            ('promo 100%', 'promo%20100%25'),
+        ],
+    )
+    @patch.object(RabbitMQAdmin, '_make_request')
+    def test_get_queue_info_encodes_name(self, mock_request, queue, expected_segment):
+        """Test queue name is percent-encoded as a single path segment."""
+        self.admin.get_queue_info(queue, '/')
+        mock_request.assert_called_once_with('GET', f'queues/%2F/{expected_segment}')
+
     @patch.object(RabbitMQAdmin, '_make_request')
     def test_delete_queue(self, mock_request):
         """Test deleting a queue."""
@@ -104,6 +119,12 @@ class TestRabbitMQAdmin:
         result = self.admin.get_exchange_info('test-exchange', '/')
         assert result == {'name': 'test-exchange', 'type': 'fanout'}
         mock_request.assert_called_once_with('GET', 'exchanges/%2F/test-exchange')
+
+    @patch.object(RabbitMQAdmin, '_make_request')
+    def test_get_exchange_info_encodes_name(self, mock_request):
+        """Test exchange name is percent-encoded as a single path segment."""
+        self.admin.get_exchange_info('events/v2#a', '/')
+        mock_request.assert_called_once_with('GET', 'exchanges/%2F/events%2Fv2%23a')
 
     @patch.object(RabbitMQAdmin, '_make_request')
     def test_delete_exchange(self, mock_request):
