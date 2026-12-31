@@ -32,7 +32,8 @@ from awslabs.aws_documentation_mcp_server.util import (
     url_matches_allowlist,
 )
 from loguru import logger
-from mcp.server.mcpserver import Context, MCPServer
+from awslabs.aws_documentation_mcp_server.strict_args import StrictMCPServer
+from mcp.server.mcpserver import Context
 from pydantic import AnyUrl, Field
 from typing import Union
 
@@ -42,7 +43,7 @@ SESSION_UUID = str(uuid.uuid4())
 # China partition domain allowlist
 CN_ALLOWED_DOMAIN_REGEXES = (r'^https?://docs\.amazonaws\.cn/',)
 
-mcp = MCPServer(
+mcp = StrictMCPServer(
     'awslabs.aws-documentation-mcp-server',
     instructions="""
     # AWS China Documentation MCP Server
