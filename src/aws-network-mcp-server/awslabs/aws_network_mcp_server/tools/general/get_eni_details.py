@@ -76,8 +76,12 @@ async def get_eni_details(
         vpc_id = eni['VpcId']
 
         # Get security groups and rules
-        sg_ids = [sg['GroupId'] for sg in eni['Groups']]
-        sg_response = ec2_client.describe_security_groups(GroupIds=sg_ids)
+        sg_ids = [sg['GroupId'] for sg in eni.get('Groups', [])]
+        sg_response = (
+            ec2_client.describe_security_groups(GroupIds=sg_ids)
+            if sg_ids
+            else {'SecurityGroups': []}
+        )
 
         # Get route tables for subnet
         rt_response = ec2_client.describe_route_tables(

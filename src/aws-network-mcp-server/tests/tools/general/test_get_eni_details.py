@@ -306,3 +306,43 @@ class TestGetEniDetails:
             GroupIds=['sg-12345678', 'sg-87654321']
         )
         assert len(result['security_groups']) == 2
+
+    @pytest.mark.parametrize('has_groups_key', [True, False])
+    @patch.object(eni_details_module, 'get_aws_client')
+    async def test_get_eni_details_no_security_groups(
+        self,
+        mock_get_client,
+        has_groups_key,
+        mock_ec2_client,
+        sample_eni_data,
+        sample_security_groups,
+        sample_nacls,
+        sample_route_tables,
+    ):
+        """Test ENI without security groups skips describe_security_groups lookup."""
+        mock_get_client.return_value = mock_ec2_client
+
+        eni_data = sample_eni_data.copy()
+        eni_data['InterfaceType'] = 'nat_gateway'
+        if has_groups_key:
+            eni_data['Groups'] = []
+        else:
+            del eni_data['Groups']
+
+        mock_ec2_client.describe_network_interfaces.return_value = {
+            'NetworkInterfaces': [eni_data]
+        }
+        mock_ec2_client.describe_security_groups.return_value = {
+            'SecurityGroups': sample_security_groups
+        }
+        mock_ec2_client.describe_network_acls.return_value = {'NetworkAcls': sample_nacls}
+        mock_ec2_client.describe_route_tables.return_value = {'RouteTables': sample_route_tables}
+
+        result = await eni_details_module.get_eni_details(
+            eni_id='eni-12345678', region='us-east-1'
+        )
+
+        mock_ec2_client.describe_security_groups.assert_not_called()
+        assert result['security_groups'] == []
+        assert len(result['network_acls']) == 1
+        assert len(result['route_tables']) == 1
