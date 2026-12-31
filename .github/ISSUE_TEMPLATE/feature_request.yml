@@ -17,7 +17,7 @@ body:
     attributes:
       label: Use Case
       description: |
-        Why do you need this feature? For example: "I'm always frustrated when..."
+        Why do you need this feature? How you use the server today, what the missing feature blocks, and any workaround you use. For example: "I'm always frustrated when..."
     validations:
         required: true
   - type: textarea

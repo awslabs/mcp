@@ -13,6 +13,15 @@ body:
     validations:
       required: true
   - type: textarea
+    id: use-case-impact
+    attributes:
+      label: Use Case and Impact
+      description: |
+        How do you use the server? Your MCP client, how you run the server (for example uvx, pip or Docker), and what you use it for.
+        How does this bug affect you? Whether it blocks your work, any workaround you use, and whether it affects other people you know of (you don't need to name your company or customers).
+    validations:
+      required: true
+  - type: textarea
     id: expected
     attributes:
       label: Expected Behavior
@@ -29,6 +38,7 @@ body:
 
         Please include full errors, uncaught exceptions, stack traces, and relevant logs.
         If service responses are relevant, please include wire logs.
+        Remove credentials, session tokens, account IDs and customer data first.
     validations:
       required: true
   - type: textarea
