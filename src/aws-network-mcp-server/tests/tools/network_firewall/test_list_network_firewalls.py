@@ -17,7 +17,7 @@
 import importlib
 import pytest
 from fastmcp.exceptions import ToolError
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 
 # Get the actual module - prevents function/module resolution issues
@@ -54,6 +54,45 @@ class TestListNetworkFirewalls:
 
         assert result == {'firewalls': sample_firewalls, 'region': 'us-east-1', 'total_count': 1}
         mock_get_client.assert_called_once_with('network-firewall', 'us-east-1', None)
+
+    @patch.object(nfw_list_module, 'get_aws_client')
+    async def test_paginated_results(self, mock_get_client, mock_client, sample_firewalls):
+        """All pages contribute to the inventory and total count, even after an empty page."""
+        mock_get_client.return_value = mock_client
+        second_firewall = {
+            'FirewallName': 'second-firewall',
+            'FirewallArn': 'arn:aws:network-firewall:us-east-1:123456789012:firewall/second-firewall',
+        }
+        mock_client.list_firewalls.side_effect = [
+            {'Firewalls': sample_firewalls, 'NextToken': 'page-2'},
+            {'Firewalls': [], 'NextToken': 'page-3'},
+            {'Firewalls': [second_firewall]},
+        ]
+
+        result = await nfw_list_module.list_firewalls(region='us-east-1')
+
+        assert result == {
+            'firewalls': [*sample_firewalls, second_firewall],
+            'region': 'us-east-1',
+            'total_count': 2,
+        }
+        assert mock_client.list_firewalls.call_args_list == [
+            call(),
+            call(NextToken='page-2'),
+            call(NextToken='page-3'),
+        ]
+
+    @patch.object(nfw_list_module, 'get_aws_client')
+    async def test_later_page_error(self, mock_get_client, mock_client, sample_firewalls):
+        """A failure after the first page must not return a misleading partial inventory."""
+        mock_get_client.return_value = mock_client
+        mock_client.list_firewalls.side_effect = [
+            {'Firewalls': sample_firewalls, 'NextToken': 'page-2'},
+            Exception('second page failed'),
+        ]
+
+        with pytest.raises(ToolError, match='second page failed'):
+            await nfw_list_module.list_firewalls(region='us-east-1')
 
     @patch.object(nfw_list_module, 'get_aws_client')
     async def test_empty_response(self, mock_get_client, mock_client):

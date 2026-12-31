@@ -58,11 +58,15 @@ async def list_firewalls(
     try:
         client = get_aws_client('network-firewall', region, profile_name)
         response = client.list_firewalls()
+        firewalls = list(response.get('Firewalls', []))
+        while next_token := response.get('NextToken'):
+            response = client.list_firewalls(NextToken=next_token)
+            firewalls.extend(response.get('Firewalls', []))
 
         return {
-            'firewalls': response.get('Firewalls', []),
+            'firewalls': firewalls,
             'region': region,
-            'total_count': len(response.get('Firewalls', [])),
+            'total_count': len(firewalls),
         }
     except Exception as e:
         raise ToolError(
