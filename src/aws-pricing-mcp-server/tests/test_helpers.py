@@ -14,7 +14,10 @@
 
 """Tests for the helpers module."""
 
+import json
+import pytest
 from awslabs.aws_pricing_mcp_server.helpers import CostAnalysisHelper
+from awslabs.aws_pricing_mcp_server.report_generator import generate_cost_report
 
 
 class TestCostAnalysisHelper:
@@ -33,6 +36,46 @@ class TestCostAnalysisHelper:
         result = CostAnalysisHelper.parse_pricing_data(sample_pricing_data_api, 'AWS Lambda')
 
         assert result is not None
+
+    @pytest.mark.parametrize('encode_as_json', [False, True])
+    def test_parse_pricing_data_api_extracts_unit_prices(
+        self, sample_pricing_data_api, encode_as_json
+    ):
+        """Test that API pricing records and original JSON strings yield their prices."""
+        if encode_as_json:
+            sample_pricing_data_api['data'] = [
+                json.dumps(item) for item in sample_pricing_data_api['data']
+            ]
+        result = CostAnalysisHelper.parse_pricing_data(sample_pricing_data_api, 'AWS Lambda')
+
+        assert result['unit_pricing'] == [
+            {'unit': 'requests', 'price': '0.20', 'description': 'per 1M requests'}
+        ]
+        assert (
+            result['service_description']
+            == 'Serverless that Run code without thinking about servers'
+        )
+        assert result['usage_levels']['medium'] == {'requests': '$2.00'}
+
+    def test_parse_pricing_data_skips_filtered_terms(self, sample_pricing_data_api):
+        """Test that filtered-out pricing terms do not affect remaining prices."""
+        sample_pricing_data_api['data'][0]['terms']['Reserved'] = (
+            '<filtered by output_options.pricing_terms>'
+        )
+        result = CostAnalysisHelper.parse_pricing_data(sample_pricing_data_api, 'AWS Lambda')
+
+        assert [item['price'] for item in result['unit_pricing']] == ['0.20']
+
+    @pytest.mark.asyncio
+    async def test_cost_report_includes_api_prices(self, sample_pricing_data_api):
+        """Test that the Markdown cost report shows prices returned by get_pricing."""
+        report = await generate_cost_report(
+            pricing_data=sample_pricing_data_api, service_name='AWS Lambda'
+        )
+
+        assert '| AWS Lambda | per | requests | $0.20 |' in report
+        assert '$2.00/month' in report
+        assert '$2.20' in report  # Moderate projection starts from the actual $2.00
 
     def test_parse_pricing_data_with_related_services(self, sample_pricing_data_web):
         """Test parsing pricing data with related services context."""
