@@ -298,6 +298,11 @@ async def _run_with_timeout(func: Callable[..., T], *args: Any, timeout_seconds:
         raise
 
 
+# A gap between two characters starts a new word if it is wider than this share of the font
+# size. pdfplumber's default is a fixed 3 points, which joins the words of small text.
+_PDF_WORD_GAP_RATIO = 0.15
+
+
 def _is_pdf_password_error(error: Exception) -> bool:
     """Return True if a PDF could not be opened because it needs a password.
 
@@ -324,7 +329,7 @@ def _extract_pdf_text_sync(file_path: str, cancel: Optional[_CancelToken] = None
         for page_num, page in enumerate(pdf.pages, 1):
             _check_cancelled(cancel)
             text_content += f'\n--- Page {page_num} ---\n'
-            page_text = page.extract_text()
+            page_text = page.extract_text(x_tolerance_ratio=_PDF_WORD_GAP_RATIO)
             if page_text:
                 text_content += page_text
     return text_content.strip()
