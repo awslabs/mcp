@@ -522,6 +522,51 @@ async def test_create_ecs_infrastructure_new_stack(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "desired_count, expected",
+    [(None, "1"), (0, "0"), (3, "3")],
+)
+@pytest.mark.parametrize("stack_exists", [False, True])
+@patch("awslabs.ecs_mcp_server.api.infrastructure.get_aws_account_id")
+@patch("awslabs.ecs_mcp_server.api.infrastructure.get_default_vpc_and_subnets")
+@patch("awslabs.ecs_mcp_server.utils.aws.get_route_tables_for_vpc")
+@patch("awslabs.ecs_mcp_server.api.infrastructure.get_aws_client")
+async def test_create_ecs_infrastructure_desired_count(
+    mock_get_aws_client,
+    mock_get_route_tables,
+    mock_get_vpc,
+    mock_get_account_id,
+    stack_exists,
+    desired_count,
+    expected,
+):
+    """An explicit desired_count of 0 is kept; only an omitted value defaults to 1."""
+    mock_get_account_id.return_value = "123456789012"
+    mock_get_vpc.return_value = {"vpc_id": "vpc-12345", "subnet_ids": ["subnet-1"]}
+    mock_get_route_tables.return_value = ["rtb-1"]
+
+    mock_cfn = MagicMock()
+    mock_cfn.exceptions.ClientError = Exception
+    if not stack_exists:
+        mock_cfn.describe_stacks.side_effect = [Exception("Stack does not exist"), {"Stacks": []}]
+    mock_get_aws_client.return_value = mock_cfn
+
+    await create_ecs_infrastructure(
+        app_name="test-app",
+        template_content="{}",
+        image_uri="123456789012.dkr.ecr.us-west-2.amazonaws.com/test-app",
+        image_tag="latest",
+        desired_count=desired_count,
+    )
+
+    call = mock_cfn.update_stack if stack_exists else mock_cfn.create_stack
+    parameters = {
+        p["ParameterKey"]: p["ParameterValue"] for p in call.call_args.kwargs["Parameters"]
+    }
+    assert parameters["DesiredCount"] == expected
+
+
+@pytest.mark.anyio
 @patch("awslabs.ecs_mcp_server.api.infrastructure.get_aws_account_id")
 @patch("awslabs.ecs_mcp_server.api.infrastructure.get_aws_client")
 async def test_create_ecs_infrastructure_existing_stack(mock_get_aws_client, mock_get_account_id):
