@@ -21,6 +21,10 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 
+# Seconds to connect, as pika does for AMQP, and to wait for data, as rabbitmqadmin does
+REQUEST_TIMEOUT = (10, 120)
+
+
 def _encode_path_segment(value: str, field_name: str) -> str:
     """Percent-encode a value for use as a single management API path segment.
 
@@ -53,7 +57,14 @@ class RabbitMQAdmin:
     ) -> requests.Response:
         """Make HTTP request to RabbitMQ API."""
         url = f'{self.base_url}/{endpoint}'
-        response = requests.request(method, url, headers=self.headers, json=data, verify=True)
+        response = requests.request(
+            method,
+            url,
+            headers=self.headers,
+            json=data,
+            verify=True,
+            timeout=REQUEST_TIMEOUT,
+        )
         response.raise_for_status()
         return response
 
