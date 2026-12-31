@@ -79,6 +79,32 @@ You can use the following LLM prompt to create a new Aurora MySQL cluster:
 
 > Create an Aurora MySQL cluster named 'mycluster' in us-west-2 region
 
+`create_cluster` requires `--allow_write_query`. Without it, the tool returns an
+error and creates nothing.
+
+`create_cluster` also adds an `rds-db:connect` statement for the new cluster's
+primary user to the managed policy `AuroraIAMAuth-<primary user>`, creating the
+policy if needed, and attaches it to your IAM user, or to the base role when you
+run as an assumed role. Everyone who can assume that role gets the same access.
+The cluster is created with IAM database authentication turned off, so this
+statement takes effect only after you enable it. Adding a cluster adds a policy
+version and, at IAM's limit of five, deletes the oldest non-default one.
+
+IAM permissions `create_cluster` needs, in addition to those under
+[AWS Authentication](#aws-authentication):
+
+- `rds:CreateDBCluster`, `rds:CreateDBInstance`, `rds:AddTagsToResource`
+- `rds:DescribeDBClusters` and `rds:DescribeDBInstances`, to wait for the cluster
+  and its writer instance to become available
+- `secretsmanager:CreateSecret`, `secretsmanager:TagResource` and `kms:DescribeKey`,
+  because RDS stores the primary user's password in Secrets Manager
+- `sts:GetCallerIdentity`
+- `iam:GetPolicy`, `iam:GetPolicyVersion`, `iam:CreatePolicy`,
+  `iam:CreatePolicyVersion`, `iam:ListPolicyVersions`, `iam:DeletePolicyVersion`
+  on `arn:aws:iam::<account-id>:policy/AuroraIAMAuth-*`
+- `iam:ListAttachedRolePolicies` and `iam:AttachRolePolicy` on your role (or
+  `iam:ListAttachedUserPolicies` and `iam:AttachUserPolicy` on your IAM user)
+
 ---
 
 ## Connection Methods

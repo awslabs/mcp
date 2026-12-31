@@ -456,6 +456,12 @@ def create_cluster(
     Returns:
         result
     """
+    if readonly_query:
+        logger.info(
+            'create_cluster is rejected because current setting only allows readonly query.'
+        )
+        return json.dumps({'error': write_query_prohibited_key}, indent=2)
+
     logger.info(
         f'Entered create_cluster with region:{region}, '
         f'cluster_identifier:{cluster_identifier} '
