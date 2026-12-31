@@ -162,6 +162,24 @@ class TestVendedMetricsClient:
             with pytest.raises(RuntimeError, match='PromQL request failed'):
                 client.instant_query('{"aws.omics.task.cpu.usage"}')
 
+    def test_retry_resends_the_query(self):
+        """A retry after a throttled response sends the same request body again."""
+        client = _mock_client({})
+        throttled = MagicMock()
+        throttled.status_code = 429
+        throttled.content = json.dumps({'status': 'error', 'error': 'Rate exceeded'}).encode()
+        ok = MagicMock()
+        ok.status_code = 200
+        ok.content = json.dumps({'status': 'success', 'data': {'result': []}}).encode()
+        http = MagicMock()
+        http.send.side_effect = [throttled, ok]
+        client._http = http
+        with patch('awslabs.aws_healthomics_mcp_server.metrics.client.time_module.sleep'):
+            client.instant_query('{"aws.omics.task.cpu.usage"}')
+
+        first, second = (c.args[0].body for c in http.send.call_args_list)
+        assert second == first
+
     def test_missing_credentials_raises(self):
         with patch(
             'awslabs.aws_healthomics_mcp_server.metrics.client.get_aws_session'
