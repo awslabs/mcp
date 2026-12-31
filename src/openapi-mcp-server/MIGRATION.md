@@ -10,7 +10,8 @@
 `awslabs.openapi-mcp-server` is a wrapper over the upstream Apache-2.0
 **FastMCP** (`PrefectHQ/fastmcp`) — the same engine it already imports and
 builds on. Every capability the wrapper adds is reachable today with FastMCP's
-own primitives, so the wrapper can be deprecated without loss of function.
+own primitives, so the wrapper can be deprecated without loss of function, as
+long as you add the request hook in [Credential scoping](#credential-scoping).
 
 ## What maps to what
 
@@ -22,6 +23,7 @@ own primitives, so the wrapper can be deprecated without loss of function.
 | Tag filtering (`--include/--exclude-tags`) | `RouteMap(tags=...)` and `server.enable/disable(tags=...)` |
 | Description enrichment | `mcp_component_fn` calling `fastmcp.utilities.openapi.format_description_with_responses` |
 | `HttpClientFactory` | a caller-supplied `httpx.AsyncClient` |
+| Credential scoping (`paths` keys checked at load, client pinned to the base URL's origin) | no built-in equivalent: add an origin-pinning request hook to the `httpx.AsyncClient` (see [Credential scoping](#credential-scoping)) |
 | Multi-spec (`--additional-specs`) | `server.add_provider(...)` / `mount` / `import_server` |
 | SSRF-safe spec fetch | `fastmcp.server.auth.ssrf.ssrf_safe_fetch` (raise its 5 KB `max_size`) |
 | Prometheus metrics | a `Middleware` subclass on the `TimingMiddleware` seam + `mcp.add_middleware(...)` |
@@ -113,6 +115,28 @@ from fastmcp.server.auth.ssrf import ssrf_safe_fetch  # currently an internal mo
 raw = asyncio.run(ssrf_safe_fetch(os.environ["OPENAPI_URL"], max_size=10_000_000))
 mcp = FastMCP.from_openapi(json.loads(raw),
                            client=httpx.AsyncClient(base_url=os.environ["API_URL"]))
+```
+
+### Credential scoping
+
+FastMCP joins each `paths` key onto the client's base URL, so a key that is an
+absolute URL, or becomes one once its `{param}` templates are filled in, sends the
+headers and auth set on the client to the host the key names. The wrapper refuses
+such keys at load and pins its HTTP client to the base URL's origin; FastMCP does
+neither. With a spec you did not write, add a request hook that refuses every other
+origin before you put credentials on the client. httpx runs request hooks on every
+redirect hop too:
+
+```python
+import os, httpx
+
+api = httpx.URL(os.environ["API_URL"])
+
+async def same_origin_only(request: httpx.Request) -> None:
+    if (request.url.scheme, request.url.host, request.url.port) != (api.scheme, api.host, api.port):
+        raise httpx.RequestError(f"refusing to send a request to {request.url.host}", request=request)
+
+client = httpx.AsyncClient(base_url=api, event_hooks={"request": [same_origin_only]})
 ```
 
 ## Prometheus metrics

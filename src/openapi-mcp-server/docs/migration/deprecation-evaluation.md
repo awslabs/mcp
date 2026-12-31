@@ -106,7 +106,7 @@ If pursued, sequence #3 first — it's the smallest/highest-accept change and es
 | `cognito_auth.py` (outbound: acquires a Cognito token, sets `Authorization` on the API client) | glue: acquire the token via boto3 `initiate_auth`, set `Authorization` on the `httpx.AsyncClient`. **Not** `server/auth/providers/aws.py` (`AWSCognitoProvider`) — that is *inbound* MCP-server auth (validates JWTs from MCP clients), a different direction |
 | Hand-rolled `--include-tags`/`--exclude-tags` | `RouteMap(tags=…)` route mapping |
 | `enrich_component` description builder | `mcp_component_fn` calling `format_description_with_responses` (native today; DX PR would make it default) |
-| `HttpClientFactory` | caller-supplied `httpx.AsyncClient` passed to `from_openapi` |
+| `HttpClientFactory` | caller-supplied `httpx.AsyncClient` passed to `from_openapi`, with a request hook that pins it to the base URL's origin (see MIGRATION.md, Credential scoping) |
 | `--additional-specs` multi-spec loader | `mount` / `import_server` composition |
 | Env-var config schema | `from_openapi(...)` kwargs + FastMCP settings/env conventions |
 | Standalone CLI (`uvx awslabs.openapi-mcp-server --spec-url …`) | small entrypoint + `fastmcp run server.py` (see below) |
