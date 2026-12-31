@@ -26,11 +26,13 @@ def _fake_cluster(identifier='test-cluster', type='provisioned', status='availab
     )
 
 
-def _fake_sub(index, status='FINISHED', has_result_set=False, error=None):
+def _fake_sub(index, status='FINISHED', has_result_set=False, error=None, result_rows=None):
     """Build one sub-statement of a batch, numbered as the Data API numbers them."""
     sub = {'Id': f'batch-id:{index + 1}', 'Status': status, 'HasResultSet': has_result_set}
     if error is not None:
         sub['Error'] = error
+    if result_rows is not None:
+        sub['ResultRows'] = result_rows
     return sub
 
 

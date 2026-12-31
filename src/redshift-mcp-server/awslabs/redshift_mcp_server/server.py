@@ -440,10 +440,18 @@ def _tool_failed(tool: str, error: Exception) -> NoReturn:
     """
     logger.error(f'Error in {tool}: {error}')
 
-    if isinstance(error, (ClientError, BotoCoreError)):
-        raise ToolError(str(error)) from error
+    # `raise error` (and `raise ... from error`) leaves this frame on the exception's
+    # traceback, and the frame's `error` local holds that same exception. The cycle keeps
+    # every earlier frame alive, including `_read_result` with the page it parsed, until a
+    # generation-2 collection. Dropping the local in `finally` breaks it so refcounting
+    # can free the result as soon as the caller drops the error.
+    try:
+        if isinstance(error, (ClientError, BotoCoreError)):
+            raise ToolError(str(error)) from error
 
-    raise error
+        raise error
+    finally:
+        del error
 
 
 # Kiro IDE cuts a tool result of more than 30,000 chars down to its two ends, so each file is

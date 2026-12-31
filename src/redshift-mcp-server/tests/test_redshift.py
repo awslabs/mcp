@@ -318,6 +318,85 @@ class TestExecuteProtectedStatement:
         assert results_response['Records'] == [[{'longValue': 1}], [{'longValue': 2}]]
 
     @pytest.mark.asyncio
+    async def test_a_batch_result_over_the_cap_is_refused_before_it_is_fetched(self, mocker):
+        """The sub-statement's ResultRows is already known, so the page is never read."""
+        mocker.patch(
+            'awslabs.redshift_mcp_server.clusters.discover_clusters',
+            return_value=[_fake_cluster()],
+        )
+        mocker.patch.object(redshift_module, 'max_result_rows', return_value=1000)
+        mocker.patch(
+            'awslabs.redshift_mcp_server.redshift._execute_batch',
+            return_value=_fake_batch(
+                [
+                    'FINISHED',
+                    'FINISHED',
+                    {'has_result_set': True, 'result_rows': 5000},
+                    'FINISHED',
+                ]
+            ),
+        )
+        mock_data_client = mocker.Mock()
+        mock_data_client.get_statement_result.side_effect = AssertionError(
+            'fetched a result DescribeStatement already counted over the cap'
+        )
+        mocker.patch(
+            'awslabs.redshift_mcp_server.redshift.client_manager.redshift_data_client',
+            return_value=mock_data_client,
+        )
+
+        with pytest.raises(ToolError) as raised:
+            await execute_standalone_statement(
+                'test-cluster', 'provisioned', 'test-db', 'SELECT n FROM t'
+            )
+
+        assert 'The result has 5000 rows, over the MAX_RESULT_ROWS limit of 1000' in str(
+            raised.value
+        )
+        mock_data_client.get_statement_result.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('result_rows', [-1, 2], ids=['unknown', 'within_cap'])
+    async def test_a_batch_result_rows_that_does_not_prove_oversize_still_fetches(
+        self, mocker, result_rows
+    ):
+        """-1 is unknown, and a count within the cap still has to be read."""
+        mocker.patch(
+            'awslabs.redshift_mcp_server.clusters.discover_clusters',
+            return_value=[_fake_cluster()],
+        )
+        mocker.patch.object(redshift_module, 'max_result_rows', return_value=1000)
+        mocker.patch(
+            'awslabs.redshift_mcp_server.redshift._execute_batch',
+            return_value=_fake_batch(
+                [
+                    'FINISHED',
+                    'FINISHED',
+                    {'has_result_set': True, 'result_rows': result_rows},
+                    'FINISHED',
+                ]
+            ),
+        )
+        expected = {
+            'Records': [[{'longValue': 1}]],
+            'ColumnMetadata': [{'name': 'n'}],
+        }
+        mock_data_client = mocker.Mock()
+        mock_data_client.get_statement_result.return_value = expected
+        mocker.patch(
+            'awslabs.redshift_mcp_server.redshift.client_manager.redshift_data_client',
+            return_value=mock_data_client,
+        )
+
+        results_response, query_id = await execute_standalone_statement(
+            'test-cluster', 'provisioned', 'test-db', 'SELECT n FROM t'
+        )
+
+        mock_data_client.get_statement_result.assert_called_once_with(Id='batch-id:3')
+        assert results_response == expected
+        assert query_id == 'batch-id:3'
+
+    @pytest.mark.asyncio
     async def test_no_result_set_returns_empty_without_asking_for_results(self, mocker):
         """GetStatementResult raises for a statement without a result set, so it is skipped."""
         mocker.patch(
@@ -1189,6 +1268,53 @@ class TestReadingAResultSet:
         result = await _read_result('stmt-id')
 
         assert result['Records'] == [[{'longValue': 1}]]
+        assert client.get_statement_result.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_known_result_rows_over_the_cap_is_refused_before_the_first_page(self, mocker):
+        """DescribeStatement already reported the size, so GetStatementResult is not needed.
+
+        Fetching first parsed a whole page of a result this then discarded. ResultRows of -1
+        means the service does not know the size, so only a known count over the cap refuses
+        here; the first page's TotalNumRows still decides when it does not.
+        """
+        mocker.patch.object(redshift_module, 'max_result_rows', return_value=1000)
+        client = self._pages(
+            mocker,
+            {
+                'ColumnMetadata': [{'name': 'id'}],
+                'Records': [[{'longValue': 1}]] * 1000,
+                'TotalNumRows': 5000,
+            },
+        )
+
+        with pytest.raises(ToolError) as raised:
+            await _read_result('stmt-id', 5000)
+
+        assert 'The result has 5000 rows, over the MAX_RESULT_ROWS limit of 1000' in str(
+            raised.value
+        )
+        client.get_statement_result.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('result_rows', [-1, 4, None], ids=['unknown', 'at_cap', 'missing'])
+    async def test_result_rows_that_do_not_prove_an_oversize_result_still_fetch(
+        self, mocker, result_rows
+    ):
+        """-1 is the Data API's unknown, and a count at the cap is still a result that fits."""
+        mocker.patch.object(redshift_module, 'max_result_rows', return_value=4)
+        client = self._pages(
+            mocker,
+            {
+                'ColumnMetadata': [],
+                'Records': [[{'longValue': 1}]] * 4,
+                'TotalNumRows': 4,
+            },
+        )
+
+        result = await _read_result('stmt-id', result_rows)
+
+        assert len(result['Records']) == 4
         assert client.get_statement_result.call_count == 1
 
 
@@ -3989,6 +4115,61 @@ class TestExecuteSingleStatement:
 
         assert results == {'Records': [], 'ColumnMetadata': []}
         client.get_statement_result.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_result_over_the_cap_is_refused_before_it_is_fetched(self, mocker):
+        """The settled statement's ResultRows is already known, so the page is never read."""
+        mocker.patch.object(redshift_module, 'max_result_rows', return_value=1000)
+        client = self._data_client(
+            mocker,
+            describe={
+                'Id': 'stmt-id',
+                'Status': 'FINISHED',
+                'HasResultSet': True,
+                'SessionId': 'session-1',
+                'ResultRows': 5000,
+            },
+            records={'Records': [[{'longValue': 1}]], 'ColumnMetadata': [{'name': 'n'}]},
+        )
+        client.get_statement_result.side_effect = AssertionError(
+            'fetched a result DescribeStatement already counted over the cap'
+        )
+
+        with pytest.raises(ToolError) as raised:
+            await _execute_statement_fallback_no_batch(
+                _fake_cluster(), 'test-db', 'SELECT n FROM t'
+            )
+
+        assert 'The result has 5000 rows, over the MAX_RESULT_ROWS limit of 1000' in str(
+            raised.value
+        )
+        client.get_statement_result.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('result_rows', [-1, 1], ids=['unknown', 'within_cap'])
+    async def test_result_rows_that_do_not_prove_oversize_still_fetch(self, mocker, result_rows):
+        """-1 is unknown, and a count within the cap still has to be read."""
+        mocker.patch.object(redshift_module, 'max_result_rows', return_value=1000)
+        records = {'Records': [[{'longValue': 1}]], 'ColumnMetadata': [{'name': 'n'}]}
+        client = self._data_client(
+            mocker,
+            describe={
+                'Id': 'stmt-id',
+                'Status': 'FINISHED',
+                'HasResultSet': True,
+                'SessionId': 'session-1',
+                'ResultRows': result_rows,
+            },
+            records=records,
+        )
+
+        results, query_id = await _execute_statement_fallback_no_batch(
+            _fake_cluster(), 'test-db', 'SELECT n FROM t'
+        )
+
+        assert results == records
+        assert query_id == 'stmt-id'
+        client.get_statement_result.assert_called_once_with(Id='stmt-id')
 
     @pytest.mark.asyncio
     async def test_provisioned_and_serverless_are_addressed_differently(self, mocker):
