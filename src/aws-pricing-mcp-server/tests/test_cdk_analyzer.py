@@ -201,3 +201,28 @@ from aws_cdk.aws_sns import Topic
         # Check that all services from complex imports are detected
         expected_services = {'lambda', 'dynamodb', 's3', 'iam', 'ec2', 'rds', 'sns'}
         assert expected_services.issubset(services)
+
+    def test_analyze_file_finds_services_in_single_line_imports(self, temp_output_dir):
+        """Test that each service of a single-line or comma-separated import is found."""
+        stack_file = Path(temp_output_dir) / 'stack.py'
+        stack_file.write_text("""
+from aws_cdk import Stack, aws_sqs as sqs
+from aws_cdk import aws_lambda as lambda_, aws_dynamodb as ddb
+import aws_cdk.aws_s3 as s3
+from aws_cdk import (
+    aws_iam as iam, aws_ec2 as ec2,
+    aws_rds,
+)
+""")
+
+        services = CDKAnalyzer(temp_output_dir)._analyze_file(stack_file)
+
+        assert [service['name'] for service in services] == [
+            'sqs',
+            'lambda',
+            'dynamodb',
+            's3',
+            'iam',
+            'ec2',
+            'rds',
+        ]
