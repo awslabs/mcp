@@ -472,7 +472,7 @@ class SupportClient:
             if before_time:
                 kwargs['beforeTime'] = before_time
             if max_results:
-                kwargs['maxResults'] = str(min(max_results, MAX_RESULTS_PER_PAGE))
+                kwargs['maxResults'] = min(max_results, MAX_RESULTS_PER_PAGE)
             if next_token:
                 kwargs['nextToken'] = next_token
 
