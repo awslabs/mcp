@@ -265,16 +265,39 @@ class UnifiedCassandraClient:
             column_rows = self.session.execute(query, [keyspace_name, table_name])
 
             columns = []
-            for column_row in column_rows:
+            partition_key_entries = []
+            clustering_entries = []
+            for idx, column_row in enumerate(column_rows):
+                kind = column_row.kind
+                is_partition_key = kind == 'partition_key'
+                is_clustering_column = kind == 'clustering'
                 column = {
                     'name': column_row.column_name,
                     'type': column_row.type,
-                    'kind': column_row.kind,
+                    'kind': kind,
+                    'is_partition_key': is_partition_key,
+                    'is_clustering_column': is_clustering_column,
                 }
 
                 columns.append(column)
 
+                raw_position = getattr(column_row, 'position', None)
+                position = (
+                    raw_position
+                    if isinstance(raw_position, int) and not isinstance(raw_position, bool)
+                    else idx
+                )
+                if is_partition_key:
+                    partition_key_entries.append((position, idx, column_row.column_name))
+                elif is_clustering_column:
+                    clustering_entries.append((position, idx, column_row.column_name))
+
+            partition_key_entries.sort(key=lambda item: (item[0], item[1]))
+            clustering_entries.sort(key=lambda item: (item[0], item[1]))
+
             table_details['columns'] = columns
+            table_details['partition_key'] = [name for _, _, name in partition_key_entries]
+            table_details['clustering_columns'] = [name for _, _, name in clustering_entries]
 
             # Get indexes
             query = (
