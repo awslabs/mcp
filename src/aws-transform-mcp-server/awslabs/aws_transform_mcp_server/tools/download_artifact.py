@@ -187,9 +187,6 @@ class DownloadArtifactHandler:
                 dest = validate_write_path(
                     os.path.dirname(outputPath) or get_write_base(), os.path.basename(outputPath)
                 )
-            parent = os.path.dirname(dest)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
             with open(dest, 'wb', opener=nofollow_opener) as fh:
                 fh.write(content)
 

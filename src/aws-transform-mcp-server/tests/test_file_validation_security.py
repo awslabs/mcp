@@ -125,13 +125,39 @@ def test_recased_sensitive_download_directory_is_blocked(dummy_home, monkeypatch
 
 
 @pytest.fixture(
-    params=['inside-existing', 'inside-dangling', 'outside-existing', 'outside-dangling']
+    params=[
+        'inside-existing',
+        'inside-dangling',
+        'outside-existing',
+        'outside-dangling',
+        'hard-link',
+    ]
 )
 def linked_download(tmp_path, monkeypatch, request):
     """Set up a final link and verify a rejected download leaves the target untouched."""
     downloads = tmp_path / 'downloads'
     downloads.mkdir()
     monkeypatch.setattr(file_validation, '_ALLOWED_WRITE_BASE', str(downloads.resolve()))
+    link = downloads / 'report.txt'
+    if request.param == 'hard-link':
+        link.write_bytes(b'original content')
+        destination = link.stat()
+        real_fstat = os.fstat
+
+        def multiple_links(fd):
+            info = real_fstat(fd)
+            if os.path.samestat(info, destination):
+                return MagicMock(
+                    st_mode=info.st_mode,
+                    st_nlink=2,
+                    st_file_attributes=getattr(info, 'st_file_attributes', 0),
+                )
+            return info
+
+        monkeypatch.setattr(os, 'fstat', multiple_links)
+        yield link, link, 'exactly one hard link'
+        assert link.read_bytes() == b'original content'
+        return
     location, state = request.param.split('-')
     allowed = location == 'inside'
     target_dir = downloads / 'reports' if allowed else tmp_path
@@ -139,9 +165,8 @@ def linked_download(tmp_path, monkeypatch, request):
     target = target_dir / 'target.txt'
     if state == 'existing':
         target.write_bytes(b'original content')
-    link = downloads / 'report.txt'
     link.symlink_to(target.relative_to(downloads) if allowed else target)
-    yield link, target, allowed
+    yield link, target, None if allowed else 'outside the allowed write directory'
     assert link.is_symlink()
     if not allowed:
         if state == 'existing':
@@ -150,19 +175,21 @@ def linked_download(tmp_path, monkeypatch, request):
             assert not target.exists()
 
 
-def assert_linked_download_result(result, target, allowed, path_key):
+def assert_linked_download_result(result, target, expected_error, path_key):
     payload = json.loads(result['content'][0]['text'])
-    assert payload['success'] is allowed
-    if allowed:
+    assert result['isError'] is (expected_error is not None)
+    assert payload['success'] is (expected_error is None)
+    if expected_error is None:
         assert payload['data'][path_key] == str(target.resolve())
         assert target.read_bytes() == b'data'
     else:
-        assert 'outside the allowed write directory' in payload['error']['message']
+        assert payload['error']['code'] == 'REQUEST_FAILED'
+        assert expected_error in payload['error']['message']
 
 
 @pytest.mark.parametrize('use_default', [False, True])
 async def test_download_artifact_checks_link_target(linked_download, use_default, mock_context):
-    link, target, allowed = linked_download
+    link, target, expected_error = linked_download
     stream = {'finished': True, 'content': b'data', 'metadata': {'fileName': link.name}}
     with (
         patch.object(download_artifact, 'is_fes_available', return_value=True),
@@ -174,11 +201,11 @@ async def test_download_artifact_checks_link_target(linked_download, use_default
             artifactId='test-artifact',
             outputPath=None if use_default else str(link),
         )
-    assert_linked_download_result(result, target, allowed, 'path')
+    assert_linked_download_result(result, target, expected_error, 'path')
 
 
 async def test_get_resource_checks_link_target(linked_download, mock_context):
-    link, target, allowed = linked_download
+    link, target, expected_error = linked_download
     with (
         patch.object(get_resource, 'is_fes_available', return_value=True),
         patch.object(
@@ -198,7 +225,7 @@ async def test_get_resource_checks_link_target(linked_download, mock_context):
             artifactId='test-artifact',
             savePath=str(link),
         )
-    assert_linked_download_result(result, target, allowed, 'savedTo')
+    assert_linked_download_result(result, target, expected_error, 'savedTo')
 
 
 @pytest.mark.parametrize(
@@ -231,14 +258,88 @@ def test_download_rejects_named_pipe(dummy_home):
         file_validation.validate_write_path(str(dummy_home), destination.name)
 
 
-def test_download_creates_and_truncates_ordinary_file_without_nofollow(dummy_home, monkeypatch):
-    monkeypatch.delattr(os, 'O_NOFOLLOW', raising=False)
-    path = dummy_home / 'report.txt'
+@pytest.mark.parametrize('disable_nofollow', [False, True])
+def test_download_creates_parents_and_overwrites_ordinary_file(
+    dummy_home, monkeypatch, disable_nofollow
+):
+    if disable_nofollow:
+        monkeypatch.delattr(os, 'O_NOFOLLOW', raising=False)
+    path = dummy_home / 'reports' / 'january' / 'résumé-📄.txt'
     for content in (b'original content', b'new'):
-        destination = file_validation.validate_write_path(str(dummy_home), path.name)
+        destination = file_validation.validate_write_path(str(path.parent), path.name)
         with open(destination, 'wb', opener=file_validation.nofollow_opener) as output:
             output.write(content)
         assert path.read_bytes() == content
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Windows uses native handles instead of dir_fd')
+def test_download_uses_parent_descriptors_for_each_component(dummy_home):
+    path = dummy_home / 'reports' / 'january' / 'summary.txt'
+    destination = file_validation.validate_write_path(str(path.parent), path.name)
+    with (
+        patch.object(os, 'open', wraps=os.open) as open_file,
+        patch.object(os, 'mkdir', wraps=os.mkdir) as make_dir,
+        open(destination, 'wb', opener=file_validation.nofollow_opener) as output,
+    ):
+        output.write(b'report')
+    assert open_file.call_args_list[0].args[0] == os.sep
+    for call in open_file.call_args_list[1:] + make_dir.call_args_list:
+        assert call.args[0] == os.path.basename(call.args[0])
+        assert isinstance(call.kwargs['dir_fd'], int)
+    assert [call.args[0] for call in make_dir.call_args_list] == ['reports', 'january']
+    assert path.read_bytes() == b'report'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX verifies descriptor identity with samestat')
+@pytest.mark.parametrize('changed_component', ['parent', 'file'])
+def test_download_stops_on_identity_mismatch_without_nofollow(
+    dummy_home, monkeypatch, changed_component
+):
+    parent = dummy_home / 'reports'
+    parent.mkdir()
+    path = parent / 'report.txt'
+    path.write_bytes(b'original content')
+    destination = file_validation.validate_write_path(str(parent), path.name)
+    changed = (parent if changed_component == 'parent' else path).stat()
+    same = os.path.samestat
+    monkeypatch.delattr(os, 'O_NOFOLLOW', raising=False)
+
+    def compare(expected, opened):
+        return not same(expected, changed) and same(expected, opened)
+
+    monkeypatch.setattr(os.path, 'samestat', compare)
+    with pytest.raises(ValueError, match='changed while opening'):
+        with open(destination, 'wb', opener=file_validation.nofollow_opener):
+            pytest.fail('A changed component must stop the download before opening for writing')
+    assert path.read_bytes() == b'original content'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows checks reparse attributes on open handles')
+@pytest.mark.parametrize('changed_component', ['parent', 'file'])
+def test_windows_download_checks_reparse_attributes_before_truncating(
+    dummy_home, monkeypatch, changed_component
+):
+    import stat
+
+    parent = dummy_home / 'reports'
+    parent.mkdir()
+    path = parent / 'report.txt'
+    path.write_bytes(b'original content')
+    destination = file_validation.validate_write_path(str(parent), path.name)
+    changed = (parent if changed_component == 'parent' else path).stat()
+    fstat = os.fstat
+
+    def stat_handle(fd):
+        result = fstat(fd)
+        if os.path.samestat(changed, result):
+            return MagicMock(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        return result
+
+    monkeypatch.setattr(os, 'fstat', stat_handle)
+    with pytest.raises(ValueError, match='reparse point'):
+        with open(destination, 'wb', opener=file_validation.nofollow_opener):
+            pytest.fail('A reparse point must stop the download before opening for writing')
+    assert path.read_bytes() == b'original content'
 
 
 @pytest.mark.parametrize('relative', ['.SSH/config', '.kube/config', '.config/gh/hosts.yml'])

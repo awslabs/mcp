@@ -379,6 +379,7 @@ All outbound HTTP calls use **HTTPS** exclusively. API endpoints are derived wit
 The server blocks reads and writes to sensitive files and directories to prevent credential exfiltration via tool misuse:
 
 - **Write confinement:** artifact downloads are confined to an allowed base directory (see `AWS_TRANSFORM_MCP_WRITE_DIR`), which defaults to the server's working directory. A `savePath` that resolves outside the base is rejected, so an LLM-controlled path cannot write to arbitrary filesystem locations. If the base would be the filesystem root (`/`), downloads are refused until `AWS_TRANSFORM_MCP_WRITE_DIR` is set, rather than allowing unbounded writes.
+  If an existing destination has multiple hard links, choose a new filename for the download. Ordinary files can still be overwritten.
 - **Blocked filenames:** `.env`, `.netrc`, `.pgpass`, SSH keys (`id_rsa`, `id_ed25519`, etc.), `credentials`, `authorized_keys`, and others — enforced on both reads and writes
 - **Blocked directories:** `~/.aws`, `~/.ssh`, `~/.kube`, `~/.gnupg`, `~/.docker`, `~/.aws-transform-mcp`, `~/.azure`, `~/.terraform.d`, `~/.config/gcloud`, `~/.config/gh`, and `~/.config/terraform`
 - **Blocked Terraform configuration:** `.terraformrc`, in addition to the existing blocked filenames
