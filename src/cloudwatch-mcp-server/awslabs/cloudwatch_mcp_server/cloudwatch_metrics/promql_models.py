@@ -14,11 +14,27 @@
 
 """Data models for CloudWatch PromQL tools."""
 
-from pydantic import BaseModel, Field
-from typing import Any, Dict, List
+from pydantic import BaseModel, Field, model_serializer
+from typing import Any, Dict, List, Optional
 
 
-class PromQLInstantResult(BaseModel):
+class PromQLResult(BaseModel):
+    """Common service warnings for successful PromQL results."""
+
+    warnings: Optional[List[str]] = Field(
+        default=None, description='Warnings returned by CloudWatch'
+    )
+
+    @model_serializer(mode='wrap')
+    def serialize(self, handler):
+        """Omit absent warnings to retain the existing response shape."""
+        result = handler(self)
+        if result.get('warnings') is None:
+            result.pop('warnings', None)
+        return result
+
+
+class PromQLInstantResult(PromQLResult):
     """Result from a PromQL instant query (/api/v1/query)."""
 
     resultType: str = Field(..., description='The type of result (vector, scalar, string)')
@@ -27,7 +43,7 @@ class PromQLInstantResult(BaseModel):
     )
 
 
-class PromQLRangeResult(BaseModel):
+class PromQLRangeResult(PromQLResult):
     """Result from a PromQL range query (/api/v1/query_range)."""
 
     resultType: str = Field(..., description='The type of result (matrix)')
@@ -36,7 +52,7 @@ class PromQLRangeResult(BaseModel):
     )
 
 
-class PromQLSeriesResult(BaseModel):
+class PromQLSeriesResult(PromQLResult):
     """Result from a PromQL series query (/api/v1/series)."""
 
     series: List[Dict[str, str]] = Field(
@@ -44,13 +60,13 @@ class PromQLSeriesResult(BaseModel):
     )
 
 
-class PromQLLabelsResult(BaseModel):
+class PromQLLabelsResult(PromQLResult):
     """Result from a PromQL labels query (/api/v1/labels)."""
 
     labels: List[str] = Field(default_factory=list, description='List of label names')
 
 
-class PromQLLabelValuesResult(BaseModel):
+class PromQLLabelValuesResult(PromQLResult):
     """Result from a PromQL label values query (/api/v1/label/{name}/values)."""
 
     values: List[str] = Field(default_factory=list, description='List of label values')

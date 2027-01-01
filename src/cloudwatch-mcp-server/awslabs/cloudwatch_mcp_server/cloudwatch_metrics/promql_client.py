@@ -25,7 +25,7 @@ from botocore.loaders import create_loader
 from botocore.regions import EndpointResolver
 from loguru import logger
 from os import getenv
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
 
@@ -131,6 +131,7 @@ class PromQLClient:
         params: Optional[Dict[str, str]] = None,
         region: Optional[str] = None,
         profile_name: Optional[str] = None,
+        warnings: Optional[List[str]] = None,
     ) -> Any:
         """Make a SigV4-signed request to the CloudWatch PromQL API.
 
@@ -139,6 +140,7 @@ class PromQLClient:
             params: Query parameters
             region: AWS region (defaults to AWS_REGION env or us-east-1)
             profile_name: AWS profile (defaults to AWS_PROFILE env)
+            warnings: Optional list to receive service warnings on success
 
         Returns:
             The 'data' portion of the Prometheus-compatible JSON response
@@ -198,7 +200,10 @@ class PromQLClient:
                     error_msg = data.get('error', 'Unknown error')
                     raise RuntimeError(f'PromQL API error: {error_msg}')
 
-                return data['data']
+                result = data['data']
+                if warnings is not None:
+                    warnings.extend(data.get('warnings') or [])
+                return result
 
             except (requests.RequestException, ValueError) as e:
                 last_exception = e

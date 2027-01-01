@@ -1498,15 +1498,18 @@ class CloudWatchMetricsTools:
             if time:
                 params['time'] = time
 
+            warnings: List[str] = []
             data = PromQLClient.make_request(
                 endpoint='query',
                 params=params,
                 region=region,
                 profile_name=profile_name,
+                warnings=warnings,
             )
             return PromQLInstantResult(
                 resultType=data.get('resultType', 'vector'),
                 result=data.get('result', []),
+                warnings=warnings or None,
             )
         except Exception as e:
             logger.error(f'Error executing PromQL query: {str(e)}')
@@ -1577,15 +1580,18 @@ class CloudWatchMetricsTools:
                 'step': step,
             }
 
+            warnings: List[str] = []
             data = PromQLClient.make_request(
                 endpoint='query_range',
                 params=params,
                 region=region,
                 profile_name=profile_name,
+                warnings=warnings,
             )
             return PromQLRangeResult(
                 resultType=data.get('resultType', 'matrix'),
                 result=data.get('result', []),
+                warnings=warnings or None,
             )
         except Exception as e:
             logger.error(f'Error executing PromQL range query: {str(e)}')
@@ -1653,13 +1659,17 @@ class CloudWatchMetricsTools:
             if end:
                 params['end'] = end
 
+            warnings: List[str] = []
             data = PromQLClient.make_request(
                 endpoint=f'label/{label_name}/values',
                 params=params,
                 region=region,
                 profile_name=profile_name,
+                warnings=warnings,
             )
-            return PromQLLabelValuesResult(values=sorted(data) if isinstance(data, list) else [])
+            return PromQLLabelValuesResult(
+                values=sorted(data) if isinstance(data, list) else [], warnings=warnings or None
+            )
         except Exception as e:
             logger.error(f'Error getting PromQL label values: {str(e)}')
             await ctx.error(f'Error getting PromQL label values: {str(e)}')
@@ -1715,13 +1725,17 @@ class CloudWatchMetricsTools:
             if end:
                 params['end'] = end
 
+            warnings: List[str] = []
             data = PromQLClient.make_request(
                 endpoint='series',
                 params=params,
                 region=region,
                 profile_name=profile_name,
+                warnings=warnings,
             )
-            return PromQLSeriesResult(series=data if isinstance(data, list) else [])
+            return PromQLSeriesResult(
+                series=data if isinstance(data, list) else [], warnings=warnings or None
+            )
         except Exception as e:
             logger.error(f'Error getting PromQL series: {str(e)}')
             await ctx.error(f'Error getting PromQL series: {str(e)}')
@@ -1781,13 +1795,17 @@ class CloudWatchMetricsTools:
             if end:
                 params['end'] = end
 
+            warnings: List[str] = []
             data = PromQLClient.make_request(
                 endpoint='labels',
                 params=params,
                 region=region,
                 profile_name=profile_name,
+                warnings=warnings,
             )
-            return PromQLLabelsResult(labels=sorted(data) if isinstance(data, list) else [])
+            return PromQLLabelsResult(
+                labels=sorted(data) if isinstance(data, list) else [], warnings=warnings or None
+            )
         except Exception as e:
             logger.error(f'Error getting PromQL labels: {str(e)}')
             await ctx.error(f'Error getting PromQL labels: {str(e)}')
