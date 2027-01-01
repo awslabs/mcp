@@ -118,12 +118,20 @@ async def json_set(
         key: Valkey key name
         value: Value to set (string, number, boolean, array, object, or null)
         path: JSONPath expression (default: "$" for root)
-        ttl: Optional TTL in seconds. Note: JSON.SET + EXPIRE is not atomic —
+        ttl: Optional TTL in seconds, must be positive. Note: JSON.SET + EXPIRE is not atomic —
             if the server crashes between the two calls, the key persists without TTL.
 
     Returns:
         Dict with "status".
     """
+    if ttl is not None and ttl <= 0:
+        # EXPIRE deletes the key at once when the time is zero or negative.
+        return {
+            'status': 'error',
+            'reason': f"'ttl' must be a positive number of seconds, got {ttl}. "
+            'Omit it to keep the key without an expiry.',
+        }
+
     client = await get_client()
     # glide_json.set expects a JSON-formatted string.
     if isinstance(value, str):
