@@ -22,6 +22,7 @@ from typing import Optional
 
 from fastmcp import FastMCP
 from fastmcp.server import create_proxy
+from fastmcp.server.transforms import ToolTransform
 from fastmcp.tools.tool_transform import ToolTransformConfig
 
 # Allowlisted AWS Knowledge tools to expose from the proxy
@@ -123,7 +124,7 @@ async def _add_ecs_guidance_to_knowledge_tools(mcp: FastMCP) -> None:
             config = ToolTransformConfig(
                 name=tool_name, description=original_desc + ECS_TOOL_GUIDANCE
             )
-            mcp.add_tool_transformation(tool_name, config)
+            mcp.add_transform(ToolTransform({tool_name: config}))
 
         logger.debug("Added ECS guidance to AWS Knowledge tools")
     except Exception as e:
