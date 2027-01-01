@@ -63,20 +63,25 @@ def readonly_guard(fn):
     return wrapper
 
 
-def tool_errors(fn):
-    """Decorator that catches Valkey/GLIDE errors and returns structured error dicts.
+class EmbeddingError(Exception):
+    """An embedding could not be generated: the provider is not configured or does not answer."""
 
-    Only catches RequestError (Valkey operational errors). Programming errors
-    (TypeError, AttributeError, etc.) propagate for debugging.
+
+def tool_errors(fn):
+    """Decorator that catches operational errors and returns structured error dicts.
+
+    Catches GlideError (Valkey refused a command or cannot be reached) and EmbeddingError.
+    Programming errors (TypeError, AttributeError, etc.) propagate for debugging; the MCP
+    SDK does not send their text to the client.
     """
     from functools import wraps
-    from glide_shared.exceptions import RequestError
+    from glide_shared.exceptions import GlideError
 
     @wraps(fn)
     async def wrapper(*args, **kwargs):
         try:
             return await fn(*args, **kwargs)
-        except RequestError as e:
+        except (GlideError, EmbeddingError) as e:
             return {'status': 'error', 'reason': str(e)}
 
     return wrapper

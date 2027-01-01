@@ -232,24 +232,33 @@ class TestSearchErrorHandling:
         assert 'index not found' in result['reason']
 
     async def test_semantic_provider_failure(self, mock_ft, mock_provider):
-        """Embedding provider failure should propagate as error."""
+        """Embedding provider failure should be returned as an error with its reason."""
         mock_provider.generate_embedding = AsyncMock(side_effect=RuntimeError('model offline'))
         with (
             patch(f'{MODULE}.has_provider', return_value=True),
             patch(f'{MODULE}.get_provider', return_value=mock_provider),
         ):
-            with pytest.raises(RuntimeError, match='model offline'):
-                await search(index_name='idx', query_text='hello')
+            result = await search(index_name='idx', query_text='hello')
+        assert result['status'] == 'error'
+        assert 'model offline' in result['reason']
 
     async def test_hybrid_provider_failure(self, mock_ft, mock_provider):
-        """Embedding failure in hybrid mode should propagate."""
+        """Embedding failure in hybrid mode should be returned with its reason."""
         mock_provider.generate_embedding = AsyncMock(side_effect=RuntimeError('timeout'))
         with (
             patch(f'{MODULE}.has_provider', return_value=True),
             patch(f'{MODULE}.get_provider', return_value=mock_provider),
         ):
-            with pytest.raises(RuntimeError, match='timeout'):
-                await search(index_name='idx', query_text='hello', mode='hybrid')
+            result = await search(index_name='idx', query_text='hello', mode='hybrid')
+        assert result['status'] == 'error'
+        assert 'timeout' in result['reason']
+
+    async def test_provider_not_configured(self, mock_ft):
+        """A provider that cannot be created is named in the error."""
+        with patch(f'{MODULE}.get_provider', side_effect=ValueError('OPENAI_API_KEY is required')):
+            result = await search(index_name='idx', query_text='hello', mode='semantic')
+        assert result['status'] == 'error'
+        assert 'OPENAI_API_KEY is required' in result['reason']
 
     async def test_find_similar_request_error(self, mock_client, mock_ft):
         """RequestError during find_similar should be caught."""
