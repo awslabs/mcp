@@ -76,8 +76,14 @@ async def get_eni_details(
         vpc_id = eni['VpcId']
 
         # Get security groups and rules
+        # Some interfaces, such as a NAT gateway's, have no security groups. Calling
+        # DescribeSecurityGroups with an empty GroupIds list returns every security group
+        # in the region, so skip the call when there are none.
         sg_ids = [sg['GroupId'] for sg in eni['Groups']]
-        sg_response = ec2_client.describe_security_groups(GroupIds=sg_ids)
+        if sg_ids:
+            sg_response = ec2_client.describe_security_groups(GroupIds=sg_ids)
+        else:
+            sg_response = {'SecurityGroups': []}
 
         # Get route tables for subnet
         rt_response = ec2_client.describe_route_tables(
