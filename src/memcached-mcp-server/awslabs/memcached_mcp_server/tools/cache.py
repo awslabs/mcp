@@ -21,6 +21,11 @@ from pymemcache.exceptions import MemcacheError
 from typing import Any, Dict, List, Optional
 
 
+# What a tool reports to the caller. Besides the errors of the protocol these are the errors of
+# the connection (refused, timed out, unknown host), which pymemcache passes on as they are.
+CACHE_ERRORS = (MemcacheError, OSError)
+
+
 @mcp.tool()
 async def cache_get(key: str) -> str:
     """Get a value from the cache.
@@ -37,7 +42,7 @@ async def cache_get(key: str) -> str:
         if result is None:
             return f"Key '{key}' not found"
         return str(result)
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error getting key '{key}': {str(e)}"
 
 
@@ -58,7 +63,7 @@ async def cache_gets(key: str) -> str:
             return f"Key '{key}' not found"
         value, cas = result
         return f'Value: {value}, CAS: {cas}'
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error getting key '{key}' with CAS: {str(e)}"
 
 
@@ -78,7 +83,7 @@ async def cache_get_many(keys: List[str]) -> str:
         if not result:
             return 'No keys found'
         return str(result)
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f'Error getting multiple keys: {str(e)}'
 
 
@@ -115,7 +120,7 @@ async def cache_set(key: str, value: Any, expire: Optional[int] = None) -> str:
         client.set(key, value, expire=expire)
         expiry_msg = f' with {expire}s expiry' if expire else ''
         return f"Successfully set key '{key}'{expiry_msg}"
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error setting key '{key}': {str(e)}"
 
 
@@ -141,7 +146,7 @@ async def cache_cas(key: str, value: Any, cas: int, expire: Optional[int] = None
             expiry_msg = f' with {expire}s expiry' if expire else ''
             return f"Successfully set key '{key}' using CAS{expiry_msg}"
         return f"CAS operation failed for key '{key}' (value changed)"
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error setting key '{key}' with CAS: {str(e)}"
 
 
@@ -166,7 +171,7 @@ async def cache_set_many(mapping: Dict[str, Any], expire: Optional[int] = None) 
             expiry_msg = f' with {expire}s expiry' if expire else ''
             return f'Successfully set {len(mapping)} keys{expiry_msg}'
         return f'Failed to set keys: {failed}'
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f'Error setting multiple keys: {str(e)}'
 
 
@@ -205,7 +210,7 @@ async def cache_add(key: str, value: Any, expire: Optional[int] = None) -> str:
             expiry_msg = f' with {expire}s expiry' if expire else ''
             return f"Successfully added key '{key}'{expiry_msg}"
         return f"Key '{key}' already exists"
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error adding key '{key}': {str(e)}"
 
 
@@ -230,7 +235,7 @@ async def cache_replace(key: str, value: Any, expire: Optional[int] = None) -> s
             expiry_msg = f' with {expire}s expiry' if expire else ''
             return f"Successfully replaced key '{key}'{expiry_msg}"
         return f"Key '{key}' not found"
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error replacing key '{key}': {str(e)}"
 
 
@@ -253,7 +258,7 @@ async def cache_append(key: str, value: str) -> str:
         if client.append(key, value):
             return f"Successfully appended to key '{key}'"
         return f"Key '{key}' not found or not a string"
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error appending to key '{key}': {str(e)}"
 
 
@@ -276,7 +281,7 @@ async def cache_prepend(key: str, value: str) -> str:
         if client.prepend(key, value):
             return f"Successfully prepended to key '{key}'"
         return f"Key '{key}' not found or not a string"
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error prepending to key '{key}': {str(e)}"
 
 
@@ -298,7 +303,7 @@ async def cache_delete(key: str) -> str:
         if client.delete(key):
             return f"Successfully deleted key '{key}'"
         return f"Key '{key}' not found"
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error deleting key '{key}': {str(e)}"
 
 
@@ -321,7 +326,7 @@ async def cache_delete_many(keys: List[str]) -> str:
         if not failed:
             return f'Successfully deleted {len(keys)} keys'
         return f'Failed to delete keys: {failed}'
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f'Error deleting multiple keys: {str(e)}'
 
 
@@ -358,7 +363,7 @@ async def cache_incr(key: str, value: int = 1) -> str:
         if result is None:
             return f"Key '{key}' not found or not a counter"
         return str(result)
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error incrementing key '{key}': {str(e)}"
 
 
@@ -382,7 +387,7 @@ async def cache_decr(key: str, value: int = 1) -> str:
         if result is None:
             return f"Key '{key}' not found or not a counter"
         return str(result)
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error decrementing key '{key}': {str(e)}"
 
 
@@ -405,7 +410,7 @@ async def cache_touch(key: str, expire: int) -> str:
         if client.touch(key, expire):
             return f"Successfully updated expiry for key '{key}' to {expire}s"
         return f"Key '{key}' not found"
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f"Error touching key '{key}': {str(e)}"
 
 
@@ -423,7 +428,7 @@ async def cache_stats(args: Optional[List[str]] = None) -> str:
         client = MemcachedConnectionManager.get_connection()
         result = client.stats(*args if args else [])
         return str(result)
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f'Error getting stats: {str(e)}'
 
 
@@ -445,7 +450,7 @@ async def cache_flush_all(delay: int = 0) -> str:
         client.flush_all(delay=delay)
         delay_msg = f' with {delay}s delay' if delay else ''
         return f'Successfully flushed all cache entries{delay_msg}'
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f'Error flushing cache: {str(e)}'
 
 
@@ -461,7 +466,7 @@ async def cache_quit() -> str:
         client.quit()
         MemcachedConnectionManager.close_connection()
         return 'Successfully closed connection'
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f'Error closing connection: {str(e)}'
 
 
@@ -476,5 +481,5 @@ async def cache_version() -> str:
         client = MemcachedConnectionManager.get_connection()
         result = client.version()
         return str(result)
-    except MemcacheError as e:
+    except CACHE_ERRORS as e:
         return f'Error getting version: {str(e)}'

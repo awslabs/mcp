@@ -474,3 +474,34 @@ async def test_cache_version_success(mock_client):
     result = await cache.cache_version()
     assert result == '1.6.9'
     mock_client.version.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'method, call',
+    [
+        ('get', lambda: cache.cache_get('k')),
+        ('gets', lambda: cache.cache_gets('k')),
+        ('get_many', lambda: cache.cache_get_many(['k'])),
+        ('set', lambda: cache.cache_set('k', 'v', 60)),
+        ('cas', lambda: cache.cache_cas('k', 'v', 1, 60)),
+        ('set_many', lambda: cache.cache_set_many({'k': 'v'}, 60)),
+        ('add', lambda: cache.cache_add('k', 'v', 60)),
+        ('replace', lambda: cache.cache_replace('k', 'v', 60)),
+        ('append', lambda: cache.cache_append('k', 'v')),
+        ('prepend', lambda: cache.cache_prepend('k', 'v')),
+        ('delete', lambda: cache.cache_delete('k')),
+        ('delete_many', lambda: cache.cache_delete_many(['k'])),
+        ('incr', lambda: cache.cache_incr('k')),
+        ('decr', lambda: cache.cache_decr('k')),
+        ('touch', lambda: cache.cache_touch('k', 60)),
+        ('stats', lambda: cache.cache_stats()),
+        ('flush_all', lambda: cache.cache_flush_all()),
+        ('quit', lambda: cache.cache_quit()),
+        ('version', lambda: cache.cache_version()),
+    ],
+)
+async def test_connection_error_is_reported(mock_client, method, call):
+    """A server that cannot be reached is named in the answer of every tool."""
+    getattr(mock_client, method).side_effect = ConnectionRefusedError(111, 'Connection refused')
+    assert 'Connection refused' in await call()
