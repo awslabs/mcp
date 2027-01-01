@@ -194,7 +194,20 @@ async def query_knowledge_base(
             knowledge_base_id, VECTOR_KB_TYPE if attempt_managed else MANAGED_KB_TYPE
         )
 
-    results = response['retrievalResults']
+    results = response['retrievalResults'][:number_of_results]
+    seen_tokens: set[str] = set()
+    while len(results) < number_of_results and (token := response.get('nextToken')):
+        if token in seen_tokens:
+            raise RuntimeError('Bedrock Retrieve returned a repeated pagination token')
+        seen_tokens.add(token)
+        response = kb_agent_client.retrieve(
+            knowledgeBaseId=knowledge_base_id,
+            retrievalQuery={'text': query},
+            retrievalConfiguration=retrieve_request,
+            nextToken=token,
+            **extra_args,
+        )
+        results.extend(response['retrievalResults'][: number_of_results - len(results)])
     documents: list[dict] = []
     for result in results:
         if (result.get('content') or {}).get('type') == 'IMAGE':
