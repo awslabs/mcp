@@ -16,9 +16,9 @@
 import boto3
 import json
 import pytest
+from awslabs.bedrock_kb_retrieval_mcp_server.knowledgebases import retrieval
 from awslabs.bedrock_kb_retrieval_mcp_server.knowledgebases.retrieval import query_knowledge_base
 from botocore.stub import Stubber
-from unittest.mock import patch
 
 
 def item(text):
@@ -26,12 +26,36 @@ def item(text):
     return {'content': {'type': 'TEXT', 'text': text}, 'score': 0.9}
 
 
+@pytest.fixture
+def runtime():
+    """Create a real runtime client with an offline response queue."""
+    client = boto3.client(
+        'bedrock-agent-runtime',
+        region_name='us-west-2',
+        aws_access_key_id='test',
+        aws_secret_access_key='test',  # pragma: allowlist secret
+    )
+    with Stubber(client) as stubber:
+        yield client, stubber
+        stubber.assert_no_pending_responses()
+
+
+@pytest.fixture
+def retrieve_params():
+    """Return the base Retrieve request."""
+    return {
+        'knowledgeBaseId': 'ABCDEFGHIJ',
+        'retrievalQuery': {'text': 'query'},
+        'retrievalConfiguration': {'vectorSearchConfiguration': {'numberOfResults': 3}},
+    }
+
+
 @pytest.mark.parametrize(
     ('managed', 'pages', 'expected'),
     [
         (
             False,
-            [([item('one')], 'a'), ([item('two'), item('three')], None)],
+            [([item('one')], 'a'), ([], 'b'), ([item('two'), item('three')], None)],
             ['one', 'two', 'three'],
         ),
         (
@@ -39,7 +63,6 @@ def item(text):
             [([item('one'), item('two')], 'a'), ([item('three')], None)],
             ['one', 'two', 'three'],
         ),
-        (False, [([item('one')], 'a'), ([], 'b'), ([item('two')], None)], ['one', 'two']),
         (False, [([item('one'), item('two'), item('three')], 'unused')], ['one', 'two', 'three']),
         (
             False,
@@ -50,16 +73,12 @@ def item(text):
             ['one', 'two'],
         ),
     ],
-    ids=['vector', 'managed', 'empty-intermediate', 'single-page-budget', 'images-and-overflow'],
+    ids=['vector-empty-page', 'managed', 'single-page-budget', 'images-and-overflow'],
 )
-async def test_retrieve_pages(managed, pages, expected):
+async def test_retrieve_pages(runtime, retrieve_params, monkeypatch, managed, pages, expected):
     """Continue until exhaustion or the raw result budget, retaining request options."""
-    client = boto3.client(
-        'bedrock-agent-runtime',
-        region_name='us-west-2',
-        aws_access_key_id='test',
-        aws_secret_access_key='test',  # pragma: allowlist secret
-    )
+    client, stubber = runtime
+    monkeypatch.setattr(retrieval, 'is_managed_knowledge_base', lambda *_: managed)
     key = 'managedSearchConfiguration' if managed else 'vectorSearchConfiguration'
     config: dict = {'numberOfResults': 3}
     kwargs = {}
@@ -74,113 +93,69 @@ async def test_retrieve_pages(managed, pages, expected):
             },
         }
         kwargs = {'data_source_ids': ['ds-1'], 'user_id': 'user@example.com', 'reranking': True}
-    request = {
-        'knowledgeBaseId': 'ABCDEFGHIJ',
-        'retrievalQuery': {'text': 'query'},
-        'retrievalConfiguration': {key: config},
-    }
+    retrieve_params['retrievalConfiguration'] = {key: config}
     if managed:
-        request['userContext'] = {'userId': 'user@example.com'}
-    with (
-        Stubber(client) as stubber,
-        patch(
-            'awslabs.bedrock_kb_retrieval_mcp_server.knowledgebases.retrieval.is_managed_knowledge_base',
-            return_value=managed,
-        ),
-    ):
-        token = None
-        for results, next_token in pages:
-            params = dict(request)
-            if token:
-                params['nextToken'] = token
-            response = {'retrievalResults': results}
-            if next_token:
-                response['nextToken'] = next_token
-            stubber.add_response('retrieve', response, params)
-            token = next_token
-        result = await query_knowledge_base(
-            'query', 'ABCDEFGHIJ', client, number_of_results=3, **kwargs
-        )
-        stubber.assert_no_pending_responses()
+        retrieve_params['userContext'] = {'userId': 'user@example.com'}
+    token = None
+    for results, next_token in pages:
+        params = dict(retrieve_params)
+        if token:
+            params['nextToken'] = token
+        response = {'retrievalResults': results}
+        if next_token:
+            response['nextToken'] = next_token
+        stubber.add_response('retrieve', response, params)
+        token = next_token
+    result = await query_knowledge_base(
+        'query', 'ABCDEFGHIJ', client, number_of_results=3, **kwargs
+    )
     assert [json.loads(doc)['content']['text'] for doc in result.split('\n\n')] == expected
 
 
-async def test_repeated_token_fails_without_extra_requests():
+async def test_repeated_token_fails_without_extra_requests(runtime, retrieve_params, monkeypatch):
     """A token cycle must not cause unbounded requests or silent truncation."""
-    client = boto3.client(
-        'bedrock-agent-runtime',
-        region_name='us-west-2',
-        aws_access_key_id='test',
-        aws_secret_access_key='test',  # pragma: allowlist secret
+    client, stubber = runtime
+    monkeypatch.setattr(retrieval, 'is_managed_knowledge_base', lambda *_: False)
+    stubber.add_response('retrieve', {'retrievalResults': [], 'nextToken': 'a'}, retrieve_params)
+    stubber.add_response(
+        'retrieve',
+        {'retrievalResults': [], 'nextToken': 'b'},
+        {**retrieve_params, 'nextToken': 'a'},
     )
-    request = {
-        'knowledgeBaseId': 'ABCDEFGHIJ',
-        'retrievalQuery': {'text': 'query'},
-        'retrievalConfiguration': {'vectorSearchConfiguration': {'numberOfResults': 3}},
-    }
-    with (
-        Stubber(client) as stubber,
-        patch(
-            'awslabs.bedrock_kb_retrieval_mcp_server.knowledgebases.retrieval.is_managed_knowledge_base',
-            return_value=False,
-        ),
-    ):
-        stubber.add_response('retrieve', {'retrievalResults': [], 'nextToken': 'a'}, request)
-        stubber.add_response(
-            'retrieve', {'retrievalResults': [], 'nextToken': 'b'}, {**request, 'nextToken': 'a'}
-        )
-        stubber.add_response(
-            'retrieve', {'retrievalResults': [], 'nextToken': 'a'}, {**request, 'nextToken': 'b'}
-        )
-        with pytest.raises(RuntimeError, match='repeated pagination token'):
-            await query_knowledge_base('query', 'ABCDEFGHIJ', client, number_of_results=3)
-        stubber.assert_no_pending_responses()
+    stubber.add_response(
+        'retrieve',
+        {'retrievalResults': [], 'nextToken': 'a'},
+        {**retrieve_params, 'nextToken': 'b'},
+    )
+    with pytest.raises(RuntimeError, match='repeated pagination token'):
+        await query_knowledge_base('query', 'ABCDEFGHIJ', client, number_of_results=3)
 
 
-async def test_pages_after_unknown_type_retry():
+async def test_pages_after_unknown_type_retry(runtime, retrieve_params, monkeypatch):
     """Follow tokens using the configuration that succeeded after type discovery."""
-    client = boto3.client(
-        'bedrock-agent-runtime',
-        region_name='us-west-2',
-        aws_access_key_id='test',
-        aws_secret_access_key='test',  # pragma: allowlist secret
-    )
-    request = {
-        'knowledgeBaseId': 'ABCDEFGHIJ',
-        'retrievalQuery': {'text': 'query'},
-        'retrievalConfiguration': {'vectorSearchConfiguration': {'numberOfResults': 3}},
-        'userContext': {'userId': 'user@example.com'},
-    }
+    client, stubber = runtime
+    monkeypatch.setattr(retrieval, 'is_managed_knowledge_base', lambda *_: None)
+    monkeypatch.setattr(retrieval, 'cache_knowledge_base_type', lambda *_: None)
+    retrieve_params['userContext'] = {'userId': 'user@example.com'}
     managed_request = {
-        **request,
+        **retrieve_params,
         'retrievalConfiguration': {'managedSearchConfiguration': {'numberOfResults': 3}},
     }
-    with (
-        Stubber(client) as stubber,
-        patch(
-            'awslabs.bedrock_kb_retrieval_mcp_server.knowledgebases.retrieval.is_managed_knowledge_base',
-            return_value=None,
-        ),
-        patch(
-            'awslabs.bedrock_kb_retrieval_mcp_server.knowledgebases.retrieval.cache_knowledge_base_type'
-        ),
-    ):
-        stubber.add_client_error(
-            'retrieve',
-            service_error_code='ValidationException',
-            service_message='Use managedSearchConfiguration',
-            expected_params=request,
-        )
-        stubber.add_response(
-            'retrieve', {'retrievalResults': [item('one')], 'nextToken': 'a'}, managed_request
-        )
-        stubber.add_response(
-            'retrieve',
-            {'retrievalResults': [item('two')]},
-            {**managed_request, 'nextToken': 'a'},
-        )
-        result = await query_knowledge_base(
-            'query', 'ABCDEFGHIJ', client, number_of_results=3, user_id='user@example.com'
-        )
-        stubber.assert_no_pending_responses()
+    stubber.add_client_error(
+        'retrieve',
+        service_error_code='ValidationException',
+        service_message='Use managedSearchConfiguration',
+        expected_params=retrieve_params,
+    )
+    stubber.add_response(
+        'retrieve', {'retrievalResults': [item('one')], 'nextToken': 'a'}, managed_request
+    )
+    stubber.add_response(
+        'retrieve',
+        {'retrievalResults': [item('two')]},
+        {**managed_request, 'nextToken': 'a'},
+    )
+    result = await query_knowledge_base(
+        'query', 'ABCDEFGHIJ', client, number_of_results=3, user_id='user@example.com'
+    )
     assert [json.loads(doc)['content']['text'] for doc in result.split('\n\n')] == ['one', 'two']
