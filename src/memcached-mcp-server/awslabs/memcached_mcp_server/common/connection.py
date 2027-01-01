@@ -71,6 +71,9 @@ class MemcachedConnectionManager:
                 'timeout': timeout,
                 'connect_timeout': connect_timeout,
                 'no_delay': True,  # Disable Nagle's algorithm
+                # Wait for the server's answer to writes. By default pymemcache sends them
+                # with "noreply" and reports success whatever the server did with them.
+                'default_noreply': False,
             }
             if tls_context:
                 client_kwargs['tls_context'] = tls_context
