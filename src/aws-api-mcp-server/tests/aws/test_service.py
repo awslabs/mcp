@@ -556,6 +556,25 @@ def test_profile_added_when_env_var_set(mock_get_driver):
 @patch('awslabs.aws_api_mcp_server.core.aws.service.get_awscli_driver')
 @patch('awslabs.aws_api_mcp_server.core.aws.service.AWS_API_MCP_PROFILE_NAME', 'test-profile')
 @patch('awslabs.aws_api_mcp_server.core.parser.parser.get_region', return_value='us-east-1')
+def test_profile_equals_form_not_overridden_for_customizations(mock_get_region, mock_get_driver):
+    """Test that --profile=<name> is respected and the configured profile is not appended."""
+    cli_command = 'aws s3 ls --profile=different'
+    ir_command = translate_cli_to_ir(cli_command).command
+    assert ir_command is not None
+    mock_driver = Mock()
+    mock_get_driver.return_value = mock_driver
+
+    execute_awscli_customization(cli_command, ir_command)
+
+    args = mock_driver.main.call_args[0][0]
+    assert '--profile=different' in args
+    assert '--profile' not in args
+    assert 'test-profile' not in args
+
+
+@patch('awslabs.aws_api_mcp_server.core.aws.service.get_awscli_driver')
+@patch('awslabs.aws_api_mcp_server.core.aws.service.AWS_API_MCP_PROFILE_NAME', 'test-profile')
+@patch('awslabs.aws_api_mcp_server.core.parser.parser.get_region', return_value='us-east-1')
 def test_profile_not_added_if_present_for_customizations(mock_get_region, mock_get_driver):
     """Test that profile is not added when one is already present."""
     cli_command = 'aws s3 ls --profile different'
@@ -855,6 +874,7 @@ def test_expand_regions_if_needed_with_invalid_region(command):
             'aws s3 ls --region   *',
             ['aws s3 ls --region us-east-1', 'aws s3 ls --region us-west-2'],
         ),
+        ('aws s3 ls --region=*', ['aws s3 ls --region us-east-1', 'aws s3 ls --region us-west-2']),
         (
             'aws s3api list-buckets --region * --output json',
             [
@@ -891,6 +911,8 @@ def test_expand_regions_if_needed_with_api_mcp_profile_name(mock_get_active_regi
         'aws s3 ls  --profile my-profile --region  *',
         'aws s3 ls --region \t*  --profile \tmy-profile\t',
         'aws s3api list-buckets --region * --profile my-profile --output json',
+        'aws s3 ls --region=* --profile=my-profile',
+        'aws s3 ls --profile=my-profile --region *',
     ],
 )
 def test_expand_regions_if_needed_with_profile(mock_get_active_regions, command):
