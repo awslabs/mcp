@@ -23,7 +23,7 @@ from awslabs.cloudwatch_mcp_server.cloudwatch_metrics.promql_models import (
     PromQLSeriesResult,
 )
 from awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools import CloudWatchMetricsTools
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 
 @pytest_asyncio.fixture
@@ -182,7 +182,7 @@ class TestGetPromQLLabelValues:
         assert result.values == ['myservice']
         mock_request.assert_called_once_with(
             endpoint='label/@resource.service.name/values',
-            params={'match[]': '{"@instrumentation.@name"="cloudwatch.aws/ec2"}'},
+            params={'match[]': ['{"@instrumentation.@name"="cloudwatch.aws/ec2"}']},
             region='us-east-1',
             profile_name=None,
         )
@@ -254,7 +254,7 @@ class TestGetPromQLSeries:
         mock_request.assert_called_once_with(
             endpoint='series',
             params={
-                'match[]': '{up}',
+                'match[]': ['{up}'],
                 'start': '2024-01-01T00:00:00Z',
                 'end': '2024-01-02T00:00:00Z',
             },
@@ -305,7 +305,7 @@ class TestGetPromQLLabels:
         assert result.labels == ['FunctionName', '__name__']
         mock_request.assert_called_once_with(
             endpoint='labels',
-            params={'match[]': '{"@instrumentation.@name"="cloudwatch.aws/lambda"}'},
+            params={'match[]': ['{"@instrumentation.@name"="cloudwatch.aws/lambda"}']},
             region='us-east-1',
             profile_name=None,
         )
@@ -359,3 +359,80 @@ class TestPromQLToolsRegionGuard:
         mock_req_session.assert_not_called()
         # Error is surfaced to the MCP context.
         ctx.error.assert_awaited()
+
+
+SELECTORS = [
+    'metric{label="a,b"}',
+    'other{job=~"api|worker"}',
+    'unicode{label="雪 +&%/?#"}',
+]
+
+
+@pytest.mark.parametrize(
+    ('method', 'selectors'),
+    [
+        ('series', SELECTORS),
+        ('labels', SELECTORS),
+        ('label_values', SELECTORS),
+        ('series', SELECTORS[:1]),
+        ('labels', None),
+        ('label_values', None),
+    ],
+)
+async def test_selector_requests_are_signed_and_transmitted(
+    method, selectors, ctx, tools, monkeypatch
+):
+    """Selectors survive the complete signed request path as separate values."""
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.credentials import Credentials
+    from datetime import datetime
+    from urllib.parse import parse_qs, urlsplit
+
+    monkeypatch.setenv('AWS_ACCESS_KEY_ID', 'offline-access-key')
+    monkeypatch.setenv('AWS_SECRET_ACCESS_KEY', 'offline-secret-key')
+    monkeypatch.setenv('AWS_SESSION_TOKEN', 'offline-token')
+    monkeypatch.delenv('AWS_SECURITY_TOKEN', raising=False)
+    monkeypatch.delenv('AWS_PROFILE', raising=False)
+    fixed_time = datetime(2024, 1, 2, 3, 4, 5)
+    monkeypatch.setattr(
+        'botocore.auth.datetime', MagicMock(datetime=MagicMock(utcnow=lambda: fixed_time))
+    )
+    response = MagicMock()
+    response.json.return_value = {'status': 'success', 'data': []}
+    with patch(
+        'awslabs.cloudwatch_mcp_server.cloudwatch_metrics.promql_client.requests.Session'
+    ) as sink:
+        sink.return_value.__enter__.return_value.send.return_value = response
+        kwargs = {
+            'start': '2024-01-01T00:00:00Z',
+            'end': '2024-01-02T00:00:00Z',
+            'region': 'us-east-1',
+        }
+        if selectors is not None:
+            kwargs['match'] = selectors
+        if method == 'label_values':
+            kwargs['label_name'] = '__name__'
+        await getattr(tools, f'get_promql_{method}')(ctx, **kwargs)
+        prepared = sink.return_value.__enter__.return_value.send.call_args.args[0]
+
+    expected_path = {
+        'series': 'series',
+        'labels': 'labels',
+        'label_values': 'label/__name__/values',
+    }[method]
+    assert urlsplit(prepared.url).path == f'/api/v1/{expected_path}'
+    params = parse_qs(urlsplit(prepared.url).query, keep_blank_values=True)
+    assert params == {
+        **({'match[]': selectors} if selectors is not None else {}),
+        'start': ['2024-01-01T00:00:00Z'],
+        'end': ['2024-01-02T00:00:00Z'],
+    }
+    signed = AWSRequest(method='GET', url=prepared.url)
+    SigV4Auth(
+        Credentials('offline-access-key', 'offline-secret-key', 'offline-token'),
+        'monitoring',
+        'us-east-1',
+    ).add_auth(signed)
+    assert prepared.headers['Authorization'] == signed.headers['Authorization']
+    assert prepared.headers['X-Amz-Security-Token'] == signed.headers['X-Amz-Security-Token']
