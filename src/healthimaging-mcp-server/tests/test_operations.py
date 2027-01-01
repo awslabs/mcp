@@ -1,5 +1,8 @@
 """Tests for HealthImaging operations functions."""
 
+import boto3
+import gzip
+import io
 import json
 import pytest
 from awslabs.healthimaging_mcp_server.healthimaging_operations import (
@@ -60,7 +63,9 @@ from awslabs.healthimaging_mcp_server.models import (
     UntagResourceRequest,
 )
 from botocore.exceptions import ClientError
-from datetime import datetime
+from botocore.response import StreamingBody
+from botocore.stub import Stubber
+from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
 
@@ -752,17 +757,19 @@ class TestAdvancedDICOMOperations:
         mock_client.search_image_sets.return_value = {
             'imageSetsMetadataSummaries': [
                 {
-                    'imageSetId': 'img123',
-                    'version': '1',  # Primary version
-                    'createdAt': '2023-01-01T00:00:00Z',
-                    'updatedAt': '2023-01-01T00:00:00Z',
+                    'imageSetId': '1' * 32,
+                    'version': 1,
+                    'isPrimary': True,
+                    'createdAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
+                    'updatedAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
                     'DICOMTags': {'DICOMStudyInstanceUID': 'study123'},
                 },
                 {
-                    'imageSetId': 'img456',
-                    'version': '2',  # Not primary
-                    'createdAt': '2023-01-01T00:00:00Z',
-                    'updatedAt': '2023-01-01T00:00:00Z',
+                    'imageSetId': '2' * 32,
+                    'version': 2,
+                    'isPrimary': False,
+                    'createdAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
+                    'updatedAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
                     'DICOMTags': {'DICOMStudyInstanceUID': 'study123'},
                 },
             ]
@@ -773,8 +780,8 @@ class TestAdvancedDICOMOperations:
         assert result['studyInstanceUID'] == 'study123'
         assert result['totalPrimaryImageSets'] == 1
         assert len(result['primaryImageSets']) == 1
-        assert result['primaryImageSets'][0]['imageSetId'] == 'img123'
-        assert result['primaryImageSets'][0]['version'] == '1'
+        assert result['primaryImageSets'][0]['imageSetId'] == '1' * 32
+        assert result['primaryImageSets'][0]['version'] == 1
 
 
 class TestErrorHandlingAndEdgeCases:
@@ -985,10 +992,11 @@ class TestErrorHandlingAndEdgeCases:
         mock_client.search_image_sets.return_value = {
             'imageSetsMetadataSummaries': [
                 {
-                    'imageSetId': 'img123',
-                    'version': '1',
-                    'createdAt': '2023-01-01T00:00:00Z',
-                    'updatedAt': '2023-01-01T00:00:00Z',
+                    'imageSetId': '1' * 32,
+                    'version': 1,
+                    'isPrimary': True,
+                    'createdAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
+                    'updatedAt': datetime(2023, 1, 1, tzinfo=timezone.utc),
                     'DICOMTags': {'DICOMSeriesInstanceUID': 'series123'},
                 }
             ]
@@ -998,8 +1006,8 @@ class TestErrorHandlingAndEdgeCases:
 
         assert result['seriesInstanceUID'] == 'series123'
         assert result['found'] is True
-        assert result['primaryImageSet']['imageSetId'] == 'img123'
-        assert result['primaryImageSet']['version'] == '1'
+        assert result['primaryImageSet']['imageSetId'] == '1' * 32
+        assert result['primaryImageSet']['version'] == 1
 
     @patch('boto3.client')
     def test_get_patient_dicomweb_studies_operation(self, mock_boto_client):
@@ -1011,8 +1019,9 @@ class TestErrorHandlingAndEdgeCases:
         mock_client.search_image_sets.return_value = {
             'imageSetsMetadataSummaries': [
                 {
-                    'imageSetId': 'img123',
-                    'version': '1',
+                    'imageSetId': '1' * 32,
+                    'version': 1,
+                    'isPrimary': True,
                     'DICOMTags': {
                         'DICOMPatientId': 'patient123',
                         'DICOMStudyInstanceUID': 'study123',
@@ -1023,7 +1032,7 @@ class TestErrorHandlingAndEdgeCases:
 
         # Mock metadata response
         mock_streaming_body = Mock()
-        mock_streaming_body.read.return_value = b'{"Patient": {"DICOM": {"PatientName": "Test"}}, "Study": {"DICOM": {"StudyInstanceUID": {"study123": {"DICOM": {"StudyDescription": "Test Study"}}}}}}'
+        mock_streaming_body.read.return_value = b'{"Patient": {"DICOM": {"PatientName": "Test"}}, "Study": {"DICOM": {"StudyInstanceUID": "study123", "StudyDescription": "Test Study"}}}'
 
         mock_client.get_image_set_metadata.return_value = {
             'imageSetMetadataBlob': mock_streaming_body
@@ -1035,6 +1044,10 @@ class TestErrorHandlingAndEdgeCases:
         assert result['totalStudies'] == 1
         assert len(result['studies']) == 1
         assert result['studies'][0]['studyInstanceUID'] == 'study123'
+        assert result['studies'][0]['studyDICOM'] == {
+            'StudyInstanceUID': 'study123',
+            'StudyDescription': 'Test Study',
+        }
 
     @patch('boto3.client')
     def test_delete_instance_in_study_operation(self, mock_boto_client):
@@ -1173,12 +1186,13 @@ class TestErrorHandlingAndEdgeCases:
         mock_client = Mock()
         mock_boto_client.return_value = mock_client
 
-        # Mock search response with no primary image sets (version != '1')
+        # Mock search response with no primary image sets (isPrimary is False)
         mock_client.search_image_sets.return_value = {
             'imageSetsMetadataSummaries': [
                 {
-                    'imageSetId': 'img123',
-                    'version': '2',  # Not primary
+                    'imageSetId': '1' * 32,
+                    'version': 2,
+                    'isPrimary': False,
                     'DICOMTags': {'DICOMSeriesInstanceUID': 'series123'},
                 }
             ]
@@ -1608,3 +1622,141 @@ class TestDICOMHierarchyOperations:
         # Test remove_instance_from_image_set_operation
         with pytest.raises(ClientError):
             remove_instance_from_image_set_operation('ds123', 'img123', 'series123', 'instance123')
+
+
+class TestPrimaryImageSetResponseTypes:
+    """Primary image set lookups against requests and responses checked by the service model."""
+
+    DATASTORE_ID = 'a' * 32
+    STAMP = datetime(2023, 1, 1, tzinfo=timezone.utc)
+    # ``version`` is an integer and ``isPrimary`` a boolean in SearchImageSets, so the Stubber
+    # rejects anything else. The second row is a primary image set that has been updated once.
+    OTHER = {
+        'imageSetId': '1' * 32,
+        'version': 1,
+        'isPrimary': False,
+        'createdAt': STAMP,
+        'updatedAt': STAMP,
+        'DICOMTags': {'DICOMStudyInstanceUID': 'other'},
+    }
+    PRIMARY = {
+        'imageSetId': '2' * 32,
+        'version': 2,
+        'isPrimary': True,
+        'createdAt': STAMP,
+        'updatedAt': STAMP,
+        'DICOMTags': {'DICOMStudyInstanceUID': 'study123'},
+    }
+    LOOKUPS = [
+        (get_study_primary_image_sets_operation, 'DICOMStudyInstanceUID', 'study123'),
+        (get_series_primary_image_set_operation, 'DICOMSeriesInstanceUID', 'series123'),
+        (get_patient_dicomweb_studies_operation, 'DICOMPatientId', 'patient123'),
+    ]
+
+    @pytest.fixture
+    def stubbed(self):
+        """A real medical-imaging client with stubbed responses."""
+        client = boto3.client(
+            'medical-imaging',
+            region_name='us-east-1',
+            aws_access_key_id='testing',
+            aws_secret_access_key='testing',  # pragma: allowlist secret
+        )
+        with Stubber(client) as stubber:
+            with patch('boto3.client', return_value=client):
+                yield stubber
+
+    def add_search(self, stubber, filter_key, value, rows, token=None, next_token=None):
+        """Stub one SearchImageSets page and the request that must ask for it."""
+        response = {'imageSetsMetadataSummaries': rows}
+        if next_token:
+            response['nextToken'] = next_token
+        expected = {
+            'datastoreId': self.DATASTORE_ID,
+            'searchCriteria': {
+                'filters': [{'values': [{filter_key: value}], 'operator': 'EQUAL'}]
+            },
+            'maxResults': 50,
+        }
+        if token:
+            expected['nextToken'] = token
+        stubber.add_response('search_image_sets', response, expected)
+
+    @staticmethod
+    def found(result):
+        """Image set IDs returned by any of the three lookups."""
+        if 'primaryImageSets' in result:
+            return [s['imageSetId'] for s in result['primaryImageSets']]
+        if 'primaryImageSet' in result:
+            return [result['primaryImageSet']['imageSetId']] if result['found'] else []
+        return [s['imageSetId'] for s in result['studies']]
+
+    @pytest.mark.parametrize('lookup,filter_key,value', LOOKUPS)
+    def test_returns_primary_image_set(self, stubbed, lookup, filter_key, value):
+        """Each lookup asks for at most 50 results and keeps the primary image set."""
+        self.add_search(stubbed, filter_key, value, [self.OTHER, self.PRIMARY])
+        if lookup is get_patient_dicomweb_studies_operation:
+            stubbed.add_client_error('get_image_set_metadata', 'ResourceNotFoundException')
+
+        result = lookup(self.DATASTORE_ID, value)
+
+        assert self.found(result) == [self.PRIMARY['imageSetId']]
+        stubbed.assert_no_pending_responses()
+
+    @pytest.mark.parametrize('lookup,filter_key,value', LOOKUPS)
+    def test_primary_image_set_on_second_page(self, stubbed, lookup, filter_key, value):
+        """Each lookup follows nextToken."""
+        self.add_search(stubbed, filter_key, value, [self.OTHER], next_token='page2')
+        self.add_search(stubbed, filter_key, value, [self.PRIMARY], token='page2')
+        if lookup is get_patient_dicomweb_studies_operation:
+            stubbed.add_client_error('get_image_set_metadata', 'ResourceNotFoundException')
+
+        result = lookup(self.DATASTORE_ID, value)
+
+        assert self.found(result) == [self.PRIMARY['imageSetId']]
+        stubbed.assert_no_pending_responses()
+
+    def test_patient_dicomweb_studies_reads_gzip_metadata(self, stubbed):
+        """The study search decompresses the gzipped metadata HealthImaging returns."""
+        blob = gzip.compress(json.dumps({'Patient': {'DICOM': {'PatientName': 'X'}}}).encode())
+        self.add_search(stubbed, 'DICOMPatientId', 'patient123', [self.PRIMARY])
+        stubbed.add_response(
+            'get_image_set_metadata',
+            {
+                'imageSetMetadataBlob': StreamingBody(io.BytesIO(blob), len(blob)),
+                'contentType': 'application/json',
+                'contentEncoding': 'gzip',
+            },
+            {'datastoreId': self.DATASTORE_ID, 'imageSetId': self.PRIMARY['imageSetId']},
+        )
+
+        result = get_patient_dicomweb_studies_operation(self.DATASTORE_ID, 'patient123')
+
+        assert result['studies'][0].get('error') is None
+        assert result['studies'][0]['patientDICOM'] == {'PatientName': 'X'}
+
+    def test_patient_dicomweb_studies_returns_study_attributes(self, stubbed):
+        """``Study.DICOM`` holds the study's attributes, with StudyInstanceUID as a string."""
+        study = {'StudyInstanceUID': 'study123', 'StudyDescription': 'CT CHEST'}
+        blob = gzip.compress(json.dumps({'Study': {'DICOM': study, 'Series': {}}}).encode())
+        self.add_search(stubbed, 'DICOMPatientId', 'patient123', [self.PRIMARY])
+        stubbed.add_response(
+            'get_image_set_metadata',
+            {'imageSetMetadataBlob': StreamingBody(io.BytesIO(blob), len(blob))},
+            {'datastoreId': self.DATASTORE_ID, 'imageSetId': self.PRIMARY['imageSetId']},
+        )
+
+        result = get_patient_dicomweb_studies_operation(self.DATASTORE_ID, 'patient123')
+
+        assert result['studies'][0].get('error') is None
+        assert result['studies'][0]['studyDICOM'] == study
+
+    def test_patient_dicomweb_studies_skips_row_without_dicom_tags(self, stubbed):
+        """``DICOMTags`` is optional: a primary row without it does not abort the lookup."""
+        untagged = {'imageSetId': '3' * 32, 'version': 1, 'isPrimary': True}
+        self.add_search(stubbed, 'DICOMPatientId', 'patient123', [untagged, self.PRIMARY])
+        stubbed.add_client_error('get_image_set_metadata', 'ResourceNotFoundException')
+
+        result = get_patient_dicomweb_studies_operation(self.DATASTORE_ID, 'patient123')
+
+        assert self.found(result) == [self.PRIMARY['imageSetId']]

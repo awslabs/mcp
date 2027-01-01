@@ -88,6 +88,7 @@ def get_medical_imaging_client():
 # Constants
 DATASTORE_ID_LENGTH = 32
 MAX_SEARCH_COUNT = 100  # Maximum number of resources per search request
+SEARCH_PAGE_SIZE = 50  # Largest maxResults that SearchImageSets accepts
 
 
 def _convert_datetime_to_string(dt_obj):
@@ -99,6 +100,21 @@ def _convert_datetime_to_string(dt_obj):
         return dt_obj.isoformat()
     # If it's already a string, return as-is
     return str(dt_obj)
+
+
+def _iter_image_sets(client, datastore_id, filter_key, value):
+    """Yield every image set matching one EQUAL filter, following nextToken."""
+    kwargs: Dict[str, Any] = {
+        'datastoreId': datastore_id,
+        'searchCriteria': {'filters': [{'values': [{filter_key: value}], 'operator': 'EQUAL'}]},
+        'maxResults': SEARCH_PAGE_SIZE,
+    }
+    while True:
+        response = client.search_image_sets(**kwargs)
+        yield from response.get('imageSetsMetadataSummaries', [])
+        if not response.get('nextToken'):
+            return
+        kwargs['nextToken'] = response['nextToken']
 
 
 def create_datastore_operation(request: CreateDatastoreRequest) -> CreateDatastoreResponse:
@@ -1101,35 +1117,22 @@ def get_study_primary_image_sets_operation(
     try:
         client = get_medical_imaging_client()
 
-        # Search for all image sets for this study
-        search_response = client.search_image_sets(
-            datastoreId=datastore_id,
-            searchCriteria={
-                'filters': [
-                    {
-                        'values': [{'DICOMStudyInstanceUID': study_instance_uid}],
-                        'operator': 'EQUAL',
-                    }
-                ]
-            },
-            maxResults=MAX_SEARCH_COUNT,
-        )
-
         primary_image_sets = []
 
-        if 'imageSetsMetadataSummaries' in search_response:
-            for image_set in search_response['imageSetsMetadataSummaries']:
-                # Consider the first version as primary
-                if image_set.get('version') == '1':
-                    primary_image_sets.append(
-                        {
-                            'imageSetId': image_set['imageSetId'],
-                            'version': image_set.get('version', ''),
-                            'createdAt': image_set.get('createdAt', ''),
-                            'updatedAt': image_set.get('updatedAt', ''),
-                            'dicomTags': image_set.get('DICOMTags', {}),
-                        }
-                    )
+        # Search for all image sets for this study
+        for image_set in _iter_image_sets(
+            client, datastore_id, 'DICOMStudyInstanceUID', study_instance_uid
+        ):
+            if image_set.get('isPrimary'):
+                primary_image_sets.append(
+                    {
+                        'imageSetId': image_set['imageSetId'],
+                        'version': image_set.get('version', ''),
+                        'createdAt': image_set.get('createdAt', ''),
+                        'updatedAt': image_set.get('updatedAt', ''),
+                        'dicomTags': image_set.get('DICOMTags', {}),
+                    }
+                )
 
         return {
             'studyInstanceUID': study_instance_uid,
@@ -1218,33 +1221,21 @@ def get_series_primary_image_set_operation(
     try:
         client = get_medical_imaging_client()
 
-        response = client.search_image_sets(
-            datastoreId=datastore_id,
-            searchCriteria={
-                'filters': [
-                    {
-                        'values': [{'DICOMSeriesInstanceUID': series_instance_uid}],
-                        'operator': 'EQUAL',
-                    }
-                ]
-            },
-            maxResults=MAX_SEARCH_COUNT,
-        )
-
         primary_image_set = None
 
-        if 'imageSetsMetadataSummaries' in response:
-            # Filter for primary image sets (version 1)
-            for image_set in response['imageSetsMetadataSummaries']:
-                if image_set.get('version') == '1':
-                    primary_image_set = {
-                        'imageSetId': image_set['imageSetId'],
-                        'version': image_set.get('version', ''),
-                        'createdAt': image_set.get('createdAt', ''),
-                        'updatedAt': image_set.get('updatedAt', ''),
-                        'dicomTags': image_set.get('DICOMTags', {}),
-                    }
-                    break
+        # Filter for primary image sets
+        for image_set in _iter_image_sets(
+            client, datastore_id, 'DICOMSeriesInstanceUID', series_instance_uid
+        ):
+            if image_set.get('isPrimary'):
+                primary_image_set = {
+                    'imageSetId': image_set['imageSetId'],
+                    'version': image_set.get('version', ''),
+                    'createdAt': image_set.get('createdAt', ''),
+                    'updatedAt': image_set.get('updatedAt', ''),
+                    'dicomTags': image_set.get('DICOMTags', {}),
+                }
+                break
 
         return {
             'seriesInstanceUID': series_instance_uid,
@@ -1259,35 +1250,26 @@ def get_series_primary_image_set_operation(
 
 def get_patient_dicomweb_studies_operation(datastore_id: str, patient_id: str) -> Dict[str, Any]:
     """Retrieve DICOMweb SearchStudies level information for a given patient ID."""
+    import gzip
     import json
 
     try:
         client = get_medical_imaging_client()
 
         # Search for all image sets for this patient
-        search_response = client.search_image_sets(
-            datastoreId=datastore_id,
-            searchCriteria={
-                'filters': [{'values': [{'DICOMPatientId': patient_id}], 'operator': 'EQUAL'}]
-            },
-            maxResults=MAX_SEARCH_COUNT,
-        )
+        image_sets = list(_iter_image_sets(client, datastore_id, 'DICOMPatientId', patient_id))
 
         studies = {}
 
-        if 'imageSetsMetadataSummaries' in search_response:
+        if image_sets:
             # Filter for primary image sets only
-            primary_image_sets = [
-                img
-                for img in search_response['imageSetsMetadataSummaries']
-                if img.get('version') == '1'
-            ]
+            primary_image_sets = [img for img in image_sets if img.get('isPrimary')]
 
             # Get unique study UIDs
             study_uids = {
-                img['DICOMTags'].get('DICOMStudyInstanceUID')
+                img.get('DICOMTags', {}).get('DICOMStudyInstanceUID')
                 for img in primary_image_sets
-                if img['DICOMTags'].get('DICOMStudyInstanceUID')
+                if img.get('DICOMTags', {}).get('DICOMStudyInstanceUID')
             }
 
             for study_uid in study_uids:
@@ -1295,7 +1277,7 @@ def get_patient_dicomweb_studies_operation(datastore_id: str, patient_id: str) -
                 study_image_set = next(
                     img
                     for img in primary_image_sets
-                    if img['DICOMTags'].get('DICOMStudyInstanceUID') == study_uid
+                    if img.get('DICOMTags', {}).get('DICOMStudyInstanceUID') == study_uid
                 )
 
                 try:
@@ -1315,21 +1297,18 @@ def get_patient_dicomweb_studies_operation(datastore_id: str, patient_id: str) -
                     else:
                         metadata_bytes = str(metadata_blob).encode('utf-8')
 
+                    # HealthImaging returns the metadata gzip-compressed
+                    if metadata_bytes[:2] == b'\x1f\x8b':
+                        metadata_bytes = gzip.decompress(metadata_bytes)
+
                     # Parse the metadata JSON
                     metadata = json.loads(metadata_bytes.decode('utf-8'))
 
                     # Extract Patient and Study level DICOM attributes
                     patient_dicom = metadata.get('Patient', {}).get('DICOM', {})
-                    study_dicom = {}
-
-                    # Extract study information from the metadata structure
-                    if 'Study' in metadata and 'DICOM' in metadata['Study']:
-                        study_data = metadata['Study']['DICOM']
-                        if 'StudyInstanceUID' in study_data:
-                            for uid, study_info in study_data['StudyInstanceUID'].items():
-                                if uid == study_uid:
-                                    study_dicom = study_info.get('DICOM', {})
-                                    break
+                    # Inferred from AWS's docs, which show no sample of this field: Study.DICOM maps
+                    # attribute names, StudyInstanceUID included, to values
+                    study_dicom = metadata.get('Study', {}).get('DICOM', {})
 
                     studies[study_uid] = {
                         'studyInstanceUID': study_uid,
