@@ -1645,9 +1645,9 @@ class CloudWatchMetricsTools:
         - label_name="@aws.tag.Environment" → list all Environment tag values
         """
         try:
-            params: Dict[str, str] = {}
+            params: Dict[str, Union[str, List[str]]] = {}
             if match:
-                params['match[]'] = match[0] if len(match) == 1 else ','.join(match)
+                params['match[]'] = match
             if start:
                 params['start'] = start
             if end:
@@ -1709,7 +1709,7 @@ class CloudWatchMetricsTools:
             match: ['{"@instrumentation.@name"="cloudwatch.aws/ec2"}']
         """
         try:
-            params: Dict[str, str] = {'match[]': match[0] if len(match) == 1 else ','.join(match)}
+            params: Dict[str, Union[str, List[str]]] = {'match[]': match or ''}
             if start:
                 params['start'] = start
             if end:
@@ -1773,9 +1773,9 @@ class CloudWatchMetricsTools:
         Limits: max 10,000 labels returned per request.
         """
         try:
-            params: Dict[str, str] = {}
+            params: Dict[str, Union[str, List[str]]] = {}
             if match:
-                params['match[]'] = match[0] if len(match) == 1 else ','.join(match)
+                params['match[]'] = match
             if start:
                 params['start'] = start
             if end:

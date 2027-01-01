@@ -25,8 +25,8 @@ from botocore.loaders import create_loader
 from botocore.regions import EndpointResolver
 from loguru import logger
 from os import getenv
-from typing import Any, Dict, Optional
-from urllib.parse import urlsplit
+from typing import Any, List, Mapping, Optional, Union
+from urllib.parse import quote, urlencode, urlsplit
 
 
 SERVICE_NAME = 'monitoring'
@@ -128,7 +128,7 @@ class PromQLClient:
     @staticmethod
     def make_request(
         endpoint: str,
-        params: Optional[Dict[str, str]] = None,
+        params: Optional[Mapping[str, Union[str, List[str]]]] = None,
         region: Optional[str] = None,
         profile_name: Optional[str] = None,
     ) -> Any:
@@ -172,19 +172,17 @@ class PromQLClient:
                 if not credentials:
                     raise ValueError('AWS credentials not found')
 
-                # Build and sign the request
-                aws_request = AWSRequest(method='GET', url=url, params=params or {})
-                SigV4Auth(credentials, SERVICE_NAME, region).add_auth(aws_request)
-
-                # Send via requests
-                headers = dict(aws_request.headers)
-                headers['User-Agent'] = requests.utils.default_user_agent() + ' ' + USER_AGENT
+                # Sign the same encoded URL that requests will send.
+                query = urlencode(params or {}, doseq=True, quote_via=quote)
                 prepared = requests.Request(
-                    method='GET',
-                    url=aws_request.url,
-                    headers=headers,
-                    params=params or {},
+                    method='GET', url=f'{url}?{query}' if query else url
                 ).prepare()
+                aws_request = AWSRequest(method='GET', url=prepared.url)
+                SigV4Auth(credentials, SERVICE_NAME, region).add_auth(aws_request)
+                prepared.headers.update(dict(aws_request.headers))
+                prepared.headers['User-Agent'] = (
+                    requests.utils.default_user_agent() + ' ' + USER_AGENT
+                )
 
                 with requests.Session() as req_session:
                     logger.debug(
