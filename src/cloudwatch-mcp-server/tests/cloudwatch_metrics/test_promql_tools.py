@@ -361,13 +361,22 @@ class TestPromQLToolsRegionGuard:
         ctx.error.assert_awaited()
 
 
-@pytest.mark.parametrize('method', ['series', 'labels', 'label_values'])
+SELECTORS = [
+    'metric{label="a,b"}',
+    'other{job=~"api|worker"}',
+    'unicode{label="雪 +&%/?#"}',
+]
+
+
 @pytest.mark.parametrize(
-    'selectors',
+    ('method', 'selectors'),
     [
-        ['metric{label="a,b"}', 'other{job=~"api|worker"}', 'unicode{label="雪 +&%/?#"}'],
-        ['metric{label="a,b"}'],
-        None,
+        ('series', SELECTORS),
+        ('labels', SELECTORS),
+        ('label_values', SELECTORS),
+        ('series', SELECTORS[:1]),
+        ('labels', None),
+        ('label_values', None),
     ],
 )
 async def test_selector_requests_are_signed_and_transmitted(
@@ -379,9 +388,6 @@ async def test_selector_requests_are_signed_and_transmitted(
     from botocore.credentials import Credentials
     from datetime import datetime
     from urllib.parse import parse_qs, urlsplit
-
-    if method == 'series' and selectors is None:
-        pytest.skip('series requires selectors')
 
     monkeypatch.setenv('AWS_ACCESS_KEY_ID', 'offline-access-key')
     monkeypatch.setenv('AWS_SECRET_ACCESS_KEY', 'offline-secret-key')
