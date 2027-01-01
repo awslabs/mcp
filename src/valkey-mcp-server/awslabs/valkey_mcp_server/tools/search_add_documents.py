@@ -21,6 +21,7 @@ import logging
 from awslabs.valkey_mcp_server.common.connection import get_client
 from awslabs.valkey_mcp_server.common.server import mcp
 from awslabs.valkey_mcp_server.common.utils import (
+    EmbeddingError,
     index_exists,
     pack_embedding,
     readonly_guard,
@@ -131,7 +132,12 @@ async def add_documents(
     errors = 0
     actual_dims = embedding_dimensions
     index_checked = False
-    provider = _get_provider() if embedding_field and text_fields else None
+    provider = None
+    if embedding_field and text_fields:
+        try:
+            provider = _get_provider()
+        except ValueError as e:
+            raise EmbeddingError(str(e)) from e
 
     for doc in documents:
         doc_id = doc.get(id_field)

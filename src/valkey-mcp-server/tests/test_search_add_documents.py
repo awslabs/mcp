@@ -83,6 +83,20 @@ class TestAddDocumentsPlain:
 
 
 class TestAddDocumentsWithEmbeddings:
+    async def test_provider_not_configured(self, mock_client):
+        """A provider that cannot be created is named in the error, and nothing is stored."""
+        with patch(
+            f'{MODULE}._get_provider', side_effect=ValueError('OPENAI_API_KEY is required')
+        ):
+            result = await add_documents(
+                index_name='idx',
+                documents=[{'id': '1', 'title': 'a'}],
+                embedding_field='embedding',
+                text_fields=['title'],
+            )
+        assert result == {'status': 'error', 'reason': 'OPENAI_API_KEY is required'}
+        mock_client.hset.assert_not_called()
+
     async def test_embedding_generation(self, mock_client, mock_provider):
         with (
             patch(f'{MODULE}._get_provider', return_value=mock_provider),

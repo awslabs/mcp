@@ -305,6 +305,18 @@ class TestToolErrorsDecorator:
         result = await failing()
         assert result == {'status': 'error', 'reason': 'connection lost'}
 
+    async def test_catches_closing_error(self):
+        """The error of a server that cannot be reached is a ClosingError, not a RequestError."""
+        from awslabs.valkey_mcp_server.common.utils import tool_errors
+        from glide_shared.exceptions import ClosingError
+
+        @tool_errors
+        async def failing():
+            raise ClosingError('Connection refused')
+
+        result = await failing()
+        assert result == {'status': 'error', 'reason': 'Connection refused'}
+
     async def test_passes_through_success(self):
         from awslabs.valkey_mcp_server.common.utils import tool_errors
 

@@ -21,6 +21,7 @@ import struct
 from awslabs.valkey_mcp_server.common.connection import GlideClientType, get_client
 from awslabs.valkey_mcp_server.common.server import mcp
 from awslabs.valkey_mcp_server.common.utils import (
+    EmbeddingError,
     pack_embedding,
     tool_errors,
 )
@@ -184,6 +185,15 @@ def _build_text_query(query_text: str, filt: str | None) -> str:
     return query_text
 
 
+async def _embed(query_text: str) -> bytes:
+    """Embed the query text and pack the vector for FT.SEARCH."""
+    try:
+        emb = await get_provider().generate_embedding(query_text)
+    except Exception as e:  # each provider has its own exceptions (boto3, httpx, openai)
+        raise EmbeddingError(f'Could not generate an embedding for the query: {e}') from e
+    return pack_embedding(emb)
+
+
 async def _semantic(
     client: GlideClientType,
     index_name: str,
@@ -194,9 +204,7 @@ async def _semantic(
     offset: int,
     limit: int,
 ) -> dict[str, Any]:
-    provider = get_provider()
-    emb = await provider.generate_embedding(query_text)
-    blob = pack_embedding(emb)
+    blob = await _embed(query_text)
     f = filt or '*'
     query = f'{f}=>[KNN {limit} @{vector_field} $vector AS score]'
     results = await ft.search(
@@ -273,9 +281,7 @@ async def _hybrid(
     limit: int,
     weight: float,
 ) -> dict[str, Any]:
-    provider = get_provider()
-    emb = await provider.generate_embedding(query_text)
-    blob = pack_embedding(emb)
+    blob = await _embed(query_text)
     tf = _build_text_query(query_text, filt)
     query = f'{tf}=>[KNN {limit} @{vector_field} $vector AS score]'
     results = await ft.search(
