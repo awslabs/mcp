@@ -912,10 +912,39 @@ class TestExtractTableDataEdgeCases:
         result = parse_html_tables(html, 'Sec')
         assert result is not None
         assert result['columns'] == ['Name', 'Value']
-        # First row is headers re-parsed as data (no thead/tbody split)
-        assert result['rows'][0] == {'Name': 'Name', 'Value': 'Value'}
-        assert result['rows'][1] == {'Name': 'foo', 'Value': '100'}
-        assert result['rows'][2] == {'Name': 'bar', 'Value': '200'}
+        assert result['rows'] == [{'Name': 'foo', 'Value': '100'}, {'Name': 'bar', 'Value': '200'}]
+
+    def test_header_outside_tbody_preserves_first_data_row(self):
+        """Skip only the inferred header, even when a data row has the same text."""
+        html = """<h2>Sec</h2><table>
+        <tr><th>Name</th><th>Value</th></tr>
+        <tbody><tr><td>Name</td><td>Value</td></tr></tbody>
+        </table>"""
+        result = parse_html_tables(html, 'Sec')
+        assert result is not None
+        assert result['rows'] == [{'Name': 'Name', 'Value': 'Value'}]
+
+    def test_table_without_thead_or_tbody(self):
+        """The first row supplies column names, not a search result."""
+        html = """<h2>Sec</h2><table>
+        <tr><th>Service</th><th>Region</th></tr>
+        <tr><td>S3</td><td>us-east-1</td></tr>
+        </table>"""
+        result = parse_html_tables(html, 'Sec')
+        assert result is not None
+        assert result['rows'] == [{'Service': 'S3', 'Region': 'us-east-1'}]
+        assert filter_table_rows(result['rows'], 'Region') == []
+
+    def test_first_row_with_only_data_cells_is_preserved(self):
+        """A table with no explicit headings must not lose the first record."""
+        html = """<h2>Sec</h2><table>
+        <tr><td>S3</td><td>us-east-1</td></tr>
+        <tr><td>EC2</td><td>us-west-2</td></tr>
+        </table>"""
+        result = parse_html_tables(html, 'Sec')
+        assert result is not None
+        assert list(result['rows'][0].values()) == ['S3', 'us-east-1']
+        assert len(result['rows']) == 2
 
     def test_table_with_no_headers(self):
         """Table with no parseable headers returns error."""
