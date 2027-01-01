@@ -930,7 +930,14 @@ class TestSupportClient:
         )
 
         # Verify
-        mock_run_in_executor.assert_called_once()
+        mock_run_in_executor.assert_called_once_with(
+            mock_client.describe_communications,
+            caseId='test-case-id',
+            afterTime='2023-01-01T00:00:00Z',
+            beforeTime='2023-01-31T23:59:59Z',
+            maxResults=10,
+            nextToken='test-token',
+        )
         assert 'communications' in result
         assert len(result['communications']) == 1
         assert result['communications'][0]['caseId'] == 'test-case-id'
