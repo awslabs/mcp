@@ -158,7 +158,9 @@ def execute_awscli_customization(
     args = split_cli_command(cli_command)[1:]
 
     # Identify if a profile was passed in already and insert the defined one otherwise
-    if AWS_API_MCP_PROFILE_NAME and not any(elem == '--profile' for elem in args):
+    if AWS_API_MCP_PROFILE_NAME and not any(
+        elem == '--profile' or elem.startswith('--profile=') for elem in args
+    ):
         args.extend(['--profile', AWS_API_MCP_PROFILE_NAME])
 
     try:
@@ -288,10 +290,10 @@ def _to_context(context: dict[str, Any] | None) -> ContextAPIModel | None:
 
 def expand_regions_if_needed(cli_command: str) -> list[str]:
     """Expand `--region *` wildcard with available regions."""
-    region_wildcard = re.compile(r'--region\s+\*(?=\s|$)')
+    region_wildcard = re.compile(r'--region(?:\s+|=)\*(?=\s|$)')
     if not region_wildcard.search(cli_command):
         return [cli_command]
-    match = re.search(r'--profile\s+(?!--)(\S+)', cli_command)
+    match = re.search(r'--profile(?:\s+(?!--)|=)(\S+)', cli_command)
     profile_name = match.group(1) if match else AWS_API_MCP_PROFILE_NAME
     active_regions = get_active_regions(profile_name)
     return [region_wildcard.sub(f'--region {region}', cli_command) for region in active_regions]
