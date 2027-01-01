@@ -325,6 +325,7 @@ def _extract_table_data(table: Tag) -> Optional[dict]:
     Preserves links as markdown: text with <a href> becomes [text](url).
     """
     headers: list[str] = []
+    header_row = None
     thead = table.find('thead')
     if thead and isinstance(thead, Tag):
         header_rows = [tr for tr in thead.find_all('tr') if isinstance(tr, Tag)]
@@ -342,6 +343,10 @@ def _extract_table_data(table: Tag) -> Optional[dict]:
     else:
         first_row = table.find('tr')
         if first_row and isinstance(first_row, Tag):
+            # A row of column headings can also appear inside tbody or directly in the table.
+            # Keep the first row of data-only tables, which may have no header at all.
+            if first_row.find('th') and not first_row.find('td'):
+                header_row = first_row
             for cell in first_row.find_all(['th', 'td']):
                 if not isinstance(cell, Tag):
                     continue
@@ -369,7 +374,7 @@ def _extract_table_data(table: Tag) -> Optional[dict]:
         all_trs.extend(
             tr
             for tr in tbody.find_all('tr')
-            if isinstance(tr, Tag) and tr.find_parent('thead') is None
+            if isinstance(tr, Tag) and tr is not header_row and tr.find_parent('thead') is None
         )
 
     for tr in all_trs:
