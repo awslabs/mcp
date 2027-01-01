@@ -64,7 +64,7 @@ For global configuration, edit `~/.kiro/settings/mcp.json`. For project-specific
 ## Available Tools
 
 - `read_document`: Extract content from various document formats by specifying file_path and file_type ('pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt'). Legacy binary `.doc` and `.ppt` files are converted with [LibreOffice](https://www.libreoffice.org/) first, so reading them requires LibreOffice. Each conversion runs headless on a private copy of the file, with a throwaway LibreOffice profile that has macros and link updates turned off; set `DISABLE_LEGACY_OFFICE_CONVERSION` to turn it off
-- `read_image`: Load image files for LLM viewing and analysis
+- `read_image`: Load image files for LLM viewing and analysis. BMP and TIFF files are converted to PNG, because models such as Claude accept only PNG, JPEG, GIF and WEBP. A TIFF with several pages, or with signed, 32-bit or floating-point pixels, returns an error
 - `extract_slides_as_images`: Extract slides/pages as individual PNG images from PPTX, PPT, or PDF files. Requires [LibreOffice](https://www.libreoffice.org/) (for PPTX/PPT) and [poppler-utils](https://poppler.freedesktop.org/) (for PDF-to-image rendering)
 
 ## Environment Variables

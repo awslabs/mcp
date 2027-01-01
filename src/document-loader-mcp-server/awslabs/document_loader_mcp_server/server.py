@@ -16,6 +16,7 @@
 import asyncio
 import contextlib
 import functools
+import io
 import ntpath
 import os
 import pdfplumber
@@ -36,6 +37,7 @@ from markitdown import MarkItDown
 from pathlib import Path
 from pdf2image import convert_from_path
 from pdfminer.pdfdocument import PDFPasswordIncorrect
+from PIL import Image as PILImage
 from pydantic import BaseModel, Field
 from typing import Any, BinaryIO, Callable, Iterator, List, Optional, TypeVar
 
@@ -173,6 +175,11 @@ IMAGE_EXTENSIONS = {
     '.tif',
     '.webp',
 }
+# Models such as Claude accept PNG, JPEG, GIF and WEBP images, but not these, so
+# read_image converts them to PNG.
+CONVERT_TO_PNG_EXTENSIONS = {'.bmp', '.tiff', '.tif'}
+# Color modes that a PNG file can store. Others, such as CMYK, become RGB first.
+PNG_MODES = {'1', 'L', 'LA', 'I;16', 'I;16B', 'P', 'RGB', 'RGBA'}
 ALLOWED_EXTENSIONS = {
     '.pdf',
     '.docx',
@@ -426,9 +433,34 @@ def _convert_document_sync(file_path: str, cancel: Optional[_CancelToken] = None
 
 
 def _load_image_sync(file_path: str, cancel: Optional[_CancelToken] = None) -> Image:
-    """Synchronous image loading for thread pool execution."""
+    """Synchronous image loading for thread pool execution.
+
+    BMP and TIFF files are returned as PNG. The other formats are returned unchanged.
+    """
     _check_cancelled(cancel)
-    return Image(path=file_path)
+    if Path(file_path).suffix.lower() not in CONVERT_TO_PNG_EXTENSIONS:
+        return Image(path=file_path)
+
+    with PILImage.open(file_path, formats=['BMP', 'TIFF']) as source:
+        page_count = getattr(source, 'n_frames', 1)
+        if page_count > 1:
+            raise ValueError(
+                f'the TIFF file has {page_count} pages, and read_image returns one image. '
+                'Save the pages as a PDF and use extract_slides_as_images.'
+            )
+        if source.mode in ('I', 'F'):
+            raise ValueError(
+                'the TIFF file has signed, 32-bit or floating-point pixels, which PNG cannot '
+                'store. Save it as 8-bit or unsigned 16-bit.'
+            )
+        image = source
+        if image.mode not in PNG_MODES:
+            image = image.convert('RGB')
+            # The color profile describes the original mode, not RGB
+            image.info.pop('icc_profile', None)
+        png = io.BytesIO()
+        image.save(png, format='PNG')
+    return Image(data=png.getvalue(), format='png')
 
 
 def _is_within_base_directory(resolved_path: Path) -> bool:

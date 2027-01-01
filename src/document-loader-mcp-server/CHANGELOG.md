@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `read_image` now returns BMP and TIFF files as PNG. It used to pass them on as
+  `image/bmp` and `image/tiff`, which models such as Claude and the Amazon
+  Bedrock Converse API do not accept, so the image could not be viewed. A TIFF
+  with several pages, or with signed, 32-bit or floating-point pixels, now
+  returns an error that says so.
 - `read_document` now reads legacy binary Word (`.doc`) and PowerPoint (`.ppt`)
   files. markitdown has no reader for them, so every such file failed with
   "No converter attempted a conversion". They are now converted to DOCX or PPTX
