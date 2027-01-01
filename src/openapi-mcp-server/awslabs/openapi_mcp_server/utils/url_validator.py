@@ -67,8 +67,14 @@ async def validate_url_for_spec(
     if not parsed.netloc:
         raise SSRFError('URL must have a host')
 
-    hostname = parsed.hostname or parsed.netloc
-    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    try:
+        hostname = parsed.hostname or parsed.netloc
+        # Accessing .port raises ValueError for a non-numeric or out-of-range
+        # port (e.g. https://example.com:99999/spec.json); surface that as an
+        # SSRFError like every other malformed-URL failure above.
+        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    except ValueError as e:
+        raise SSRFError(f'Invalid URL: {e}') from e
 
     try:
         resolved_ips = await resolve_hostname(hostname, port)
