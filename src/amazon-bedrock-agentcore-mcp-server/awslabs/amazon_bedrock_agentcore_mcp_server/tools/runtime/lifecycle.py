@@ -30,6 +30,23 @@ from pydantic import Field
 from typing import Annotated, Callable, Optional, Union
 
 
+_PRESERVED_UPDATE_FIELDS = (
+    'description',
+    'authorizerConfiguration',
+    'requestHeaderConfiguration',
+    'protocolConfiguration',
+    'lifecycleConfiguration',
+    'hooksConfiguration',
+    'metadataConfiguration',
+    'environmentVariables',
+    'filesystemConfigurations',
+    'capacityProviderConfiguration',
+    'platformVersion',
+    'allowedPorts',
+    'resourceConfigurations',
+)
+
+
 class LifecycleTools:
     """Tools for managing AgentCore Runtime lifecycle."""
 
@@ -266,8 +283,14 @@ class LifecycleTools:
         agent_runtime_id: Annotated[str, Field(description='Runtime ID to update.')],
         role_arn: Annotated[str, Field(description='IAM execution role ARN.')],
         network_mode: Annotated[
-            str, Field(description='Network mode: "PUBLIC" or "VPC".')
-        ] = 'PUBLIC',
+            Optional[str],
+            Field(
+                description=(
+                    'Network mode: "PUBLIC" or "VPC". Omit to preserve current network '
+                    'configuration.'
+                )
+            ),
+        ] = None,
         container_uri: Annotated[
             Optional[str], Field(description='Updated ECR container URI.')
         ] = None,
@@ -301,6 +324,9 @@ class LifecycleTools:
         ] = None,
     ) -> Union[UpdateRuntimeResponse, ErrorResponse]:
         """Update an AgentCore Runtime, creating a new immutable version.
+
+        UpdateAgentRuntime is a full replace, so the current configuration is
+        fetched first and preserved for any omitted parameters.
 
         The DEFAULT endpoint automatically points to the new version.
         Custom endpoints must be updated separately.
@@ -336,33 +362,61 @@ class LifecycleTools:
                     message=('Provide either container_uri or code_s3_bucket + code_s3_prefix.'),
                 )
 
-            net_cfg: dict = {'networkMode': network_mode}
-            if network_mode == 'VPC':
-                mode_cfg: dict = {}
-                if subnets is not None:
-                    mode_cfg['subnets'] = [s.strip() for s in subnets.split(',') if s.strip()]
-                if security_groups is not None:
-                    mode_cfg['securityGroups'] = [
-                        s.strip() for s in security_groups.split(',') if s.strip()
-                    ]
-                net_cfg['networkModeConfig'] = mode_cfg
+            # UpdateAgentRuntime performs a full replace; fetch current config so
+            # omitted optional fields are not cleared.
+            current = client.get_agent_runtime(agentRuntimeId=agent_runtime_id)
 
             kwargs: dict = {
                 'agentRuntimeId': agent_runtime_id,
                 'agentRuntimeArtifact': artifact,
-                'networkConfiguration': net_cfg,
                 'roleArn': role_arn,
             }
+            for field in _PRESERVED_UPDATE_FIELDS:
+                if field in current and current[field] is not None:
+                    kwargs[field] = current[field]
+
+            existing_net = current.get('networkConfiguration')
+            if network_mode is not None:
+                net_cfg: dict = {'networkMode': network_mode}
+                if network_mode == 'VPC':
+                    mode_cfg: dict = (
+                        dict(existing_net.get('networkModeConfig', {}))
+                        if existing_net and existing_net.get('networkMode') == 'VPC'
+                        else {}
+                    )
+                    if subnets is not None:
+                        mode_cfg['subnets'] = [s.strip() for s in subnets.split(',') if s.strip()]
+                    if security_groups is not None:
+                        mode_cfg['securityGroups'] = [
+                            s.strip() for s in security_groups.split(',') if s.strip()
+                        ]
+                    net_cfg['networkModeConfig'] = mode_cfg
+                kwargs['networkConfiguration'] = net_cfg
+            elif existing_net is not None:
+                net_cfg = dict(existing_net)
+                if net_cfg.get('networkMode') == 'VPC' and (
+                    subnets is not None or security_groups is not None
+                ):
+                    mode_cfg = dict(net_cfg.get('networkModeConfig', {}))
+                    if subnets is not None:
+                        mode_cfg['subnets'] = [s.strip() for s in subnets.split(',') if s.strip()]
+                    if security_groups is not None:
+                        mode_cfg['securityGroups'] = [
+                            s.strip() for s in security_groups.split(',') if s.strip()
+                        ]
+                    net_cfg['networkModeConfig'] = mode_cfg
+                kwargs['networkConfiguration'] = net_cfg
+
             if description is not None:
                 kwargs['description'] = description
             if server_protocol is not None:
                 kwargs['protocolConfiguration'] = {'serverProtocol': server_protocol}
-            lc: dict = {}
-            if idle_timeout is not None:
-                lc['idleRuntimeSessionTimeout'] = idle_timeout
-            if max_lifetime is not None:
-                lc['maxLifetime'] = max_lifetime
-            if lc:
+            if idle_timeout is not None or max_lifetime is not None:
+                lc = dict(current.get('lifecycleConfiguration') or {})
+                if idle_timeout is not None:
+                    lc['idleRuntimeSessionTimeout'] = idle_timeout
+                if max_lifetime is not None:
+                    lc['maxLifetime'] = max_lifetime
                 kwargs['lifecycleConfiguration'] = lc
 
             r = client.update_agent_runtime(**kwargs)
