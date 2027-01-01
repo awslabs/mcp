@@ -36,6 +36,7 @@ class TestMemcachedConnectionManager(unittest.TestCase):
             timeout=1.0,
             connect_timeout=5.0,
             no_delay=True,
+            default_noreply=False,
         )
 
         # Verify RetryingClient constructor called with default values
@@ -72,6 +73,7 @@ class TestMemcachedConnectionManager(unittest.TestCase):
                 timeout=2.0,
                 connect_timeout=10.0,
                 no_delay=True,
+                default_noreply=False,
             )
 
             # Verify RetryingClient constructor called with custom values
@@ -147,6 +149,7 @@ class TestMemcachedConnectionManager(unittest.TestCase):
                 timeout=1.0,
                 connect_timeout=5.0,
                 no_delay=True,
+                default_noreply=False,
                 tls_context=mock_context,
             )
 
@@ -180,6 +183,7 @@ class TestMemcachedConnectionManager(unittest.TestCase):
                 timeout=1.0,
                 connect_timeout=5.0,
                 no_delay=True,
+                default_noreply=False,
                 tls_context=mock_context,
             )
 
@@ -207,6 +211,7 @@ class TestMemcachedConnectionManager(unittest.TestCase):
                 timeout=1.0,
                 connect_timeout=5.0,
                 no_delay=True,
+                default_noreply=False,
                 tls_context=mock_context,
             )
 
