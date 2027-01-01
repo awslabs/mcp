@@ -300,14 +300,65 @@ SECURITY_SENSITIVE_VARS = {
 # unusual query in write mode, not a security leak. Closing this would
 # require sqlparse tokenisation to distinguish statement-level SET from
 # UPDATE's SET clause; deemed not worth the complexity at this time.
+_SECURITY_SENSITIVE_VAR_PREFIX = (
+    r'(?:(?:session|local|global|persist|persist_only)\s+)?'
+    r'(?:@@(?:session\.|local\.|global\.|persist\.|persist_only\.)?)?'
+    r'(' + '|'.join(re.escape(v) for v in SECURITY_SENSITIVE_VARS) + r')\b'
+)
 SECURITY_SENSITIVE_VAR_PATTERN = re.compile(
     r'\bset\b\s+'
     r'(?:.{0,500}?,\s*)?'  # optionally skip preceding assignments in the same SET
-    r'(?:(?:session|local|global)\s+)?'
-    r'(?:@@(?:session\.|local\.|global\.)?)?'
-    r'(' + '|'.join(re.escape(v) for v in SECURITY_SENSITIVE_VARS) + r')\b',
+    + _SECURITY_SENSITIVE_VAR_PREFIX,
     re.IGNORECASE | re.DOTALL,
 )
+_SET_KEYWORD_PATTERN = re.compile(r'\bset\b\s+', re.IGNORECASE)
+_SECURITY_SENSITIVE_ASSIGNMENT_PATTERN = re.compile(
+    r'^\s*' + _SECURITY_SENSITIVE_VAR_PREFIX,
+    re.IGNORECASE,
+)
+
+
+def _find_security_sensitive_set_var(sql: str) -> str | None:
+    """Return the matched security-sensitive variable name in any SET assignment."""
+    direct = SECURITY_SENSITIVE_VAR_PATTERN.search(sql)
+    if direct:
+        return direct.group(1)
+    n = len(sql)
+    for set_match in _SET_KEYWORD_PATTERN.finditer(sql):
+        i = set_match.end()
+        quote: str | None = None
+        depth = 0
+        seg_start = i
+        while i < n:
+            ch = sql[i]
+            if quote is not None:
+                if ch == '\\' and quote != '`' and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == quote:
+                    if i + 1 < n and sql[i + 1] == quote:
+                        i += 2
+                        continue
+                    quote = None
+            else:
+                if ch in ("'", '"', '`'):
+                    quote = ch
+                elif ch == '(':
+                    depth += 1
+                elif ch == ')' and depth > 0:
+                    depth -= 1
+                elif ch == ';' and depth == 0:
+                    break
+                elif ch == ',' and depth == 0:
+                    m = _SECURITY_SENSITIVE_ASSIGNMENT_PATTERN.match(sql[seg_start:i])
+                    if m:
+                        return m.group(1)
+                    seg_start = i + 1
+            i += 1
+        m = _SECURITY_SENSITIVE_ASSIGNMENT_PATTERN.match(sql[seg_start:i])
+        if m:
+            return m.group(1)
+    return None
 
 
 def _strip_mysql_hash_comments(sql: str) -> str:
@@ -489,13 +540,13 @@ def check_sql_injection_risk(sql: str) -> list[dict]:
     # controls (binlog, FK checks, uniqueness) for the rest of the
     # session, so an LLM should never be able to flip them — even when
     # the operator has explicitly enabled writes.
-    var_match = SECURITY_SENSITIVE_VAR_PATTERN.search(sql_for_check)
-    if var_match:
+    matched_var = _find_security_sensitive_set_var(sql_for_check)
+    if matched_var:
         issues.append(
             {
                 'type': 'sql',
                 'message': (
-                    f'Security-sensitive SET rejected: {var_match.group(1)}. '
+                    f'Security-sensitive SET rejected: {matched_var}. '
                     'Changing this session setting disables an integrity or '
                     'security control (binary logging / referential integrity / '
                     'uniqueness) and is blocked regardless of read/write mode.'
