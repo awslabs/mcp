@@ -87,6 +87,15 @@ class TestJsonSet:
         await json_set(key='k', value='hello')
         mock_client.expire.assert_not_called()
 
+    @pytest.mark.parametrize('ttl', [0, -1])
+    async def test_set_with_non_positive_ttl(self, mock_client, ttl):
+        """EXPIRE with zero or less deletes the key, so nothing may be sent."""
+        result = await json_set(key='k', value='hello', ttl=ttl)
+        assert result['status'] == 'error'
+        assert f'got {ttl}' in result['reason']
+        mock_client.custom_command.assert_not_called()
+        mock_client.expire.assert_not_called()
+
     async def test_set_readonly(self):
         with patch('awslabs.valkey_mcp_server.context.Context') as mock_ctx:
             mock_ctx.readonly_mode.return_value = True
