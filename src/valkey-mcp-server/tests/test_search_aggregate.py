@@ -163,3 +163,18 @@ class TestAggregate:
             )
             call_kwargs = mock_ft.aggregate.call_args.kwargs
             assert call_kwargs['options'].loadAll is True
+
+    @pytest.mark.parametrize(
+        'row',
+        [
+            {b'title': b'red shoe', b'embedding': b'\x00\x00\x80?', b'price': b'50'},
+            [b'title', b'red shoe', b'embedding', b'\x00\x00\x80?', b'price', b'50'],
+        ],
+        ids=['dict', 'flat list'],
+    )
+    async def test_binary_field_is_left_out(self, mock_client, row):
+        """All fields are loaded, so the rows of an index with vectors hold packed embeddings."""
+        with patch(f'{MODULE}.ft.aggregate', AsyncMock(return_value=[row])):
+            result = await aggregate(index_name='idx', query='@price:[0 inf]')
+        assert result['status'] == 'success'
+        assert result['results'] == [{'title': 'red shoe', 'price': '50'}]

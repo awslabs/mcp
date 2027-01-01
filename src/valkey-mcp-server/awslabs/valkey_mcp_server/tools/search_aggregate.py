@@ -108,6 +108,15 @@ def _build_clause(stage: dict[str, Any]) -> FtAggregateClause:
     raise ValueError(f"Unknown stage type '{stype}'. Must be: {VALID_STAGE_TYPES}")
 
 
+def _add_field(row: dict[str, Any], key: Any, value: Any) -> None:
+    """Add a decoded field to a row. Binary values, such as packed embeddings, are left out."""
+    name = key.decode() if isinstance(key, bytes) else str(key)
+    try:
+        row[name] = value.decode() if isinstance(value, bytes) else value
+    except UnicodeDecodeError:
+        logger.debug('aggregate: field %s is not text, skipped', name)
+
+
 def _decode_aggregate_response(raw: Any) -> list[dict[str, Any]]:
     """Decode ft.aggregate response into list of dicts.
 
@@ -122,16 +131,12 @@ def _decode_aggregate_response(raw: Any) -> list[dict[str, Any]]:
         if isinstance(row, dict):
             d: dict[str, Any] = {}
             for k, v in row.items():
-                str_k = k.decode() if isinstance(k, bytes) else str(k)
-                str_v = v.decode() if isinstance(v, bytes) else v
-                d[str_k] = str_v
+                _add_field(d, k, v)
             rows.append(d)
         elif isinstance(row, list):
             d = {}
             for i in range(0, len(row) - 1, 2):
-                k = row[i].decode() if isinstance(row[i], bytes) else str(row[i])
-                v = row[i + 1]
-                d[k] = v.decode() if isinstance(v, bytes) else v
+                _add_field(d, row[i], row[i + 1])
             rows.append(d)
     return rows
 
