@@ -115,6 +115,7 @@ async def add_documents(
 
     Returns:
         Dict with "status", "added" count, "errors" count, and provider info.
+        Dimension mismatches include per-document expected and actual dimensions.
     """
     if embedding_field and not text_fields:
         return {
@@ -129,6 +130,7 @@ async def add_documents(
     client = await get_client()
     added = 0
     errors = 0
+    dimension_errors: list[dict[str, Any]] = []
     actual_dims = embedding_dimensions
     index_checked = False
     provider = _get_provider() if embedding_field and text_fields else None
@@ -155,6 +157,16 @@ async def add_documents(
                     raise ValueError('Embedding provider not configured')
                 embedding = await provider.generate_embedding(text)
 
+                if actual_dims is not None and len(embedding) != actual_dims:
+                    dimension_errors.append(
+                        {'id': doc_id, 'expected': actual_dims, 'actual': len(embedding)}
+                    )
+                    raise ValueError(
+                        f'Embedding dimensions mismatch: expected {actual_dims}, got {len(embedding)}'
+                    )
+                if not embedding:
+                    raise ValueError('Embedding is empty')
+                packed_embedding = pack_embedding(embedding)
                 if actual_dims is None:
                     actual_dims = len(embedding)
                 if not index_checked:
@@ -164,7 +176,7 @@ async def add_documents(
                         )
                     index_checked = True
 
-                mapping[embedding_field] = pack_embedding(embedding)
+                mapping[embedding_field] = packed_embedding
 
             await client.hset(f'{prefix}{doc_id}', mapping)
             added += 1
@@ -182,4 +194,6 @@ async def add_documents(
     if embedding_field and provider:
         result['embedding_dimensions'] = actual_dims
         result['embeddings_provider'] = provider.get_provider_name()
+    if dimension_errors:
+        result['dimension_errors'] = dimension_errors
     return result
