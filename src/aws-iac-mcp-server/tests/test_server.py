@@ -25,9 +25,7 @@ from unittest.mock import patch
 validate_cloudformation_template = server.validate_cloudformation_template
 check_cloudformation_template_compliance = server.check_cloudformation_template_compliance
 troubleshoot_cloudformation_deployment = server.troubleshoot_cloudformation_deployment
-get_cloudformation_pre_deploy_validation_instructions = (
-    server.get_cloudformation_pre_deploy_validation_instructions
-)
+get_cfn_pre_deploy_validation = server.get_cfn_pre_deploy_validation
 search_cdk_documentation = server.search_cdk_documentation
 search_cloudformation_documentation = server.search_cloudformation_documentation
 search_cdk_samples_and_constructs = server.search_cdk_samples_and_constructs
@@ -264,7 +262,7 @@ class TestSearchCdkSamplesAndConstructs:
 
 
 class TestPreDeployValidation:
-    """Test get_cloudformation_pre_deploy_validation_instructions tool."""
+    """Test get_cfn_pre_deploy_validation tool."""
 
     @patch('awslabs.aws_iac_mcp_server.server.cloudformation_pre_deploy_validation')
     @patch('awslabs.aws_iac_mcp_server.server.sanitize_tool_response')
@@ -273,11 +271,23 @@ class TestPreDeployValidation:
         mock_validation.return_value = '{"instructions": "test"}'
         mock_sanitize.return_value = 'sanitized response'
 
-        result = get_cloudformation_pre_deploy_validation_instructions()
+        result = get_cfn_pre_deploy_validation()
 
         assert result == 'sanitized response'
         mock_validation.assert_called_once()
         mock_sanitize.assert_called_once_with('{"instructions": "test"}')
+
+    def test_tool_name_fits_bedrock_and_client_prefix_limit(self):
+        """Tool name fits within Bedrock 64-char limit even with MCP client prefixes."""
+        tool_name = get_cfn_pre_deploy_validation.__name__
+        assert tool_name == 'get_cfn_pre_deploy_validation'
+        for prefix in (
+            'awslabsaws_iac_mcp_server___',
+            'mcp_aws-iac-mcp-server_',
+            'mcp_awslabs_aws-iac-mcp-server_',
+        ):
+            assert len(f'{prefix}{tool_name}') <= 64
+        assert tool_name in (server.mcp.instructions or '')
 
 
 class TestCdkBestPractices:

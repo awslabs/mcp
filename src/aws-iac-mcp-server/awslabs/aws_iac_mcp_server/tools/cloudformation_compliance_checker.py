@@ -264,7 +264,7 @@ def check_compliance(
         message = (
             'Template is compliant with all rules.'
             if overall_status == 'COMPLIANT'
-            else 'Template has compliance violations. Address the ERROR-level issues before deployment. Use `cloudformation_pre_deploy_validation` for final deployment readiness check.'
+            else 'Template has compliance violations. Address the ERROR-level issues before deployment. Use `get_cfn_pre_deploy_validation` for final deployment readiness check.'
         )
 
         return {

@@ -103,7 +103,7 @@ cfn-guard を使用して、セキュリティおよびコンプライアンス�
 #### search_cloudformation_documentation {#search_cloudformation_documentation}
 AWS CloudFormation ドキュメントのナレッジベースを検索し、関連するベストプラクティスを返します。
 
-#### get_cloudformation_pre_deploy_validation_instructions {#get_cloudformation_pre_deploy_validation_instructions}
+#### get_cfn_pre_deploy_validation {#get_cfn_pre_deploy_validation}
 変更セット作成時にテンプレートを検証する、CloudFormation のデプロイ前検証機能の手順を返します。
 
 **パラメータ:**
