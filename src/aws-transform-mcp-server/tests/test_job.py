@@ -331,3 +331,68 @@ class TestControlJobError:
         result = await handler.delete_job(ctx, workspaceId='ws-1', jobId='j-1', confirm=True)
         parsed = _parse(result)
         assert parsed['success'] is False
+
+
+_LIMIT_ERROR_MESSAGE = (
+    'Cannot start job as max number of active jobs for job type (example-type) '
+    'has been reached in account 111'
+)
+
+
+def _limit_error():
+    from awslabs.aws_transform_mcp_server.http_utils import HttpError
+
+    return HttpError(
+        status_code=400,
+        body={'Code': 'ValidationException', 'Message': _LIMIT_ERROR_MESSAGE},
+        message=f'HTTP 400: {_LIMIT_ERROR_MESSAGE}',
+    )
+
+
+class TestActiveJobLimit:
+    @patch(f'{_MOD}.call_transform_api', new_callable=AsyncMock)
+    @patch(f'{_MOD}.is_fes_available', return_value=True)
+    async def test_control_job_start_limit_has_no_retry_hint(
+        self, _mock_configured, mock_fes, handler, ctx
+    ):
+        mock_fes.side_effect = _limit_error()
+
+        result = await handler.control_job(ctx, workspaceId='ws-1', jobId='job-1', action='start')
+        parsed = _parse(result)
+
+        assert parsed['success'] is False
+        assert parsed['error']['httpStatus'] == 400
+        assert 'Do not call create_job or control_job action="start" again' in parsed['hint']
+        assert 'action="stop"' in parsed['hint']
+        assert 'creating another job' not in parsed['hint']
+        assert mock_fes.call_count == 1
+
+    @patch(f'{_MOD}.call_transform_api', new_callable=AsyncMock)
+    @patch(f'{_MOD}.is_fes_available', return_value=True)
+    async def test_create_job_limit_reports_created_job(
+        self, _mock_configured, mock_fes, handler, ctx
+    ):
+        mock_fes.side_effect = [{'jobId': 'job-001'}, _limit_error()]
+
+        result = await handler.create_job(
+            ctx, workspaceId='ws-1', jobName='n', objective='o', intent='i'
+        )
+        parsed = _parse(result)
+
+        assert parsed['success'] is False
+        assert 'Do not call create_job' in parsed['hint']
+        assert 'Job job-001 was created but not started' in parsed['hint']
+        assert mock_fes.call_count == 2
+
+    @patch(f'{_MOD}.call_transform_api', new_callable=AsyncMock)
+    @patch(f'{_MOD}.is_fes_available', return_value=True)
+    async def test_other_start_errors_have_no_hint(self, _mock_configured, mock_fes, handler, ctx):
+        from awslabs.aws_transform_mcp_server.http_utils import HttpError
+
+        mock_fes.side_effect = HttpError(400, {'Message': 'bad input'}, 'HTTP 400: bad input')
+
+        result = await handler.control_job(ctx, workspaceId='ws-1', jobId='job-1', action='start')
+        parsed = _parse(result)
+
+        assert parsed['success'] is False
+        assert 'hint' not in parsed

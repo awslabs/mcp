@@ -23,7 +23,6 @@ from awslabs.aws_healthomics_mcp_server.tools.workflow_analysis import (
 from awslabs.aws_healthomics_mcp_server.utils.aws_utils import get_account_id, get_omics_client
 from awslabs.aws_healthomics_mcp_server.utils.error_utils import handle_tool_error
 from awslabs.aws_healthomics_mcp_server.utils.local_file_access import (
-    LocalFileAccessDisabledError,
     require_local_output_access,
 )
 from awslabs.aws_healthomics_mcp_server.utils.path_utils import write_svg_to_local
@@ -83,7 +82,7 @@ async def generate_run_timeline(
             'will be written. When provided, the response contains only summary '
             'metadata instead of the full SVG content. Recommended for complex '
             'workflows to avoid context window overflow. Local file paths are supported '
-            'only when the server runs over stdio.'
+            'only when the server runs over stdio, inside the allowed folders (HEALTHOMICS_ALLOWED_LOCAL_DIRS).'
         ),
     ),
     theme: str = Field(
@@ -149,8 +148,9 @@ async def generate_run_timeline(
 
         # Reject a local output_path over network transports before any AWS work.
         try:
-            require_local_output_access(output_path)
-        except LocalFileAccessDisabledError as e:
+            require_local_output_access(output_path, required_suffix='.svg')
+        except ValueError as e:
+            # LocalFileAccessDisabledError, LocalPathNotAllowedError, or a bad path.
             return json.dumps(await handle_tool_error(ctx, e, 'Error writing timeline output'))
 
         # Validate time_unit

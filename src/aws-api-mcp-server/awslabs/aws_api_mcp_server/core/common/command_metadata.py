@@ -24,3 +24,5 @@ class CommandMetadata:
     operation_sdk_name: str
     has_streaming_output: bool = False
     service_cli_name: str | None = None
+    # Every `aws <service> <operation>` name the CLI has for this API operation
+    cli_names: frozenset[str] = frozenset()

@@ -14,7 +14,10 @@
 
 """HyperPod stack handler for the SageMaker AI MCP Server."""
 
+import botocore.loaders
+import botocore.model
 import json
+import re
 import yaml  # type: ignore
 from awslabs.sagemaker_ai_mcp_server.aws_helper import AwsHelper
 from awslabs.sagemaker_ai_mcp_server.consts import (
@@ -42,10 +45,77 @@ from awslabs.sagemaker_ai_mcp_server.sagemaker_hyperpod.models import (
     DescribeStackResponse,
 )
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic import Field, validate_call
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from yaml.loader import SafeLoader  # type: ignore
+
+
+# JSON types for the scalar types in the CloudFormation Parameter shape.
+_SHAPE_JSON_TYPES: Dict[str, type] = {'string': str, 'boolean': bool}
+
+
+def _load_cfn_parameter_members() -> Dict[str, str]:
+    """Map each member of the CloudFormation Parameter shape to its type name."""
+    # Runs at import. A bare Loader avoids parsing ~/.aws/config and AWS_DATA_PATH, as a
+    # Session would; it still searches ~/.aws/models before botocore's bundled model.
+    model = botocore.loaders.create_loader().load_service_model('cloudformation', 'service-2')
+    shape = botocore.model.ServiceModel(model, 'cloudformation').shape_for('Parameter')
+    return {name: member.type_name for name, member in shape.members.items()}
+
+
+_CFN_PARAMETER_MEMBERS: Dict[str, str] = _load_cfn_parameter_members()
+
+
+def validate_template_params(template_params: Any) -> List[dict]:
+    """Check that the params_file content is a list of CloudFormation parameters.
+
+    Errors name the entry and member at fault, never a value or key from the
+    file. botocore's ParamValidationError quotes the value it rejects, so
+    passing any other JSON through to create_stack would return that file's
+    content in the tool result.
+    """
+    if not isinstance(template_params, list):
+        raise ValueError('params_file must contain a JSON list of CloudFormation parameters')
+    members = _CFN_PARAMETER_MEMBERS
+    for index, item in enumerate(template_params):
+        location = f'params_file Parameters[{index}]'
+        if not isinstance(item, dict):
+            raise ValueError(f'{location} must be an object')
+        if 'ParameterKey' not in item:
+            raise ValueError(f'{location} is missing ParameterKey')
+        for key, value in item.items():
+            if key not in members:
+                raise ValueError(f'{location} has a key that is not one of: {", ".join(members)}')
+            type_name = members[key]
+            if not isinstance(value, _SHAPE_JSON_TYPES.get(type_name, ())):
+                raise ValueError(f'{location}.{key} must be a {type_name}')
+    return template_params
+
+
+def _redact_param_values(message: str, template_params: List[dict]) -> str:
+    """Replace each parameter value from params_file in message with '***'.
+
+    CloudFormation errors quote parameter values, for example "parameter value
+    <value> for parameter name <key> does not exist", and quote single elements
+    of a comma-delimited value. Only whole tokens are replaced, so a short value
+    such as "eks" does not rewrite other words in the message. A '.' ends a
+    token unless a word character follows it, so "ml" is kept in "ml.m5.xlarge"
+    but a value that ends a sentence ("... value sg-1.") is still replaced.
+    """
+    values: set[str] = set()
+    for param in template_params:
+        for key, value in param.items():
+            if key == 'ParameterKey' or not isinstance(value, str):
+                continue
+            values.add(value)
+            values.update(element.strip() for element in value.split(','))
+    values = {value for value in values if len(value) >= 2}
+    if not values:
+        return message
+    pattern = '|'.join(re.escape(value) for value in sorted(values, key=len, reverse=True))
+    return re.sub(rf'(?<![\w-])(?<![\w-]\.)(?:{pattern})(?![\w-]|\.[\w-])', '***', message)
 
 
 # Custom YAML loader for CloudFormation templates
@@ -189,7 +259,8 @@ class HyperPodStackHandler:
         params_file: Optional[str] = Field(
             None,
             description="""Absolute path for the CloudFormation template parameters(for deploy operations).
-            IMPORTANT: Assistant must provide the full absolute path to the template file, as the MCP client and server might not run from the same location.""",
+            IMPORTANT: Assistant must provide the full absolute path to the template file, as the MCP client and server might not run from the same location.
+            On Windows the file must be on a local drive (for example C:\\work\\params.json). Network shares, mapped network drives and \\\\?\\ paths are refused.""",
         ),
         profile_name: Optional[str] = Field(
             None,
@@ -281,7 +352,7 @@ class HyperPodStackHandler:
         ## Requirements
         - The server must be run with the `--allow-write` flag for generate, deploy, and delete operations
         - For deploy and delete operations, the stack must have been created by this tool
-        - For params_file parameter, the path must be absolute and accessible to the server
+        - For params_file parameter, the path must be absolute and accessible to the server. On Windows it must be on a local drive, not a network share or mapped network drive
 
         ## Operations
         - **deploy**: Create and update hyperpod cluster using cloudformation template and user specified parameters.
@@ -357,8 +428,20 @@ class HyperPodStackHandler:
                     raise ValueError('params_file is required for deploy operation')
 
                 validated_path = validate_file_read_path(params_file)
-                with open(validated_path, 'r') as f:
-                    template_params = json.load(f)
+                # utf-8-sig: Windows editors such as Notepad may add a UTF-8 BOM, and
+                # without an encoding, open() uses the locale code page there.
+                with open(validated_path, 'r', encoding='utf-8-sig') as f:
+                    try:
+                        content = json.load(f)
+                    except json.JSONDecodeError as e:
+                        # Report only the position: a decode error may quote the file.
+                        raise ValueError(
+                            f'params_file is not valid JSON (line {e.lineno}, column {e.colno})'
+                        ) from None
+                    except UnicodeDecodeError:
+                        # Its message quotes the byte it failed on.
+                        raise ValueError('params_file is not UTF-8 text') from None
+                template_params = validate_template_params(content)
 
                 return await self._deploy_stack(
                     ctx=ctx,
@@ -399,9 +482,10 @@ class HyperPodStackHandler:
                     outputs={},
                 )
         except ValueError as e:
-            # Re-raise ValueError for parameter validation errors
+            # Raise ToolError so the message reaches the model. Under mcp 2.x any other
+            # exception is returned to the client only as 'Error executing tool <name>'.
             log_with_request_id(ctx, LogLevel.ERROR, f'Parameter validation error: {str(e)}')
-            raise
+            raise ToolError(str(e)) from e
         except Exception as e:
             error_message = f'Error in manage_hyperpod_stacks: {str(e)}'
             log_with_request_id(ctx, LogLevel.ERROR, error_message)
@@ -526,7 +610,9 @@ class HyperPodStackHandler:
                 stack_arn=response['StackId'],
             )
         except Exception as e:
-            error_message = f'Failed to deploy stack: {str(e)}'
+            error_message = (
+                f'Failed to deploy stack: {_redact_param_values(str(e), template_params)}'
+            )
             log_with_request_id(ctx, LogLevel.ERROR, error_message)
 
             return DeployStackResponse(

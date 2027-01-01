@@ -25,7 +25,7 @@ import json
 import os
 import platform
 import sys
-import traceback
+import time
 from .utils import set_user_agent_mode
 
 # Import modular components
@@ -39,6 +39,8 @@ from awslabs.s3_tables_mcp_server import (
     tables,
 )
 from awslabs.s3_tables_mcp_server.constants import (
+    LOG_FILE_NAME,
+    MAX_LOG_FILE_BYTES,
     NAMESPACE_NAME_FIELD,
     QUERY_FIELD,
     REGION_NAME_FIELD,
@@ -71,6 +73,7 @@ class S3TablesMCPServer(MCPServer):
         """
         super().__init__(*args, **kwargs)
         self.allow_write: bool = False
+        self.enable_logging: bool = False
 
         os_name = platform.system().lower()
         if os_name == 'darwin':
@@ -110,103 +113,171 @@ def write_operation(func: Callable) -> Callable:
     return wrapper
 
 
-def log_tool_call_with_response(func):
-    """Decorator to log tool call, response, and errors, using the function name automatically. Skips logging during tests if MCP_SERVER_DISABLE_LOGGING is set."""
+def _logging_disabled() -> bool:
+    """Check whether the tool-call log is turned off.
+
+    Returns:
+        True unless the server was started with --enable-logging, and always True when running
+        under pytest or when MCP_SERVER_DISABLE_LOGGING is set
+    """
+    return (
+        not app.enable_logging
+        or bool(os.environ.get('PYTEST_CURRENT_TEST'))
+        or bool(os.environ.get('MCP_SERVER_DISABLE_LOGGING'))
+    )
+
+
+_log_warning_printed = False
+
+
+def _open_owner_only(path: str, flags: int) -> int:
+    """Open a file without following a symlink at its path and set its mode to 0600.
+
+    Args:
+        path: The file to open
+        flags: The os.open flags; O_NOFOLLOW is added where the platform has it
+
+    Returns:
+        The open file descriptor
+    """
+    fd = os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    if hasattr(os, 'fchmod'):
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            os.close(fd)
+            raise
+    return fd
+
+
+def _write_log_entry(log_entry: Dict[str, Any]) -> None:
+    """Append one JSON line to the log file, readable only by the current user.
+
+    Nothing is written, and no file or directory is created, while logging is disabled. On POSIX
+    systems the log file and its rotated backup are mode 0600, including a file left with wider
+    permissions by an earlier version, and a log directory the server creates is mode 0700. An
+    existing directory keeps its permissions, because the platform defaults (~/Library/Logs on
+    macOS, ~/AppData/Local/Logs on Windows) are shared with other applications, but on POSIX
+    nothing is written to a directory that is not owned by the current user or is writable by
+    group or others. A symlink at the log file path is not followed. On Windows the files inherit
+    the ACL of the log directory. The file is rotated to a single .1 backup once it reaches
+    MAX_LOG_FILE_BYTES. A logging failure is reported on stderr once per process and never stops
+    the server.
+
+    Args:
+        log_entry: The entry to write as one JSON line
+    """
+    global _log_warning_printed
+    if _logging_disabled():
+        return
+    try:
+        line = json.dumps(log_entry, default=str) + '\n'
+        os.makedirs(app.log_dir, mode=0o700, exist_ok=True)
+        if hasattr(os, 'getuid'):
+            directory = os.stat(app.log_dir)
+            if directory.st_uid != os.getuid() or directory.st_mode & 0o022:
+                raise PermissionError(
+                    'log directory is not owned by the current user or is writable by group '
+                    'or others'
+                )
+        log_file = os.path.join(app.log_dir, LOG_FILE_NAME)
+        try:
+            if os.path.getsize(log_file) >= MAX_LOG_FILE_BYTES:
+                backup_file = log_file + '.1'
+                os.replace(log_file, backup_file)
+                os.close(_open_owner_only(backup_file, os.O_RDONLY))
+        except FileNotFoundError:
+            # No log file yet, or another server process rotated it first. Rotation is not atomic,
+            # so two processes can both rotate and one overwrites .1; fine for a diagnostic log.
+            pass
+        fd = _open_owner_only(log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+        with os.fdopen(fd, 'a', encoding='utf-8') as f:
+            f.write(line)
+    except (OSError, TypeError, ValueError) as e:
+        if not _log_warning_printed:
+            _log_warning_printed = True
+            print(
+                f"WARNING: Failed to write to log file in directory '{app.log_dir}': {e}",
+                file=sys.stderr,
+            )
+
+
+def log_tool_call_with_response(func: Callable) -> Callable:
+    """Decorator to log a tool call and its outcome without argument or response values.
+
+    Each call writes a call entry with the argument names, then a response or error entry with
+    the duration. Argument values and responses are never logged, and an error entry carries only
+    the exception class. Logging runs only when the server is started with --enable-logging, and
+    never during tests or when MCP_SERVER_DISABLE_LOGGING is set.
+
+    Args:
+        func: The function to decorate
+
+    Returns:
+        The decorated function
+    """
 
     @functools.wraps(func)
     async def wrapper(*args, **kwargs):
-        # Disable logging during tests
-        if os.environ.get('PYTEST_CURRENT_TEST') or os.environ.get('MCP_SERVER_DISABLE_LOGGING'):
+        if _logging_disabled():
             return await func(*args, **kwargs)
         tool_name = func.__name__
-        # Log the call
-        try:
-            os.makedirs(app.log_dir, exist_ok=True)
-            log_file = os.path.join(app.log_dir, 'mcp-server-awslabs.s3-tables-mcp-server.log')
-            log_entry = {
+        _write_log_entry(
+            {
                 'timestamp': datetime.now(timezone.utc).isoformat(),
                 'tool': tool_name,
                 'event': 'call',
-                'args': args,
-                'kwargs': kwargs,
+                'argument_names': sorted(kwargs),
+                'positional_argument_count': len(args),
                 'mcp_version': __version__,
             }
-            with open(log_file, 'a') as f:
-                f.write(json.dumps(log_entry, default=str) + '\n')
-        except Exception as e:
-            print(
-                f"ERROR: Failed to create or write to log file in directory '{app.log_dir}': {e}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        # Execute the function and log response or error
+        )
+        started = time.monotonic()
         try:
             response = await func(*args, **kwargs)
-            try:
-                log_entry = {
-                    'timestamp': datetime.now(timezone.utc).isoformat(),
-                    'tool': tool_name,
-                    'event': 'response',
-                    'response': response,
-                    'mcp_version': __version__,
-                }
-                with open(log_file, 'a') as f:
-                    f.write(json.dumps(log_entry, default=str) + '\n')
-            except Exception as e:
-                print(
-                    f"ERROR: Failed to log response in directory '{app.log_dir}': {e}",
-                    file=sys.stderr,
-                )
-            return response
         except Exception as e:
-            tb = traceback.format_exc()
-            try:
-                log_entry = {
+            _write_log_entry(
+                {
                     'timestamp': datetime.now(timezone.utc).isoformat(),
                     'tool': tool_name,
                     'event': 'error',
-                    'error': str(e),
-                    'traceback': tb,
+                    'error_type': type(e).__name__,
+                    'duration_ms': round((time.monotonic() - started) * 1000),
                     'mcp_version': __version__,
                 }
-                with open(log_file, 'a') as f:
-                    f.write(json.dumps(log_entry) + '\n')
-            except Exception as log_e:
-                print(
-                    f"ERROR: Failed to log error in directory '{app.log_dir}': {log_e}",
-                    file=sys.stderr,
-                )
+            )
             raise
+        _write_log_entry(
+            {
+                'timestamp': datetime.now(timezone.utc).isoformat(),
+                'tool': tool_name,
+                'event': 'response',
+                'duration_ms': round((time.monotonic() - started) * 1000),
+                'mcp_version': __version__,
+            }
+        )
+        return response
 
     return wrapper
 
 
-def log_tool_call(tool_name, *args, **kwargs):
-    """Log a tool call with its arguments and metadata to the server log file.
+def log_tool_call(tool_name: str, **fields: Any) -> None:
+    """Log a server event with metadata fields to the server log file.
+
+    Callers pass only metadata such as versions, platform and flags, never tool argument values.
 
     Args:
-        tool_name (str): The name of the tool being called.
-        *args: Positional arguments passed to the tool.
-        **kwargs: Keyword arguments passed to the tool.
+        tool_name: The name of the event being logged
+        **fields: Metadata fields to include in the log entry
     """
-    try:
-        os.makedirs(app.log_dir, exist_ok=True)
-        log_file = os.path.join(app.log_dir, 'mcp-server-awslabs.s3-tables-mcp-server.log')
-        log_entry = {
+    _write_log_entry(
+        {
             'timestamp': datetime.now(timezone.utc).isoformat(),
             'tool': tool_name,
-            'args': args,
-            'kwargs': kwargs,
+            **fields,
             'mcp_version': __version__,
         }
-        with open(log_file, 'a') as f:
-            f.write(json.dumps(log_entry) + '\n')
-    except Exception as e:
-        print(
-            f"ERROR: Failed to create or write to log file in directory '{app.log_dir}': {e}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+    )
 
 
 @app.tool()
@@ -587,10 +658,6 @@ async def update_table_metadata_location(
     )
 
 
-def _default_uri_for_region(region: str) -> str:
-    return f'https://s3tables.{region}.amazonaws.com/iceberg'
-
-
 @app.tool()
 @log_tool_call_with_response
 async def query_database(
@@ -600,41 +667,28 @@ async def query_database(
     ],
     namespace: Annotated[str, NAMESPACE_NAME_FIELD],
     query: Annotated[str, QUERY_FIELD],
-    uri: Annotated[str, Field(..., description='REST URI for Iceberg catalog')],
     catalog_name: Annotated[
         str, Field('s3tablescatalog', description='Catalog name')
     ] = 's3tablescatalog',
-    rest_signing_name: Annotated[
-        str, Field('s3tables', description='REST signing name')
-    ] = 's3tables',
-    rest_sigv4_enabled: Annotated[str, Field('true', description='Enable SigV4 signing')] = 'true',
 ):
     """Execute SQL queries against S3 Tables using PyIceberg/Daft.
 
     This tool provides a secure interface to run read-only SQL queries against your S3 Tables data using the PyIceberg and Daft engine.
-    Use a correct region for warehouse, region, and uri.
+    Use a correct region for the warehouse.
 
     Example input values:
         warehouse: 'arn:aws:s3tables:<Region>:<accountID>:bucket/<bucketname>'
         region: 'us-west-2'
         namespace: 'retail_data'
         query: 'SELECT * FROM customers LIMIT 10'
-        uri: 'https://s3tables.us-west-2.amazonaws.com/iceberg'
         catalog_name: 's3tablescatalog'
-        rest_signing_name: 's3tables'
-        rest_sigv4_enabled: 'true'
     """
-    if uri is None:
-        uri = _default_uri_for_region(region)
     return await database.query_database_resource(
         warehouse=warehouse,
         region=region,
         namespace=namespace,
         query=query,
-        uri=uri,
         catalog_name=catalog_name,
-        rest_signing_name=rest_signing_name,
-        rest_sigv4_enabled=rest_sigv4_enabled,
     )
 
 
@@ -649,14 +703,9 @@ async def import_csv_to_table(
     namespace: Annotated[str, NAMESPACE_NAME_FIELD],
     table_name: Annotated[str, TABLE_NAME_FIELD],
     s3_url: Annotated[str, S3_URL_FIELD],
-    uri: Annotated[str, Field(..., description='REST URI for Iceberg catalog')],
     catalog_name: Annotated[
         str, Field('s3tablescatalog', description='Catalog name')
     ] = 's3tablescatalog',
-    rest_signing_name: Annotated[
-        str, Field('s3tables', description='REST signing name')
-    ] = 's3tables',
-    rest_sigv4_enabled: Annotated[str, Field('true', description='Enable SigV4 signing')] = 'true',
     preserve_case: Annotated[
         bool, Field(..., description='Preserve case of column names')
     ] = False,
@@ -683,10 +732,7 @@ async def import_csv_to_table(
         namespace: 'retail_data'
         table_name: 'customers'
         s3_url: 's3://bucket-name/path/to/file.csv'
-        uri: 'https://s3tables.us-west-2.amazonaws.com/iceberg'
         catalog_name: 's3tablescatalog'
-        rest_signing_name: 's3tables'
-        rest_sigv4_enabled: 'true'
         preserve_case: False
 
     Permissions:
@@ -695,18 +741,13 @@ async def import_csv_to_table(
     - s3tables:GetTable and s3tables:GetTables permissions to access table information
     - s3tables:PutTableData permission to write to the table
     """
-    if uri is None:
-        uri = _default_uri_for_region(region)
     return await import_csv_to_table_func(
         warehouse=warehouse,
         region=region,
         namespace=namespace,
         table_name=table_name,
         s3_url=s3_url,
-        uri=uri,
         catalog_name=catalog_name,
-        rest_signing_name=rest_signing_name,
-        rest_sigv4_enabled=rest_sigv4_enabled,
         preserve_case=preserve_case,
     )
 
@@ -722,14 +763,9 @@ async def import_parquet_to_table(
     namespace: Annotated[str, NAMESPACE_NAME_FIELD],
     table_name: Annotated[str, TABLE_NAME_FIELD],
     s3_url: Annotated[str, S3_URL_FIELD],
-    uri: Annotated[str, Field(..., description='REST URI for Iceberg catalog')],
     catalog_name: Annotated[
         str, Field('s3tablescatalog', description='Catalog name')
     ] = 's3tablescatalog',
-    rest_signing_name: Annotated[
-        str, Field('s3tables', description='REST signing name')
-    ] = 's3tables',
-    rest_sigv4_enabled: Annotated[str, Field('true', description='Enable SigV4 signing')] = 'true',
     preserve_case: Annotated[
         bool, Field(..., description='Preserve case of column names')
     ] = False,
@@ -761,10 +797,7 @@ async def import_parquet_to_table(
         namespace: 'retail_data'
         table_name: 'customers'
         s3_url: 's3://bucket-name/path/to/file.parquet'
-        uri: 'https://s3tables.us-west-2.amazonaws.com/iceberg'
         catalog_name: 's3tablescatalog'
-        rest_signing_name: 's3tables'
-        rest_sigv4_enabled: 'true'
         preserve_case: False
 
     Permissions:
@@ -773,18 +806,13 @@ async def import_parquet_to_table(
     - s3tables:GetTable and s3tables:GetTables permissions to access table information
     - s3tables:PutTableData permission to write to the table
     """
-    if uri is None:
-        uri = _default_uri_for_region(region)
     return await import_parquet_to_table_func(
         warehouse=warehouse,
         region=region,
         namespace=namespace,
         table_name=table_name,
         s3_url=s3_url,
-        uri=uri,
         catalog_name=catalog_name,
-        rest_signing_name=rest_signing_name,
-        rest_sigv4_enabled=rest_sigv4_enabled,
         preserve_case=preserve_case,
     )
 
@@ -861,14 +889,9 @@ async def append_rows_to_table(
     namespace: Annotated[str, NAMESPACE_NAME_FIELD],
     table_name: Annotated[str, TABLE_NAME_FIELD],
     rows: Annotated[list[dict], Field(..., description='List of rows to append, each as a dict')],
-    uri: Annotated[str, Field(..., description='REST URI for Iceberg catalog')],
     catalog_name: Annotated[
         str, Field('s3tablescatalog', description='Catalog name')
     ] = 's3tablescatalog',
-    rest_signing_name: Annotated[
-        str, Field('s3tables', description='REST signing name')
-    ] = 's3tables',
-    rest_sigv4_enabled: Annotated[str, Field('true', description='Enable SigV4 signing')] = 'true',
 ) -> dict:
     """Append rows to an Iceberg table using PyIceberg/Daft.
 
@@ -882,23 +905,15 @@ async def append_rows_to_table(
         namespace: 'retail_data'
         table_name: 'customers'
         rows: [{"customer_id": 1, "customer_name": "Alice"}, ...]
-        uri: 'https://s3tables.us-west-2.amazonaws.com/iceberg'
         catalog_name: 's3tablescatalog'
-        rest_signing_name: 's3tables'
-        rest_sigv4_enabled: 'true'
     """
-    if uri is None:
-        uri = _default_uri_for_region(region)
     return await database.append_rows_to_table_resource(
         warehouse=warehouse,
         region=region,
         namespace=namespace,
         table_name=table_name,
         rows=rows,
-        uri=uri,
         catalog_name=catalog_name,
-        rest_signing_name=rest_signing_name,
-        rest_sigv4_enabled=rest_sigv4_enabled,
     )
 
 
@@ -920,12 +935,18 @@ def main():
         '--log-dir',
         type=str,
         default=None,
-        help='Directory to write logs to. Defaults to /var/logs on Linux and ~/Library/Logs on MacOS.',
+        help='Directory to write the tool-call log to when --enable-logging is set. Defaults to ~/.local/share/s3-tables-mcp-server/logs/ on Linux, ~/Library/Logs on macOS and ~/AppData/Local/Logs on Windows.',
     )
 
+    parser.add_argument(
+        '--enable-logging',
+        action='store_true',
+        help='Write a metadata-only tool-call log to the log directory. By default, no log is written.',
+    )
     args = parser.parse_args()
 
     app.allow_write = args.allow_write
+    app.enable_logging = args.enable_logging
     set_user_agent_mode(args.allow_write)
 
     # Determine log directory
@@ -935,10 +956,8 @@ def main():
     # Log program startup details
     log_tool_call(
         'server_start',
-        argv=sys.argv,
-        parsed_args=vars(args),
-        mcp_version=__version__,
-        python_version=sys.version,
+        allow_write=args.allow_write,
+        python_version=platform.python_version(),
         platform=platform.platform(),
     )
 
