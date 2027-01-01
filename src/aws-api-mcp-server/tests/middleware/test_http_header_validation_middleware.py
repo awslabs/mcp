@@ -15,6 +15,28 @@ from unittest.mock import AsyncMock, MagicMock, patch
         ('http://other.com', 'http://example.com,http://other.com'),  # Second in list
         ('https://example.com', '*'),  # Wildcard
         ('http://any-domain.com', '*'),  # Wildcard allows any
+        ('http://localhost:3000', 'http://localhost:3000'),  # Configured entry with port
+        ('http://localhost', 'http://localhost:3000'),  # Port stripped on configured entry
+        ('http://localhost:3000', 'http://localhost'),  # Scheme specified, any port allowed
+        ('http://localhost', 'http://localhost'),  # Scheme specified, exact match
+        ('http://localhost:3000', 'localhost'),  # Bare hostname in ALLOWED_ORIGINS
+        ('https://localhost', 'localhost'),  # Bare hostname matches https
+        ('http://127.0.0.1:8000', '127.0.0.1'),  # Default bare IP in ALLOWED_ORIGINS
+        ('http://localhost:3000', 'localhost:3000'),  # Bare hostname with port
+        (
+            'http://localhost:3000',
+            ' http://localhost:3000 , https://example.com:8443 ',
+        ),  # Whitespace around comma-separated entries
+        (
+            'https://example.com:8443',
+            ' http://localhost:3000 , https://example.com:8443 ',
+        ),  # Second entry with whitespace and port
+        ('HTTP://LOCALHOST:3000', 'http://localhost:3000'),  # Case-insensitive incoming
+        ('http://localhost:3000', 'HTTP://LOCALHOST:3000'),  # Case-insensitive configured
+        ('http://[::1]:3000', 'http://[::1]:8000'),  # IPv6 origin with port
+        ('http://[::1]:3000', '::1'),  # IPv6 bare hostname in ALLOWED_ORIGINS
+        ('http://[::1]:3000', '[::1]:8000'),  # Bracketed IPv6 bare hostname with port
+        ('http://localhost:3000', ' , http://localhost:3000 , '),  # Blank entries ignored
     ],
 )
 @patch('awslabs.aws_api_mcp_server.middleware.http_header_validation_middleware.get_http_headers')
@@ -46,6 +68,18 @@ async def test_origin_header_validation_passes(
         ('http://forbidden.com', 'http://example.com'),  # Not in allowed list
         ('http://forbidden.com', 'http://example.com,http://other.com'),  # Not in multiple allowed
         ('http://sub.example.com', 'http://example.com'),  # Subdomain not matched
+        ('http://evil.com:3000', 'http://localhost:3000'),  # Different host, same port
+        ('https://localhost', 'http://localhost'),  # Scheme mismatch when scheme specified
+        ('https://localhost:3000', 'http://localhost:3000'),  # Scheme mismatch with port
+        ('http://localhost.evil.com', 'localhost'),  # Prefix/subdomain spoof on bare host
+        ('localhost', 'localhost'),  # Malformed Origin header without scheme
+        ('null', 'localhost'),  # Opaque null origin rejected
+        ('null', 'http://localhost'),  # Opaque null origin rejected
+        ('http://', 'http://localhost'),  # Missing hostname rejected
+        ('http://user@localhost', 'http://localhost'),  # Userinfo rejected
+        ('http://localhost/path', 'http://localhost'),  # Path in Origin rejected
+        ('http://localhost:notaport', 'http://localhost'),  # Invalid port rejected
+        ('http://localhost', ' , , '),  # Blank/comma-only allowed list rejects
     ],
 )
 @patch('awslabs.aws_api_mcp_server.middleware.http_header_validation_middleware.get_http_headers')
@@ -82,6 +116,14 @@ async def test_origin_header_validation_fails(
         ('any-domain.com', '*'),  # Wildcard allows any
         ('127.0.0.1', '127.0.0.1'),  # IP address
         ('localhost:3000', 'localhost'),  # localhost with port
+        ('10.0.0.5:3429', '127.0.0.1,localhost,10.0.0.5:3429'),  # Configured host with port
+        ('10.0.0.5', '127.0.0.1,localhost,10.0.0.5:3429'),  # Bare incoming host vs configured port
+        ('10.0.0.5:3429', ' 127.0.0.1 , 10.0.0.5:3429 '),  # Whitespace around entries
+        ('EXAMPLE.COM:8080', 'example.com'),  # Case-insensitive incoming
+        ('example.com:8080', 'EXAMPLE.COM:9000'),  # Case-insensitive configured with port
+        ('[::1]:8000', '[::1]:8000'),  # IPv6 with brackets and port
+        ('[::1]:8000', '::1'),  # IPv6 incoming vs bare IPv6 configured
+        ('[::1]', '[::1]:8000'),  # IPv6 without port vs configured with port
     ],
 )
 @patch('awslabs.aws_api_mcp_server.middleware.http_header_validation_middleware.get_http_headers')
@@ -116,6 +158,13 @@ async def test_host_header_validation_passes(
         ('other.com:8080', 'example.com'),
         ('forbidden.com', 'example.com,other.com'),  # Not in multiple allowed
         ('sub.example.com', 'example.com'),  # Subdomain not matched
+        ('10.0.0.6:3429', '127.0.0.1,localhost,10.0.0.5:3429'),  # Different IP, same port
+        ('example.com:notaport', 'example.com'),  # Malformed port
+        ('example.com:8080:9090', 'example.com'),  # Multiple colons non-IPv6
+        ('example.com/path', 'example.com'),  # Path in Host header
+        ('user@example.com', 'example.com'),  # Userinfo in Host header
+        ('example.com', ''),  # Empty allowed hosts
+        ('example.com', ' , , '),  # Blank/comma-only allowed hosts
     ],
 )
 @patch('awslabs.aws_api_mcp_server.middleware.http_header_validation_middleware.get_http_headers')
