@@ -29,6 +29,7 @@ import json
 import os
 import pytest
 import re
+import sqlite3
 from awslabs.billing_cost_management_mcp_server.tools.storage_lens_tools import (
     AthenaHandler,
     ColumnDefinition,
@@ -41,10 +42,11 @@ from awslabs.billing_cost_management_mcp_server.tools.storage_lens_tools import 
     validate_athena_name,
     validate_query_is_readonly_select,
 )
+from awslabs.billing_cost_management_mcp_server.utilities import sql_utils
 from awslabs.billing_cost_management_mcp_server.utilities.aws_service_base import handle_aws_error
 from awslabs.billing_cost_management_mcp_server.utilities.error_contract import add_retry_guidance
 from botocore.exceptions import ClientError
-from fastmcp import Context
+from fastmcp import Client, Context
 from tests.tools.fixtures import CSV_MANIFEST, PARQUET_MANIFEST
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1063,6 +1065,7 @@ async def test_storage_lens_query_tool_query_storage_lens(mock_context, storage_
         return_value={
             'columns': ['column1', 'column2'],
             'rows': [{'column1': 'value1', 'column2': 'value2'}],
+            'pagination': {'complete_dataset': True},
         }
     )
 
@@ -1141,6 +1144,7 @@ async def test_storage_lens_query_tool_query_storage_lens_with_default_params(
         return_value={
             'columns': ['column1', 'column2'],
             'rows': [{'column1': 'value1', 'column2': 'value2'}],
+            'pagination': {'complete_dataset': True},
         }
     )
 
@@ -1217,6 +1221,7 @@ async def test_storage_lens_query_tool_table_placeholder_replacement(
             mock_get_results.return_value = {
                 'columns': ['column1', 'column2'],
                 'rows': [{'column1': 'value1', 'column2': 'value2'}],
+                'pagination': {'complete_dataset': True},
             }
 
             # Test case 1: Query with {table} placeholder
@@ -1256,21 +1261,65 @@ async def test_storage_lens_query_tool_table_placeholder_replacement(
             mock_execute_query.assert_not_awaited()
 
 
+def _bucket_result_pages(bucket_count):
+    """GetQueryResults responses for one row per bucket: 1,000 rows a page, header on the first."""
+    rows = [['bucket_name', 'total_size']] + [[f'bucket-{n}', '10'] for n in range(bucket_count)]
+    pages = [
+        {
+            'ResultSet': {
+                'ResultSetMetadata': {'ColumnInfo': [{'Label': label} for label in rows[0]]},
+                'Rows': [
+                    {'Data': [{'VarCharValue': value} for value in row]}
+                    for row in rows[start : start + 1000]
+                ],
+            },
+            'NextToken': f'page-{start // 1000 + 1}',
+        }
+        for start in range(0, len(rows), 1000)
+    ]
+    del pages[-1]['NextToken']
+    return pages
+
+
 @pytest.mark.asyncio
-async def test_athena_handler_get_query_results_with_next_token(mock_context, mock_athena_client):
-    """Test AthenaHandler get_query_results with next token (has_more functionality)."""
-    # Add NextToken to mock response
-    mock_athena_client.get_query_results.return_value['NextToken'] = 'next-1'
+async def test_athena_handler_get_query_results_reads_every_page(mock_context, athena_handler):
+    """Rows past Athena's 1,000-row page are returned, and only the first page has a header."""
+    athena_handler.athena_client.get_query_results.side_effect = _bucket_result_pages(2500)
 
-    with patch(
-        'awslabs.billing_cost_management_mcp_server.tools.storage_lens_tools.create_aws_client',
-        return_value=mock_athena_client,
-    ):
-        athena_handler = AthenaHandler(mock_context)
-        result = await athena_handler.get_query_results('qid-123')
+    result = await athena_handler.get_query_results('qid-123')
 
-    assert 'columns' in result
-    assert 'rows' in result
+    assert [row['bucket_name'] for row in result['rows']] == [f'bucket-{n}' for n in range(2500)]
+    assert result['pagination']['complete_dataset'] is True
+    assert result['pagination']['items_returned'] == 2500
+    calls = athena_handler.athena_client.get_query_results.call_args_list
+    assert [call.kwargs for call in calls] == [
+        {'QueryExecutionId': 'qid-123'},
+        {'QueryExecutionId': 'qid-123', 'NextToken': 'page-1'},
+        {'QueryExecutionId': 'qid-123', 'NextToken': 'page-2'},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_athena_handler_get_query_results_says_when_a_page_failed(
+    mock_context, athena_handler
+):
+    """A failure after the first page keeps the rows read and marks the result partial."""
+    error = ClientError(
+        {'Error': {'Code': 'InternalServerException', 'Message': 'boom'}}, 'GetQueryResults'
+    )
+    athena_handler.athena_client.get_query_results.side_effect = [
+        _bucket_result_pages(2500)[0],
+        error,
+    ]
+
+    result = await athena_handler.get_query_results('qid-123')
+
+    assert len(result['rows']) == 999
+    assert result['pagination']['complete_dataset'] is False
+    # The tool has no next_token argument, so it must not offer one
+    assert result['pagination']['has_more'] is False
+    assert result['pagination']['next_token'] is None
+    assert 'only the first 999 rows' in result['pagination']['warning']
 
 
 @pytest.mark.asyncio
@@ -1603,7 +1652,9 @@ def _query_tool_with_mocked_handlers(query_tool):
     athena_handler.wait_for_query_completion = AsyncMock(
         return_value={'Status': {'State': 'SUCCEEDED'}, 'Statistics': {}}
     )
-    athena_handler.get_query_results = AsyncMock(return_value={'columns': [], 'rows': []})
+    athena_handler.get_query_results = AsyncMock(
+        return_value={'columns': [], 'rows': [], 'pagination': {'complete_dataset': True}}
+    )
     query_tool.manifest_handler = manifest_handler
     query_tool.athena_handler = athena_handler
     return manifest_handler, athena_handler
@@ -2825,3 +2876,42 @@ async def test_description_states_report_date_is_a_string():
     description = ' '.join((tool.description or '').split())
     assert 'report_date is a string in CSV and Parquet exports' in description
     assert 'CAST(report_date AS DATE)' in description
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bucket_count,stored', [(999, False), (2500, True)])
+async def test_tool_returns_every_row(bucket_count, stored, tmp_path, monkeypatch):
+    """One page of rows is returned inline; more rows go to a session SQL table, none dropped."""
+    monkeypatch.setattr(sql_utils, '_SESSION_DB_PATH', str(tmp_path / 'session.db'))
+    fake = _FakeAthena(instant_ddl=True)
+    pages = iter(_bucket_result_pages(bucket_count))
+    monkeypatch.setattr(fake, 'get_query_results', lambda **kwargs: next(pages))
+    s3_client = MagicMock()
+    s3_client.get_object.side_effect = lambda Bucket, Key: {
+        'Body': MagicMock(read=lambda: json.dumps(_MANIFESTS[Key]).encode('utf-8'))
+    }
+    with patch(
+        'awslabs.billing_cost_management_mcp_server.tools.storage_lens_tools.create_aws_client',
+        side_effect=lambda service: {'s3': s3_client, 'athena': fake}[service],
+    ):
+        async with Client(storage_lens_server) as client:
+            result = await client.call_tool(
+                'storage-lens',
+                {
+                    'query': 'SELECT bucket_name, total_size FROM {table}',
+                    'manifest_location': _DAY1_MANIFEST_URI,
+                },
+            )
+
+    assert result.structured_content is not None
+    data = result.structured_content['data']
+    assert data['pagination']['complete_dataset'] is True
+    assert data['data_location'] == _day_location('2026-10-27')
+    assert data.get('data_stored', False) is stored
+    if not stored:
+        assert data['columns'] == ['bucket_name', 'total_size']
+        assert len(data['rows']) == bucket_count
+        return
+    with sqlite3.connect(tmp_path / 'session.db') as conn:
+        totals = conn.execute(f'SELECT COUNT(*), SUM(total_size) FROM {data["table_name"]}')
+        assert totals.fetchone() == (bucket_count, bucket_count * 10)

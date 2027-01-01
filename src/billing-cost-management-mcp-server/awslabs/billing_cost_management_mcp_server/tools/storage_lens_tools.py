@@ -24,7 +24,14 @@ import os
 import re
 import sqlglot
 import weakref
-from ..utilities.aws_service_base import create_aws_client, format_response, handle_aws_error
+from ..utilities.aws_service_base import (
+    PageSpec,
+    create_aws_client,
+    format_response,
+    handle_aws_error,
+    paginate_aws_items,
+    with_pagination,
+)
 from ..utilities.constants import (
     ATHENA_MAX_RETRIES,
     ATHENA_RETRY_DELAY_SECONDS,
@@ -34,6 +41,7 @@ from ..utilities.constants import (
     STORAGE_LENS_DEFAULT_TABLE,
 )
 from ..utilities.error_contract import MODIFY_REQUEST, RETRY_SAME_REQUEST
+from ..utilities.sql_utils import convert_response_if_needed
 from datetime import datetime
 from enum import Enum
 from fastmcp import Context, FastMCP
@@ -458,6 +466,14 @@ def table_lock(qualified_table: str) -> asyncio.Lock:
     return lock
 
 
+# GetQueryResults returns at most 1,000 rows per page; the first page starts with a header row.
+GET_QUERY_RESULTS_PAGE_SPEC = PageSpec(
+    result_key=('ResultSet', 'Rows'),
+    token_param='NextToken',
+    token_key_in_response='NextToken',
+    page_max=1000,
+)
+
 # Athena's StateChangeReason when a workgroup's per-query scan limit cancels a query
 _BYTES_SCANNED_LIMIT_REASON = 'Bytes scanned limit was exceeded'
 
@@ -859,23 +875,25 @@ class AthenaHandler:
             query_execution_id: Query execution ID
 
         Returns:
-            Dict[str, Any]: Query results and metadata
+            Dict[str, Any]: The columns, every row, and a ``pagination`` block
         """
         try:
             # Get query results
-            results_response = self.athena_client.get_query_results(
-                QueryExecutionId=query_execution_id
+            result_rows, pages, pagination = await paginate_aws_items(
+                self.ctx,
+                'GetQueryResults',
+                self.athena_client.get_query_results,
+                {'QueryExecutionId': query_execution_id},
+                GET_QUERY_RESULTS_PAGE_SPEC,
             )
 
             # Process results
             columns = [
-                col['Label']
-                for col in results_response['ResultSet']['ResultSetMetadata']['ColumnInfo']
+                col['Label'] for col in pages[0]['ResultSet']['ResultSetMetadata']['ColumnInfo']
             ]
             rows = []
 
             # Skip header row if it exists
-            result_rows = results_response['ResultSet']['Rows']
             start_index = (
                 1 if len(result_rows) > 0 and len(columns) == len(result_rows[0]['Data']) else 0
             )
@@ -886,7 +904,18 @@ class AthenaHandler:
                     values.append(item.get('VarCharValue', ''))
                 rows.append(dict(zip(columns, values)))
 
-            return {'columns': columns, 'rows': rows}
+            pagination['items_returned'] = len(rows)
+            if not pagination['complete_dataset']:
+                # The tool takes no next_token, so the way on is a smaller query
+                pagination.update(
+                    has_more=False,
+                    next_token=None,
+                    warning=f'Partial data: only the first {len(rows)} rows of the query result '
+                    'were read. Totals and counts computed from them undercount the real data. '
+                    'Aggregate or filter in the query, or run it again.',
+                )
+
+            return {'columns': columns, 'rows': rows, 'pagination': pagination}
 
         except Exception as e:
             # Use shared error handler for consistent error reporting
@@ -997,16 +1026,24 @@ class StorageLensQueryTool:
 
             # 9. Add query statistics and metadata
             stats = execution_details['Statistics']
-            formatted_response = {
+            details = {
                 'execution_time_ms': stats.get('TotalExecutionTimeInMillis', 0),
                 'data_scanned_bytes': stats.get('DataScannedInBytes', 0),
                 'engine_execution_time_ms': stats.get('EngineExecutionTimeInMillis', 0),
-                'columns': results['columns'],
-                'rows': results['rows'],
                 'query': formatted_query,
                 'manifest_location': manifest_location,
                 'data_location': data_location,
             }
+            # rows goes ahead of columns because the SQL offload stores the first list
+            formatted_response = with_pagination(
+                {'rows': results['rows'], 'columns': results['columns'], **details},
+                results['pagination'],
+            )
+            # A result that fits in one Athena page is always returned inline
+            if len(results['rows']) >= GET_QUERY_RESULTS_PAGE_SPEC.page_max:
+                formatted_response = await convert_response_if_needed(
+                    self.ctx, formatted_response, 'storage_lens_run_query', **details
+                )
 
             return format_response('success', formatted_response)
 
@@ -1030,6 +1067,7 @@ IMPORTANT USAGE GUIDELINES:
 - Reference the Storage Lens metrics table with the {table} placeholder (or its qualified <database>.<table> name). A query that does neither is rejected with a validation_error. Every {table} is replaced; nothing else in the query is changed
 - database_name and table_name, if given, must start with a letter and contain only letters, digits and underscores (at most 255 characters); other values are rejected with a validation_error
 - Perform aggregations (GROUP BY) when analyzing data across multiple dimensions
+- All result rows are fetched, not only Athena's first page. A result of 1,000 rows or more is normally stored in a session SQL table instead of returned inline (data_stored is true): query table_name with the session-sql tool
 
 This tool allows you to analyze S3 Storage Lens metrics data using SQL queries.
 Storage Lens provides metrics about your S3 storage, including:
