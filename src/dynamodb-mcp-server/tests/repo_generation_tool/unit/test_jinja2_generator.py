@@ -1110,6 +1110,29 @@ class TestFormatSpecifierSupport:
         assert 'sk_builder=lambda entity: f"LESSON#{entity.lesson_order:05d}"' in entity_code
         assert 'sk_lookup_builder=lambda lesson_order: f"LESSON#{lesson_order:05d}"' in entity_code
 
+    def test_substitute_self_params_keeps_format_specifiers(self, tmp_path):
+        """GSI key builders use self.<param>, including for {param:format} placeholders."""
+        schema = {
+            'tables': [
+                {
+                    'table_config': {'table_name': 'T', 'partition_key': 'pk', 'sort_key': 'sk'},
+                    'entities': {},
+                }
+            ]
+        }
+        schema_path = tmp_path / 'schema.json'
+        schema_path.write_text(json.dumps(schema))
+        substitute = Jinja2Generator(str(schema_path)).env.filters['substitute_self_params']
+
+        assert substitute('SCORE#{score}', ['score']) == 'SCORE#{self.score}'
+        assert substitute('SCORE#{score:05d}', ['score']) == 'SCORE#{self.score:05d}'
+        assert (
+            substitute('S#{score:08d}#U#{user_id}', ['score', 'user_id'])
+            == 'S#{self.score:08d}#U#{self.user_id}'
+        )
+        # Names that are not parameters (or only share a prefix) are left alone.
+        assert substitute('X#{other:05d}#{scores}', ['score']) == 'X#{other:05d}#{scores}'
+
     def test_mixed_format_specifiers(self, tmp_path):
         """Test templates with multiple parameters and mixed format specifiers."""
         schema = {
