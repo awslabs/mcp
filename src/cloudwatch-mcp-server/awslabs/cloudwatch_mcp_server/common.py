@@ -27,6 +27,15 @@ def filter_by_prefixes(strings: Set[str], prefixes: Set[str]) -> Set[str]:
     return {s for s in strings if any(s.startswith(p) for p in prefixes)}
 
 
+def parse_iso8601(value: str) -> datetime.datetime:
+    """Parse an ISO 8601 timestamp; a value without an offset is UTC."""
+    # fromisoformat() rejects a 'Z' suffix before Python 3.11
+    if value.endswith(('Z', 'z')):
+        value = f'{value[:-1]}+00:00'
+    parsed = datetime.datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
+
+
 def epoch_ms_to_utc_iso(ms: int) -> str:
     """Convert milliseconds since epoch to an ISO 8601 timestamp string."""
     # Use replace to convert 'Z' suffix to '+00:00' for compatibility with fromisoformat()

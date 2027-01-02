@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- A CloudWatch Logs Insights query was left running when the client cancelled `execute_log_insights_query` or `analyze_log_group`, or when `execute_cwl_insights_batch` hit an error while polling. The query is now stopped with `StopQuery`.
+- `execute_cwl_insights_batch` sent log group ARNs in `logGroupNames`, which does not allow them; a list containing an ARN is now sent in `logGroupIdentifiers`.
+- The Logs tools read a timestamp without an offset in the host's local time zone, and `analyze_log_group` failed on one when an anomaly existed. Such a timestamp is now read as UTC.
+- The Logs tools rejected timestamps ending in `Z` on Python 3.10.
+- Alarm investigation suggestions could print a local time followed by `UTC`.
+
 ## [0.3.0] - 2026-09-15
 
 ### Security

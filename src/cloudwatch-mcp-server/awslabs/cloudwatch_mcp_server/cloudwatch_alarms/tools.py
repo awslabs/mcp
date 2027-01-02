@@ -523,6 +523,10 @@ class CloudWatchAlarmsTools:
                 state_reason=None,
             )
 
+    def _format_utc(self, value: datetime) -> str:
+        """Render a timestamp in UTC; boto3 can return it in the local zone."""
+        return f'{datetime(*value.utctimetuple()[:6]):%Y-%m-%d %H:%M:%S} UTC'
+
     def _generate_time_range_suggestions(
         self, history_items: List[AlarmHistoryItem], alarm_details: AlarmDetails
     ) -> List[TimeRangeSuggestion]:
@@ -557,7 +561,7 @@ class CloudWatchAlarmsTools:
                 start_time = transition.timestamp - timedelta(seconds=window_before_seconds)
                 end_time = transition.timestamp + timedelta(seconds=window_after_seconds)
 
-                reason = f'Investigation window for alarm transition to ALARM state at {transition.timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")} (based on {evaluation_periods} evaluation periods of {period}s each)'
+                reason = f'Investigation window for alarm transition to ALARM state at {self._format_utc(transition.timestamp)} (based on {evaluation_periods} evaluation periods of {period}s each)'
 
                 suggestions.append(
                     TimeRangeSuggestion(start_time=start_time, end_time=end_time, reason=reason)
@@ -594,7 +598,7 @@ class CloudWatchAlarmsTools:
                     cluster_start = cluster[0].timestamp - timedelta(seconds=window_before_seconds)
                     cluster_end = cluster[-1].timestamp + timedelta(seconds=window_after_seconds)
 
-                    reason = f'Alarm flapping detected: {len(cluster)} transitions to ALARM state between {cluster[0].timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")} and {cluster[-1].timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")}'
+                    reason = f'Alarm flapping detected: {len(cluster)} transitions to ALARM state between {self._format_utc(cluster[0].timestamp)} and {self._format_utc(cluster[-1].timestamp)}'
 
                     suggestions.append(
                         TimeRangeSuggestion(

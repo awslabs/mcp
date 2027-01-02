@@ -108,7 +108,7 @@ result = await execute_cwl_insights_batch(
 - Monitor `summary.warnings` for optimization suggestions
 
 **Common errors and solutions:**
-- `Invalid ISO 8601 timestamp`: Ensure timestamps include timezone (e.g., `+00:00`)
+- `Invalid ISO 8601 timestamp`: Use e.g. `2025-04-19T20:00:00+00:00`; a timestamp without an offset is read as UTC
 - `start_time must be before end_time`: Check time range order
 - `Query failed... bad query syntax`: Verify query syntax at [AWS Logs Insights docs](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_QuerySyntax.html)
 - Large result warnings: Add `| limit N` to query or use smaller time ranges
