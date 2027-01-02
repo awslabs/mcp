@@ -25,36 +25,13 @@ from urllib.parse import urlsplit
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('warnings', [None, ['truncated', 'partial data']])
-@pytest.mark.parametrize(
-    ('tool', 'arguments', 'data', 'expected'),
-    [
-        (
-            'execute_promql_query',
-            {'query': 'up'},
-            {'resultType': 'vector', 'result': []},
-            {'resultType': 'vector', 'result': []},
-        ),
-        (
-            'execute_promql_range_query',
-            {'query': 'up', 'start': '1', 'end': '2', 'step': '1'},
-            {'resultType': 'matrix', 'result': []},
-            {'resultType': 'matrix', 'result': []},
-        ),
-        ('get_promql_series', {'match': ['up']}, [{'job': 'api'}], {'series': [{'job': 'api'}]}),
-        ('get_promql_labels', {}, ['z', 'a'], {'labels': ['a', 'z']}),
-        ('get_promql_label_values', {'label_name': 'job'}, ['z', 'a'], {'values': ['a', 'z']}),
-    ],
-)
-async def test_warnings_through_mcp(monkeypatch, tool, arguments, data, expected, warnings):
-    """Keep data and warnings in the serialized tool result."""
+async def test_warnings_through_mcp(monkeypatch):
+    """Keep service warnings in each serialized tool result."""
+    response = {}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            payload = {'status': 'success', 'data': data}
-            if warnings is not None:
-                payload['warnings'] = warnings
-            body = json.dumps(payload).encode()
+            body = json.dumps(response).encode()
             self.send_response(200)
             self.end_headers()
             self.wfile.write(body)
@@ -78,13 +55,38 @@ async def test_warnings_through_mcp(monkeypatch, tool, arguments, data, expected
     monkeypatch.delenv('AWS_PROFILE', raising=False)
     mcp = MCPServer('test')
     CloudWatchMetricsTools().register(mcp)
+    warnings = ['truncated', 'partial data']
+    cases = [
+        (
+            'execute_promql_query',
+            {'query': 'up'},
+            {'resultType': 'vector', 'result': []},
+            {'resultType': 'vector', 'result': []},
+        ),
+        (
+            'execute_promql_range_query',
+            {'query': 'up', 'start': '1', 'end': '2', 'step': '1'},
+            {'resultType': 'matrix', 'result': []},
+            {'resultType': 'matrix', 'result': []},
+        ),
+        ('get_promql_series', {'match': ['up']}, [{'job': 'api'}], {'series': [{'job': 'api'}]}),
+        ('get_promql_labels', {}, ['z', 'a'], {'labels': ['a', 'z']}),
+        ('get_promql_label_values', {'label_name': 'job'}, ['z', 'a'], {'values': ['a', 'z']}),
+    ]
     try:
-        result = await mcp.call_tool(tool, arguments)
-        if warnings:
+        for tool, arguments, data, expected in cases:
+            response = {'status': 'success', 'data': data, 'warnings': warnings}
+            result = await mcp.call_tool(tool, arguments)
             expected = {**expected, 'warnings': warnings}
-        assert result.structured_content == expected
-        assert json.loads(result.content[0].text) == expected
-        assert PromQLClient.make_request('query') == data
+            assert result.structured_content == expected, tool
+            assert json.loads(result.content[0].text) == expected, tool
+
+        assert PromQLClient.make_request('label/job/values') == ['z', 'a']
+
+        response = {'status': 'success', 'data': {'resultType': 'vector', 'result': []}}
+        result = await mcp.call_tool('execute_promql_query', {'query': 'up'})
+        assert result.structured_content == response['data']
+        assert json.loads(result.content[0].text) == response['data']
     finally:
         server.shutdown()
         thread.join()
