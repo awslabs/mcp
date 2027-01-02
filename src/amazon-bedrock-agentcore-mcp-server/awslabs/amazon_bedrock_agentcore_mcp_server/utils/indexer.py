@@ -122,8 +122,8 @@ class IndexSearch:
         haystack = ' '.join(part for part in haystack_parts if part)
 
         for tok in _TOKEN.findall(haystack):
-            self.doc_indices.setdefault(tok, []).append(idx)
             if tok not in seen:
+                self.doc_indices.setdefault(tok, []).append(idx)
                 self.doc_frequency[tok] = self.doc_frequency.get(tok, 0) + 1
                 seen.add(tok)
 
@@ -161,6 +161,10 @@ class IndexSearch:
                 return _TITLE_BOOST_SHORT
             return _TITLE_BOOST_LONG
 
+        def _count_token(text: str, token: str) -> int:
+            """Count exact token matches using the same tokenizer as the index."""
+            return sum(1 for tok in _TOKEN.findall(text.lower()) if tok == token)
+
         def _calculate_md_score(doc: Doc, token: str) -> float:
             """Calculate enhanced relevance score for Markdown content.
 
@@ -179,29 +183,26 @@ class IndexSearch:
                 - Link text matches: 2x weight
                 - Body text: 1x weight (base)
             """
-            content_lower = doc.content.lower()
-            title_lower = doc.index_title.lower()
-
             # Base content frequency
-            content_tf = content_lower.count(token)
+            content_tf = _count_token(doc.content, token)
 
             # Title matches (highest weight)
-            title_tf = title_lower.count(token) * _title_boost_for(doc)
+            title_tf = _count_token(doc.index_title, token) * _title_boost_for(doc)
 
             # Header matches (high weight)
-            header_tf = 0
-            for header in _MD_HEADER.findall(doc.content):
-                header_tf += header.lower().count(token) * 4
+            header_tf = sum(
+                _count_token(header, token) * 4 for header in _MD_HEADER.findall(doc.content)
+            )
 
             # Code block matches (medium weight for tech docs)
-            code_tf = 0
-            for code in _MD_CODE_BLOCK.findall(doc.content):
-                code_tf += code.lower().count(token) * 2
+            code_tf = sum(
+                _count_token(code, token) * 2 for code in _MD_CODE_BLOCK.findall(doc.content)
+            )
 
             # Link text matches (medium weight)
-            link_tf = 0
-            for link in _MD_LINK_TEXT.findall(doc.content):
-                link_tf += link.lower().count(token) * 2
+            link_tf = sum(
+                _count_token(link, token) * 2 for link in _MD_LINK_TEXT.findall(doc.content)
+            )
 
             return float(content_tf + title_tf + header_tf + code_tf + link_tf)
 
