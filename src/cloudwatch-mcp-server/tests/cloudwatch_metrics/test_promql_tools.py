@@ -62,6 +62,7 @@ class TestExecutePromQLQuery:
             params={'query': 'up'},
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
@@ -78,6 +79,7 @@ class TestExecutePromQLQuery:
             params={'query': 'up', 'time': '2024-01-01T00:00:00Z'},
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
@@ -128,6 +130,7 @@ class TestExecutePromQLRangeQuery:
             },
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
@@ -165,6 +168,7 @@ class TestGetPromQLLabelValues:
             params={},
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
@@ -185,6 +189,7 @@ class TestGetPromQLLabelValues:
             params={'match[]': '{"@instrumentation.@name"="cloudwatch.aws/ec2"}'},
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
@@ -206,6 +211,7 @@ class TestGetPromQLLabelValues:
             params={'start': '2024-01-01T00:00:00Z', 'end': '2024-01-02T00:00:00Z'},
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
@@ -260,6 +266,7 @@ class TestGetPromQLSeries:
             },
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
@@ -289,6 +296,7 @@ class TestGetPromQLLabels:
             params={},
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
@@ -308,6 +316,7 @@ class TestGetPromQLLabels:
             params={'match[]': '{"@instrumentation.@name"="cloudwatch.aws/lambda"}'},
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
@@ -328,6 +337,7 @@ class TestGetPromQLLabels:
             params={'start': '2024-01-01T00:00:00Z', 'end': '2024-01-02T00:00:00Z'},
             region='us-east-1',
             profile_name=None,
+            warnings=[],
         )
 
     @patch('awslabs.cloudwatch_mcp_server.cloudwatch_metrics.tools.PromQLClient.make_request')
