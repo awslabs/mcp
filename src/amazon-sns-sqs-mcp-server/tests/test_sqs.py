@@ -290,6 +290,58 @@ class TestSQSTools:
             'QueueUrl': 'https://sqs.us-east-1.amazonaws.com/123456789012/test-queue.fifo'
         }
 
+    def _capture_create_queue(self):
+        """Register create_queue against a mock MCP and return (func, client)."""
+        mock_mcp = MagicMock()
+        captured = {}
+
+        def capture_func(func):
+            captured['func'] = func
+            return func
+
+        mock_mcp.tool.return_value = capture_func
+        mock_sqs_client = MagicMock()
+        create_queue_override(mock_mcp, MagicMock(return_value=mock_sqs_client), '')
+        return captured['func'], mock_sqs_client
+
+    def test_create_queue_fifo_keeps_caller_throughput_settings(self):
+        """Caller-supplied FIFO dedup scope and throughput limit are not overwritten."""
+        create_queue, mock_sqs_client = self._capture_create_queue()
+
+        create_queue(
+            queue_name='test-queue.fifo',
+            attributes={'DeduplicationScope': 'queue', 'FifoThroughputLimit': 'perQueue'},
+            tags={},
+            region='us-east-1',
+        )
+
+        mock_sqs_client.create_queue.assert_called_with(
+            QueueName='test-queue.fifo',
+            Attributes={
+                'DeduplicationScope': 'queue',
+                'FifoThroughputLimit': 'perQueue',
+                'FifoQueue': 'true',
+            },
+            tags={MCP_SERVER_VERSION_TAG: MCP_SERVER_VERSION},
+        )
+
+    def test_create_queue_fifo_queue_dedup_scope_does_not_get_per_group_limit(self):
+        """A queue-level dedup scope does not get the per-message-group throughput default."""
+        create_queue, mock_sqs_client = self._capture_create_queue()
+
+        create_queue(
+            queue_name='test-queue.fifo',
+            attributes={'DeduplicationScope': 'queue'},
+            tags={},
+            region='us-east-1',
+        )
+
+        mock_sqs_client.create_queue.assert_called_with(
+            QueueName='test-queue.fifo',
+            Attributes={'DeduplicationScope': 'queue', 'FifoQueue': 'true'},
+            tags={MCP_SERVER_VERSION_TAG: MCP_SERVER_VERSION},
+        )
+
     def test_is_mutative_action_allowed_exception(self):
         """Test is_mutative_action_allowed function with exception."""
         # Mock FastMCP

@@ -40,11 +40,15 @@ def create_queue_override(mcp: MCPServer, sqs_client_getter: BOTO3_CLIENT_GETTER
             'Attributes': attributes.copy(),  # Create a copy to avoid modifying the original
         }
 
-        # Set FIFO queue attributes if name ends with .fifo
+        # Set FIFO queue attributes if name ends with .fifo. High throughput mode is
+        # the default, but deduplication and throughput settings passed by the caller
+        # are kept. perMessageGroupId is only valid with a messageGroup scope.
         if queue_name.endswith('.fifo'):
-            create_params['Attributes']['FifoQueue'] = 'true'
-            create_params['Attributes']['DeduplicationScope'] = 'messageGroup'
-            create_params['Attributes']['FifoThroughputLimit'] = 'perMessageGroupId'
+            queue_attributes = create_params['Attributes']
+            queue_attributes['FifoQueue'] = 'true'
+            queue_attributes.setdefault('DeduplicationScope', 'messageGroup')
+            if queue_attributes['DeduplicationScope'] == 'messageGroup':
+                queue_attributes.setdefault('FifoThroughputLimit', 'perMessageGroupId')
 
         # Add MCP server version tag
         tags_copy = tags.copy()
