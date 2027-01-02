@@ -2145,3 +2145,115 @@ async def test_add_inline_policy_non_dict_statement(handler, mock_iam_client):
     assert result.is_error
     assert 'must be a JSON object' in result.content[0].text
     mock_iam_client.put_role_policy.assert_not_called()
+
+
+USED_BUCKET = 'company-raw-data'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'service, operation, token_key, first_page, last_page',
+    [
+        (
+            'glue',
+            'get_connections',
+            'NextToken',
+            {'ConnectionList': [{'ConnectionProperties': {}}]},
+            {
+                'ConnectionList': [
+                    {
+                        'ConnectionProperties': {
+                            'JDBC_CONNECTION_URL': f'jdbc:awsathena://S3OutputLocation=s3://{USED_BUCKET}/'
+                        }
+                    }
+                ]
+            },
+        ),
+        (
+            'glue',
+            'get_crawlers',
+            'NextToken',
+            {'Crawlers': [{'Targets': {'S3Targets': [{'Path': 's3://other-bucket/'}]}}]},
+            {'Crawlers': [{'Targets': {'S3Targets': [{'Path': f's3://{USED_BUCKET}/'}]}}]},
+        ),
+        (
+            'glue',
+            'get_jobs',
+            'NextToken',
+            {'Jobs': [{'DefaultArguments': {'--TempDir': 's3://other-bucket/tmp/'}}]},
+            {'Jobs': [{'DefaultArguments': {'--TempDir': f's3://{USED_BUCKET}/tmp/'}}]},
+        ),
+        (
+            'athena',
+            'list_work_groups',
+            'NextToken',
+            {'WorkGroups': [{'Name': 'other'}]},
+            {'WorkGroups': [{'Name': 'uses-bucket'}]},
+        ),
+        (
+            'emr',
+            'list_clusters',
+            'Marker',
+            {'Clusters': [{'Id': 'other'}]},
+            {'Clusters': [{'Id': 'uses-bucket'}]},
+        ),
+    ],
+)
+async def test_analyze_s3_usage_finds_usage_on_later_pages(
+    handler, mock_s3_client, service, operation, token_key, first_page, last_page
+):
+    """A bucket used by a resource on a later page must not be reported as idle."""
+    handler.s3_client = mock_s3_client
+    mock_s3_client.list_buckets.return_value = {'Buckets': [{'Name': USED_BUCKET}]}
+    mock_s3_client.list_objects_v2.return_value = {
+        'KeyCount': 1,
+        'Contents': [{'LastModified': datetime.now() - timedelta(days=200)}],
+    }
+
+    clients = {'glue': Mock(), 'athena': Mock(), 'emr': Mock()}
+    clients['glue'].get_connections.return_value = {'ConnectionList': []}
+    clients['glue'].get_crawlers.return_value = {'Crawlers': []}
+    clients['glue'].get_jobs.return_value = {'Jobs': []}
+    clients['athena'].list_work_groups.return_value = {'WorkGroups': []}
+    clients['athena'].get_work_group.side_effect = lambda WorkGroup: {
+        'WorkGroup': {
+            'Configuration': {
+                'ResultConfiguration': {
+                    'OutputLocation': f's3://{USED_BUCKET}/'
+                    if WorkGroup == 'uses-bucket'
+                    else 's3://other-bucket/'
+                }
+            }
+        }
+    }
+    clients['emr'].list_clusters.return_value = {'Clusters': []}
+    clients['emr'].describe_cluster.side_effect = lambda ClusterId: {
+        'Cluster': {
+            'LogUri': f's3://{USED_BUCKET}/'
+            if ClusterId == 'uses-bucket'
+            else 's3://other-bucket/'
+        }
+    }
+
+    # An empty page in the middle that still has a token must not stop the search.
+    empty_page = {key: [] for key in first_page}
+    getattr(clients[service], operation).side_effect = [
+        {**first_page, token_key: 'token-1'},
+        {**empty_page, token_key: 'token-2'},
+        last_page,
+    ]
+
+    with patch(
+        'awslabs.aws_dataprocessing_mcp_server.handlers.commons.common_resource_handler.AwsHelper'
+    ) as mock_aws_helper:
+        mock_aws_helper.create_boto3_client.side_effect = lambda name: clients[name]
+        result = await handler.analyze_s3_usage_for_data_processing(Mock())
+
+    response = CallToolResultWrapper(result)
+    assert not response.is_error
+    assert USED_BUCKET in response.service_usage[service]
+    assert USED_BUCKET not in response.service_usage['idle']
+    calls = getattr(clients[service], operation).call_args_list
+    assert [call.kwargs.get(token_key) for call in calls] == [None, 'token-1', 'token-2']
+    if service == 'emr':
+        assert all(call.kwargs['ClusterStates'] == ['RUNNING', 'WAITING'] for call in calls)
