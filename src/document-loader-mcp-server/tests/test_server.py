@@ -1205,6 +1205,9 @@ def test_extract_slides_sync_pptx():
     import tempfile
 
     with tempfile.TemporaryDirectory() as output_dir:
+        deck = os.path.join(output_dir, 'slides.pptx')
+        with open(deck, 'wb') as f:
+            f.write(b'deck')
         with patch(
             'awslabs.document_loader_mcp_server.server._convert_to_pdf_with_soffice'
         ) as mock_soffice:
@@ -1216,7 +1219,7 @@ def test_extract_slides_sync_pptx():
                 mock_page = MagicMock()
                 mock_convert.return_value = [mock_page]
 
-                result = _extract_slides_sync('/test/slides.pptx', output_dir, 200, 'png')
+                result = _extract_slides_sync(deck, output_dir, 200, 'png')
                 assert len(result) == 1
                 assert 'slide_1.png' in result[0]
                 mock_soffice.assert_called_once()

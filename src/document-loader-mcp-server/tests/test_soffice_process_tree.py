@@ -180,6 +180,7 @@ async def test_tool_cancel_stops_soffice_and_removes_temp_dir(fake_soffice, tmp_
     scratch.mkdir()
     monkeypatch.setattr(tempfile, 'tempdir', str(scratch))
     monkeypatch.setenv('DOCUMENT_BASE_DIR', str(tmp_path))
+    (tmp_path / 'in.pptx').write_bytes(b'deck')
     out_dir = tmp_path / 'out'
     out_dir.mkdir()
 
