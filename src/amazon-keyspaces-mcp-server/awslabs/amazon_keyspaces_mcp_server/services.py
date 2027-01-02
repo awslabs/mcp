@@ -243,26 +243,32 @@ class QueryAnalysisService:
 
     def _extract_partition_key_columns(self, table_details: Dict[str, Any]) -> List[str]:
         """Extract partition key columns from table details."""
+        if table_details.get('partition_key'):
+            return list(table_details['partition_key'])
+
         partition_keys = []
 
         # Extract partition key columns from table details
         columns = table_details.get('columns', [])
 
         for column in columns:
-            if column.get('is_partition_key'):
+            if column.get('is_partition_key') or column.get('kind') == 'partition_key':
                 partition_keys.append(column.get('name'))
 
         return partition_keys
 
     def _extract_clustering_columns(self, table_details: Dict[str, Any]) -> List[str]:
         """Extract clustering columns from table details."""
+        if table_details.get('clustering_columns'):
+            return list(table_details['clustering_columns'])
+
         clustering_columns = []
 
         # Extract clustering columns from table details
         columns = table_details.get('columns', [])
 
         for column in columns:
-            if column.get('is_clustering_column'):
+            if column.get('is_clustering_column') or column.get('kind') == 'clustering':
                 clustering_columns.append(column.get('name'))
 
         return clustering_columns
@@ -271,10 +277,11 @@ class QueryAnalysisService:
         self, partition_key_columns: List[str], where_conditions: List[str]
     ) -> bool:
         """Check if all partition key columns are used in WHERE conditions."""
-        return all(
-            pk.lower() in [cond.lower() for cond in where_conditions]
-            for pk in partition_key_columns
-        )
+        if not partition_key_columns:
+            return False
+
+        where_columns = {cond.lower() for cond in where_conditions}
+        return all(pk.lower() in where_columns for pk in partition_key_columns)
 
     def _check_clustering_column_usage(
         self, clustering_columns: List[str], where_conditions: List[str]
