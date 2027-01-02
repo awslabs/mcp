@@ -12,12 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import copy
 from awslabs.aws_network_mcp_server.utils.aws_common import get_aws_client
 from awslabs.aws_network_mcp_server.utils.formatters import format_routes
 from fastmcp.exceptions import ToolError
 from pydantic import Field
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional, Set, Tuple
 
 
 async def simulate_cwan_route_change(
@@ -88,66 +87,85 @@ async def simulate_cwan_route_change(
             f'There was an error when trying to get the core network details. Error: {str(e)}.'
         )
 
-    all_routes = {}
-    routes_to_change = []
+    # Index requested changes by attachment_id (first matching change wins, O(C)).
+    change_map: Dict[str, Dict[str, str]] = {}
+    for change in changes:
+        change_map.setdefault(change['attachment_id'], change)
+    get_change = change_map.get
+
+    all_routes: Dict[str, List[Dict[str, Any]]] = {}
+    routes_to_change: List[Tuple[Dict[str, Any], str, str, Optional[str]]] = []
+    removed_cidrs_by_key: Dict[str, Set[str]] = {}
 
     for segment in core_network['Segments']:
         if region not in segment['EdgeLocations']:
             continue
 
+        seg_name = segment['Name']
         routes = nm_client.get_network_routes(
             GlobalNetworkId=global_network_id,
             RouteTableIdentifier={
                 'CoreNetworkSegmentEdge': {
                     'CoreNetworkId': core_network_id,
-                    'SegmentName': segment['Name'],
+                    'SegmentName': seg_name,
                     'EdgeLocation': region,
                 }
             },
         )['NetworkRoutes']
 
-        key = f'{segment["Name"]}/{region}'
+        key = f'{seg_name}/{region}'
         all_routes[key] = routes
+        if not change_map or not routes:
+            continue
+
+        removed_cidrs: Optional[Set[str]] = None
+        append_change = routes_to_change.append
         for route in routes:
-            dest = route.get('Destinations', [{}])[0]
+            destinations = route.get('Destinations')
+            if not destinations:
+                continue
+            dest = destinations[0]
             attachment = dest.get('TransitGatewayAttachmentId') or dest.get(
                 'CoreNetworkAttachmentId'
             )
-            for change in changes:
-                if attachment == change['attachment_id']:
-                    routes_to_change.append(
-                        {
-                            'route': route,
-                            'segment': segment['Name'],
-                            'new_segment': change.get('segment'),
-                        }
-                    )
-                    break
+            if attachment is None:
+                continue
+            matched_change = get_change(attachment)
+            if matched_change is not None:
+                append_change((route, seg_name, attachment, matched_change.get('segment')))
+                if removed_cidrs is None:
+                    removed_cidrs = {route['DestinationCidrBlock']}
+                    removed_cidrs_by_key[key] = removed_cidrs
+                else:
+                    removed_cidrs.add(route['DestinationCidrBlock'])
 
-    modified_routes = copy.deepcopy(all_routes)
-    changes = []
-    segment_changes = {}
+    # Build modified route tables in a single linear pass without deep-copying untouched data.
+    modified_routes: Dict[str, List[Dict[str, Any]]] = {}
+    for key, routes in all_routes.items():
+        removed_cidrs = removed_cidrs_by_key.get(key)
+        if removed_cidrs:
+            modified_routes[key] = [
+                r for r in routes if r['DestinationCidrBlock'] not in removed_cidrs
+            ]
+        else:
+            modified_routes[key] = routes
 
-    for item in routes_to_change:
-        route = item['route']
-        old_segment = item['segment']
-        new_segment = item['new_segment']
+    change_records: List[Dict[str, Any]] = []
+    segment_changes: Dict[str, Dict[str, int]] = {}
+    added_by_key: Dict[str, List[Dict[str, Any]]] = {}
+
+    for route, old_segment, attachment, new_segment in routes_to_change:
         destination_cidr = route['DestinationCidrBlock']
-        dest = route.get('Destinations', [{}])[0]
-        attachment = dest.get('TransitGatewayAttachmentId') or dest.get('CoreNetworkAttachmentId')
-
-        old_key = f'{old_segment}/{region}'
-        modified_routes[old_key] = [
-            r for r in modified_routes[old_key] if r['DestinationCidrBlock'] != destination_cidr
-        ]
 
         if new_segment:
             new_key = f'{new_segment}/{region}'
-            if new_key not in modified_routes:
-                modified_routes[new_key] = []
-            modified_routes[new_key].append(route)
+            added_list = added_by_key.get(new_key)
+            if added_list is None:
+                added_by_key[new_key] = [route]
+            else:
+                added_list.append(route)
 
-            changes.append(
+            change_records.append(
                 {
                     'action': 'moved',
                     'destination': destination_cidr,
@@ -157,11 +175,13 @@ async def simulate_cwan_route_change(
                 }
             )
 
-            if new_segment not in segment_changes:
-                segment_changes[new_segment] = {'removed': 0, 'added': 0}
-            segment_changes[new_segment]['added'] += 1
+            seg_counts = segment_changes.get(new_segment)
+            if seg_counts is None:
+                segment_changes[new_segment] = {'removed': 0, 'added': 1}
+            else:
+                seg_counts['added'] += 1
         else:
-            changes.append(
+            change_records.append(
                 {
                     'action': 'removed',
                     'destination': destination_cidr,
@@ -170,9 +190,70 @@ async def simulate_cwan_route_change(
                 }
             )
 
-        if old_segment not in segment_changes:
-            segment_changes[old_segment] = {'removed': 0, 'added': 0}
-        segment_changes[old_segment]['removed'] += 1
+        old_counts = segment_changes.get(old_segment)
+        if old_counts is None:
+            segment_changes[old_segment] = {'removed': 1, 'added': 0}
+        else:
+            old_counts['removed'] += 1
+
+    changed_keys: Set[str] = set(removed_cidrs_by_key)
+    for new_key, added_routes in added_by_key.items():
+        changed_keys.add(new_key)
+        removed_cidrs = removed_cidrs_by_key.get(new_key)
+        if removed_cidrs:
+            added_routes = [
+                r for r in added_routes if r['DestinationCidrBlock'] not in removed_cidrs
+            ]
+        existing = modified_routes.get(new_key)
+        if existing is not None:
+            if existing is all_routes.get(new_key):
+                existing = list(existing)
+                modified_routes[new_key] = existing
+            existing.extend(added_routes)
+        else:
+            modified_routes[new_key] = added_routes
+
+    before_formatted = format_routes(all_routes, core_network_id)
+    if not changed_keys:
+        if isinstance(before_formatted, dict) and 'segments' in before_formatted:
+            after_formatted = {
+                **before_formatted,
+                'segments': {
+                    seg_name: {
+                        **seg_data,
+                        'regions': {
+                            reg: {**reg_data, 'routes': list(reg_data['routes'])}
+                            for reg, reg_data in seg_data['regions'].items()
+                        },
+                    }
+                    for seg_name, seg_data in before_formatted['segments'].items()
+                },
+            }
+        else:
+            after_formatted = format_routes(modified_routes, core_network_id)
+    elif isinstance(before_formatted, dict) and 'segments' in before_formatted:
+        after_partial = format_routes(
+            {k: modified_routes[k] for k in changed_keys}, core_network_id
+        )
+        before_segments = before_formatted['segments']
+        partial_segments = after_partial['segments']
+        after_segments: Dict[str, Any] = {}
+        for key in modified_routes:
+            seg_name = key.split('/', 1)[0]
+            if key in changed_keys:
+                after_segments[seg_name] = partial_segments[seg_name]
+            else:
+                orig_seg = before_segments[seg_name]
+                after_segments[seg_name] = {
+                    **orig_seg,
+                    'regions': {
+                        reg: {**reg_data, 'routes': list(reg_data['routes'])}
+                        for reg, reg_data in orig_seg['regions'].items()
+                    },
+                }
+        after_formatted = {**before_formatted, 'segments': after_segments}
+    else:
+        after_formatted = format_routes(modified_routes, core_network_id)
 
     return {
         'summary': {
@@ -180,9 +261,9 @@ async def simulate_cwan_route_change(
             'region': region,
             'segment_changes': segment_changes,
         },
-        'changes': changes,
+        'changes': change_records,
         'route_tables': {
-            'before': format_routes(all_routes, core_network_id),
-            'after': format_routes(modified_routes, core_network_id),
+            'before': before_formatted,
+            'after': after_formatted,
         },
     }
