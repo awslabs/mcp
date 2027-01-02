@@ -285,3 +285,217 @@ class TestSimulateCloudWanRouteChange:
         )
 
         mock_get_client.assert_called_with('networkmanager', 'us-east-1', 'test-profile')
+
+    @patch.object(simulate_module, 'get_aws_client')
+    @pytest.mark.asyncio
+    async def test_route_tables_formatted_and_unmodified_segments_isolated(
+        self, mock_get_client, mock_core_network
+    ):
+        """Verify real format_routes output, unchanged segments, and no mutation of inputs."""
+
+        def mock_get_routes(**kwargs):
+            segment_name = kwargs['RouteTableIdentifier']['CoreNetworkSegmentEdge']['SegmentName']
+            if segment_name == 'segment-a':
+                return {
+                    'NetworkRoutes': [
+                        {
+                            'DestinationCidrBlock': '10.0.0.0/16',
+                            'Destinations': [{'CoreNetworkAttachmentId': 'attachment-123'}],
+                            'Type': 'PROPAGATED',
+                            'State': 'ACTIVE',
+                        },
+                        {
+                            'DestinationCidrBlock': '10.2.0.0/16',
+                            'Destinations': [{'TransitGatewayAttachmentId': 'attachment-keep'}],
+                            'Type': 'STATIC',
+                            'State': 'ACTIVE',
+                        },
+                        {
+                            'DestinationCidrBlock': '10.9.0.0/16',
+                            'Type': 'STATIC',
+                            'State': 'BLACKHOLE',
+                        },
+                    ]
+                }
+            return {
+                'NetworkRoutes': [
+                    {
+                        'DestinationCidrBlock': '10.1.0.0/16',
+                        'Destinations': [{'TransitGatewayAttachmentId': 'attachment-456'}],
+                        'Type': 'PROPAGATED',
+                        'State': 'ACTIVE',
+                    }
+                ]
+            }
+
+        mock_client = MagicMock()
+        mock_client.get_core_network.return_value = mock_core_network
+        mock_client.get_network_routes.side_effect = mock_get_routes
+        mock_get_client.return_value = mock_client
+
+        result = await simulate_module.simulate_cwan_route_change(
+            changes=[{'attachment_id': 'attachment-123', 'segment': 'segment-b'}],
+            region='us-east-1',
+            cloudwan_region='us-east-1',
+            core_network_id='core-123',
+        )
+
+        before_a = result['route_tables']['before']['segments']['segment-a']['regions'][
+            'us-east-1'
+        ]['routes']
+        after_a = result['route_tables']['after']['segments']['segment-a']['regions']['us-east-1'][
+            'routes'
+        ]
+        after_b = result['route_tables']['after']['segments']['segment-b']['regions']['us-east-1'][
+            'routes'
+        ]
+
+        assert [r['destination'] for r in before_a] == [
+            '10.0.0.0/16',
+            '10.2.0.0/16',
+            '10.9.0.0/16',
+        ]
+        assert [r['destination'] for r in after_a] == ['10.2.0.0/16', '10.9.0.0/16']
+        assert [r['destination'] for r in after_b] == ['10.1.0.0/16', '10.0.0.0/16']
+
+        # Mutating after must not affect before or input dicts
+        after_a.clear()
+        assert len(before_a) == 3
+
+    @patch.object(simulate_module, 'get_aws_client')
+    @pytest.mark.asyncio
+    async def test_duplicate_attachment_changes_first_wins_and_new_target_segment(
+        self, mock_get_client, mock_core_network
+    ):
+        """First matching change wins for duplicate attachment_id and new segments are created."""
+
+        def mock_get_routes(**kwargs):
+            segment_name = kwargs['RouteTableIdentifier']['CoreNetworkSegmentEdge']['SegmentName']
+            if segment_name == 'segment-a':
+                return {
+                    'NetworkRoutes': [
+                        {
+                            'DestinationCidrBlock': '10.0.0.0/16',
+                            'Destinations': [{'CoreNetworkAttachmentId': 'attachment-123'}],
+                            'Type': 'PROPAGATED',
+                            'State': 'ACTIVE',
+                        }
+                    ]
+                }
+            return {'NetworkRoutes': []}
+
+        mock_client = MagicMock()
+        mock_client.get_core_network.return_value = mock_core_network
+        mock_client.get_network_routes.side_effect = mock_get_routes
+        mock_get_client.return_value = mock_client
+
+        result = await simulate_module.simulate_cwan_route_change(
+            changes=[
+                {'attachment_id': 'attachment-123', 'segment': 'segment-new'},
+                {'attachment_id': 'attachment-123', 'segment': 'segment-b'},
+            ],
+            region='us-east-1',
+            cloudwan_region='us-east-1',
+            core_network_id='core-123',
+        )
+
+        assert result['summary']['segment_changes'] == {
+            'segment-new': {'removed': 0, 'added': 1},
+            'segment-a': {'removed': 1, 'added': 0},
+        }
+        assert result['changes'] == [
+            {
+                'action': 'moved',
+                'destination': '10.0.0.0/16',
+                'attachment': 'attachment-123',
+                'from': 'segment-a',
+                'to': 'segment-new',
+            }
+        ]
+        assert (
+            len(
+                result['route_tables']['after']['segments']['segment-new']['regions']['us-east-1'][
+                    'routes'
+                ]
+            )
+            == 1
+        )
+
+    @patch.object(simulate_module, 'get_aws_client')
+    @pytest.mark.asyncio
+    async def test_same_segment_move_and_duplicate_cidr_removal_semantics(
+        self, mock_get_client, mock_core_network
+    ):
+        """Same-segment moves and cross-segment same-CIDR removals match sequential filtering."""
+
+        def mock_get_routes(**kwargs):
+            segment_name = kwargs['RouteTableIdentifier']['CoreNetworkSegmentEdge']['SegmentName']
+            if segment_name == 'segment-a':
+                return {
+                    'NetworkRoutes': [
+                        {
+                            'DestinationCidrBlock': '10.0.0.0/16',
+                            'Destinations': [{'CoreNetworkAttachmentId': 'att-keep'}],
+                            'Type': 'STATIC',
+                            'State': 'ACTIVE',
+                        },
+                        {
+                            'DestinationCidrBlock': '10.0.0.0/16',
+                            'Destinations': [{'CoreNetworkAttachmentId': 'att-move'}],
+                            'Type': 'PROPAGATED',
+                            'State': 'ACTIVE',
+                        },
+                    ]
+                }
+            if segment_name == 'segment-b':
+                return {
+                    'NetworkRoutes': [
+                        {
+                            'DestinationCidrBlock': '10.0.0.0/16',
+                            'Destinations': [{'CoreNetworkAttachmentId': 'att-remove'}],
+                            'Type': 'PROPAGATED',
+                            'State': 'ACTIVE',
+                        },
+                        {
+                            'DestinationCidrBlock': '10.5.0.0/16',
+                            'Destinations': [{'CoreNetworkAttachmentId': 'att-stay'}],
+                            'Type': 'PROPAGATED',
+                            'State': 'ACTIVE',
+                        },
+                    ]
+                }
+            return {'NetworkRoutes': []}
+
+        mock_client = MagicMock()
+        mock_client.get_core_network.return_value = mock_core_network
+        mock_client.get_network_routes.side_effect = mock_get_routes
+        mock_get_client.return_value = mock_client
+
+        result = await simulate_module.simulate_cwan_route_change(
+            changes=[
+                {'attachment_id': 'att-move', 'segment': 'segment-b'},
+                {'attachment_id': 'att-remove'},
+            ],
+            region='us-east-1',
+            cloudwan_region='us-east-1',
+            core_network_id='core-123',
+        )
+
+        # segment-a loses both routes with 10.0.0.0/16; segment-b removes 10.0.0.0/16
+        # (including the one moved from segment-a) and keeps 10.5.0.0/16.
+        assert (
+            result['route_tables']['after']['segments']['segment-a']['regions']['us-east-1'][
+                'routes'
+            ]
+            == []
+        )
+        assert [
+            r['destination']
+            for r in result['route_tables']['after']['segments']['segment-b']['regions'][
+                'us-east-1'
+            ]['routes']
+        ] == ['10.5.0.0/16']
+        assert result['summary']['segment_changes'] == {
+            'segment-b': {'removed': 1, 'added': 1},
+            'segment-a': {'removed': 1, 'added': 0},
+        }
