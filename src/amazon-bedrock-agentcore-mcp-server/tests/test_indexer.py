@@ -14,7 +14,8 @@
 
 """Tests for the indexer utility module."""
 
-from awslabs.amazon_bedrock_agentcore_mcp_server.utils import indexer
+import math
+from awslabs.amazon_bedrock_agentcore_mcp_server.utils import indexer, text_processor
 
 
 class TestIndexer:
@@ -360,3 +361,128 @@ class TestIndexer:
         # Both should be found, but short content should get higher title boost
         scores = [score for score, _ in results]
         assert all(score > 0 for score in scores)
+
+    def test_add_deduplicates_doc_indices_per_document(self):
+        """Test each document index appears at most once per token in doc_indices."""
+        index = indexer.IndexSearch()
+        doc = indexer.Doc(
+            uri='https://example.com/doc',
+            display_title='Agent Guide',
+            content=(
+                '# Agent Setup\n\n'
+                'Use the `agent` CLI and see the [agent guide](https://example.com/a).\n\n'
+                '```python\nagent = create_agent()\n```\n\n'
+                'agent agent agent'
+            ),
+            index_title='Agent Guide Agent',
+        )
+
+        index.add(doc)
+
+        assert index.doc_indices['agent'] == [0]
+        assert index.doc_frequency['agent'] == 1
+
+    def test_search_does_not_inflate_repeated_body_tokens(self):
+        """Test repeated body mentions do not square their score and beat a title match."""
+        index = indexer.IndexSearch()
+        doc_title = indexer.Doc(
+            uri='https://example.com/title',
+            display_title='Agent Guide',
+            content='Brief overview.',
+            index_title='Agent Guide',
+        )
+        doc_body = indexer.Doc(
+            uri='https://example.com/body',
+            display_title='Tutorial',
+            content='agent agent agent',
+            index_title='Tutorial',
+        )
+        index.add(doc_title)
+        index.add(doc_body)
+
+        results = index.search('agent')
+        idf = math.log((2 + 1) / (1 + 2)) + 1.0
+
+        assert [doc for _, doc in results] == [doc_title, doc_body]
+        assert results[0][0] == 5.0 * idf
+        assert results[1][0] == 3.0 * idf
+
+    def test_search_empty_content_repeated_title_variant_scores_linearly(self):
+        """Test duplicate tokens from index_title_variants are scored once, not squared."""
+        index = indexer.IndexSearch()
+        doc_repeated = indexer.Doc(
+            uri='https://docs.aws.amazon.com/agentcore/memory.md',
+            display_title='AgentCore Memory',
+            content='',
+            index_title=text_processor.index_title_variants(
+                'AgentCore Memory',
+                'https://docs.aws.amazon.com/agentcore/memory.md',
+            ),
+        )
+        doc_single = indexer.Doc(
+            uri='https://docs.aws.amazon.com/agentcore/ref.md',
+            display_title='Memory Reference',
+            content='',
+            index_title='Memory Reference',
+        )
+        index.add(doc_repeated)
+        index.add(doc_single)
+
+        assert index.doc_indices['memory'] == [0, 1]
+        results = index.search('memory')
+        idf = math.log((2 + 1) / (1 + 2)) + 1.0
+
+        assert [doc for _, doc in results] == [doc_repeated, doc_single]
+        assert results[0][0] == 16.0 * idf
+        assert results[1][0] == 8.0 * idf
+
+    def test_search_counts_whole_tokens_not_substrings(self):
+        """Test scoring counts whole tokens matching the tokenizer, not substrings."""
+        index = indexer.IndexSearch()
+        doc_exact = indexer.Doc(
+            uri='https://example.com/exact',
+            display_title='Agent',
+            content='agent guide',
+            index_title='Agent',
+        )
+        doc_substring = indexer.Doc(
+            uri='https://example.com/sub',
+            display_title='Agent and AgentCore',
+            content='agentcore agentcore agentcore',
+            index_title='Agent and AgentCore',
+        )
+        index.add(doc_exact)
+        index.add(doc_substring)
+
+        results = index.search('agent')
+        idf = math.log((2 + 1) / (1 + 2)) + 1.0
+
+        assert [doc for _, doc in results] == [doc_exact, doc_substring]
+        assert results[0][0] == 6.0 * idf
+        assert results[1][0] == 5.0 * idf
+
+    def test_search_markdown_field_weights_exact_scores(self):
+        """Test markdown header, code block, and link weights apply once per document."""
+        index = indexer.IndexSearch()
+        doc = indexer.Doc(
+            uri='https://example.com/md',
+            display_title='Overview',
+            content=(
+                '# Agent Setup\n\n'
+                'See the [agent guide](https://example.com/guide) about agentcore.\n\n'
+                '```python\nagent = build_agent()\n```\n'
+            ),
+            index_title='Overview',
+        )
+        index.add(doc)
+
+        results = index.search('agent')
+        idf = math.log((1 + 1) / (1 + 1)) + 1.0
+
+        # body: 3 whole 'agent' tokens (header, link text, code block; not agentcore/build_agent)
+        # header: 1 * 4 = 4
+        # link text: 1 * 2 = 2
+        # code block: 1 * 2 = 2
+        expected = (3 + 4 + 2 + 2) * idf
+        assert len(results) == 1
+        assert results[0][0] == expected
