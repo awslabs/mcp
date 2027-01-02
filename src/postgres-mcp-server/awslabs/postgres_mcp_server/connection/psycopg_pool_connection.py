@@ -31,6 +31,7 @@ from botocore.config import Config
 from datetime import datetime, timedelta
 from loguru import logger
 from psycopg.conninfo import make_conninfo
+from psycopg.types.json import set_json_loads
 from psycopg_pool import AsyncConnectionPool
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -279,6 +280,98 @@ def get_credentials_from_secret(
     except Exception as e:
         logger.exception(f'Failed to retrieve credentials from Secrets Manager: {str(e)}')
         raise ValueError(f'Failed to retrieve credentials from Secrets Manager: {str(e)}')
+
+
+class _JsonText(str):
+    """Marker subclass for raw JSON/JSONB wire text preserved by the psycopg loader."""
+
+
+def _load_json_as_text(data: 'str | bytes') -> _JsonText:
+    """Keep PostgreSQL json/jsonb wire text intact instead of decoding to Python objects."""
+    text = data.decode('utf-8') if isinstance(data, (bytes, bytearray, memoryview)) else data
+    return _JsonText(text)
+
+
+async def _configure_connection(conn: Any) -> None:
+    """Configure per-connection psycopg adapters to match RDS Data API cell shapes."""
+    set_json_loads(_load_json_as_text, context=conn)
+
+
+def _convert_array_items(values: List[Any]) -> Dict[str, Any]:
+    """Convert a Python list into an RDS Data API ArrayValue structure."""
+    if not values:
+        return {'arrayValues': []}
+
+    if any(isinstance(v, (bytes, bytearray, memoryview)) for v in values if v is not None):
+        encoded_bytes: List[Optional[str]] = []
+        for v in values:
+            if v is None:
+                encoded_bytes.append(None)
+            elif isinstance(v, (bytes, bytearray, memoryview)):
+                encoded_bytes.append('\\x' + bytes(v).hex())
+            elif isinstance(v, _JsonText):
+                encoded_bytes.append(str(v))
+            else:
+                encoded_bytes.append(
+                    v
+                    if isinstance(v, str)
+                    else json.dumps(v)
+                    if isinstance(v, (dict, list))
+                    else str(v)
+                )
+        return {'stringValues': encoded_bytes}
+
+    non_null = [v for v in values if v is not None]
+    if non_null and all(isinstance(v, list) for v in non_null):
+        return {'arrayValues': [None if v is None else _convert_array_items(v) for v in values]}
+    if non_null and all(isinstance(v, bool) for v in non_null):
+        return {'booleanValues': values}
+    if non_null and all(isinstance(v, int) and not isinstance(v, bool) for v in non_null):
+        return {'longValues': values}
+    if non_null and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in non_null):
+        return {'doubleValues': values}
+
+    str_values: List[Optional[str]] = [
+        None
+        if v is None
+        else (
+            str(v)
+            if isinstance(v, (str, _JsonText))
+            else json.dumps(v)
+            if isinstance(v, (dict, list))
+            else str(v)
+        )
+        for v in values
+    ]
+    return {'stringValues': str_values}
+
+
+def _convert_array_value(values: List[Any]) -> Dict[str, Any]:
+    """Convert a Python list from psycopg into an RDS Data API arrayValue cell dict."""
+    return {'arrayValue': _convert_array_items(values)}
+
+
+def _convert_row_value(value: Any) -> Dict[str, Any]:
+    """Convert a single psycopg column value into an RDS Data API Field dict."""
+    if value is None:
+        return {'isNull': True}
+    if isinstance(value, _JsonText):
+        return {'stringValue': str(value)}
+    if isinstance(value, str):
+        return {'stringValue': value}
+    if isinstance(value, bool):
+        return {'booleanValue': value}
+    if isinstance(value, int):
+        return {'longValue': value}
+    if isinstance(value, float):
+        return {'doubleValue': value}
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {'blobValue': bytes(value)}
+    if isinstance(value, list):
+        return _convert_array_value(value)
+    if isinstance(value, dict):
+        return {'stringValue': json.dumps(value)}
+    return {'stringValue': str(value)}
 
 
 class PsycopgPoolConnection(AbstractDBConnection):
@@ -556,7 +649,11 @@ class PsycopgPoolConnection(AbstractDBConnection):
             self.conninfo = self._build_conninfo(password)
             self._log_tls_posture()
             self.pool = AsyncConnectionPool(
-                self.conninfo, min_size=self.min_size, max_size=self.max_size, open=False
+                self.conninfo,
+                min_size=self.min_size,
+                max_size=self.max_size,
+                open=False,
+                configure=_configure_connection,
             )
 
             # wait up to 30 seconds to fill the pool with connections
@@ -645,23 +742,7 @@ class PsycopgPoolConnection(AbstractDBConnection):
 
                             # Convert each row to the expected format
                             for row in rows:
-                                record = []
-                                for value in row:
-                                    if value is None:
-                                        record.append({'isNull': True})
-                                    elif isinstance(value, str):
-                                        record.append({'stringValue': value})
-                                    elif isinstance(value, bool):
-                                        record.append({'booleanValue': value})
-                                    elif isinstance(value, int):
-                                        record.append({'longValue': value})
-                                    elif isinstance(value, float):
-                                        record.append({'doubleValue': value})
-                                    elif isinstance(value, bytes):
-                                        record.append({'blobValue': value})
-                                    else:
-                                        # Convert other types to string
-                                        record.append({'stringValue': str(value)})
+                                record = [_convert_row_value(value) for value in row]
                                 records.append(record)
 
                             return {'columnMetadata': column_metadata, 'records': records}

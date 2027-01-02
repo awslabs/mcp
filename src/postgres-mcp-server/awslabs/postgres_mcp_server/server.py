@@ -329,19 +329,38 @@ class DummyCtx(Context):
         pass
 
 
+def _extract_array_value(raw):
+    """Unwrap an RDS Data API arrayValue dict (or plain list) into JSON-safe Python values."""
+    if isinstance(raw, list):
+        return [_extract_array_value(item) if isinstance(item, dict) else item for item in raw]
+    if isinstance(raw, dict):
+        if 'arrayValues' in raw:
+            return [_extract_array_value(item) for item in raw['arrayValues']]
+        for key in ('stringValues', 'longValues', 'doubleValues', 'booleanValues'):
+            if key in raw:
+                return list(raw[key])
+    return []
+
+
 def extract_cell(cell: dict):
     """Extracts the scalar or array value from a single cell."""
     if cell.get('isNull'):
         return None
+    if 'blobValue' in cell:
+        blob = cell['blobValue']
+        if isinstance(blob, (bytes, bytearray, memoryview)):
+            return '\\x' + bytes(blob).hex()
+        return blob
     for key in (
         'stringValue',
         'longValue',
         'doubleValue',
         'booleanValue',
-        'blobValue',
         'arrayValue',
     ):
         if key in cell:
+            if key == 'arrayValue':
+                return _extract_array_value(cell[key])
             return cell[key]
     return None
 
