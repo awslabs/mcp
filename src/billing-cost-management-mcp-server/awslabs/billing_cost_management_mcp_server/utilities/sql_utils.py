@@ -29,7 +29,9 @@ import atexit
 import json
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 import uuid
 from .aws_service_base import partial_data_warning
 from .constants import (
@@ -73,6 +75,7 @@ SCHEMA_BUDGET_BYTES = 4096
 
 # Session database path singleton
 _SESSION_DB_PATH = None
+_SESSION_DIR = None
 
 
 def should_convert_to_sql(response_size: int) -> bool:
@@ -99,27 +102,32 @@ def should_convert_to_sql(response_size: int) -> bool:
 def get_session_db_path() -> str:
     """Get the path to the session database.
 
-    Creates the sessions directory if it doesn't exist.
-    Registers a cleanup function to delete the database on exit.
+    Creates a private temporary directory outside the installed package and
+    registers a cleanup function to remove it on exit.
 
     Returns:
         str: Path to the SQLite database file
     """
-    global _SESSION_DB_PATH
+    global _SESSION_DB_PATH, _SESSION_DIR
 
     if _SESSION_DB_PATH is None:
         # Generate a unique session ID
         session_id = str(uuid.uuid4())[:8]
 
-        # Get the base directory for the session database
-        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        session_dir = os.path.join(base_dir, 'sessions')
-
-        # Create sessions directory if it doesn't exist
-        os.makedirs(session_dir, exist_ok=True)
-
-        # Set the database path
-        _SESSION_DB_PATH = os.path.join(session_dir, f'session_{session_id}.db')
+        # A private per-process directory works even when the installed package
+        # is read-only. It also protects SQLite's WAL and SHM sidecars.
+        session_dir = tempfile.mkdtemp(prefix='awslabs-bcm-session-')
+        db_path = os.path.join(session_dir, f'session_{session_id}.db')
+        try:
+            # SQLite uses this file's mode for its WAL/SHM sidecars. O_EXCL
+            # prevents reusing a file if the random name ever collides.
+            fd = os.open(db_path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(fd)
+        except Exception:
+            os.rmdir(session_dir)
+            raise
+        _SESSION_DIR = session_dir
+        _SESSION_DB_PATH = db_path
 
         # Register cleanup function
         atexit.register(cleanup_session_db)
@@ -128,15 +136,17 @@ def get_session_db_path() -> str:
 
 
 def cleanup_session_db() -> None:
-    """Clean up the session database on exit."""
-    global _SESSION_DB_PATH
+    """Remove the session database and its directory on exit."""
+    global _SESSION_DB_PATH, _SESSION_DIR
 
-    if _SESSION_DB_PATH and os.path.exists(_SESSION_DB_PATH):
+    if _SESSION_DIR:
         try:
-            os.remove(_SESSION_DB_PATH)
-            logger.debug(f'Removed session database: {_SESSION_DB_PATH}')
+            shutil.rmtree(_SESSION_DIR)
         except Exception as e:
-            logger.warning(f'Failed to remove session database: {str(e)}')
+            logger.warning(f'Failed to remove session directory {_SESSION_DIR}: {e}')
+        else:
+            _SESSION_DB_PATH = None
+            _SESSION_DIR = None
 
 
 def _session_authorizer(action, arg1, arg2, db_name, trigger_name):
