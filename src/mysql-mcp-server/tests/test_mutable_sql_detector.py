@@ -1624,6 +1624,125 @@ class TestSemicolonInStringLiteralOverBlock:
 
 
 # ---------------------------------------------------------------------------
+# Keywords inside literals and quoted identifiers are data.
+#
+# Audit and permission tables store SQL verbs as values, so reads like
+# ``WHERE action = 'DELETE'`` must pass both gates. A write outside a literal
+# is still caught, including when ``NO_BACKSLASH_ESCAPES`` would end a
+# literal earlier than the default escaping rule does.
+# ---------------------------------------------------------------------------
+
+
+class TestKeywordInsideLiteralIsData:
+    """A keyword only inside quotes does not make a read a write."""
+
+    @pytest.mark.parametrize(
+        'sql',
+        [
+            "SELECT * FROM audit_log WHERE action = 'DELETE'",
+            "SELECT action, COUNT(*) FROM audit_log WHERE action IN ('INSERT', 'UPDATE', 'DELETE') GROUP BY action",
+            "SELECT * FROM permission_events WHERE verb = 'GRANT' OR verb = 'REVOKE'",
+            "SELECT * FROM jobs WHERE last_error LIKE '%DROP TABLE%'",
+            "SELECT * FROM slow_log WHERE sql_text LIKE '%TRUNCATE%'",
+            "SELECT * FROM t WHERE note = 'call sleep(5) later'",
+            "SELECT * FROM t WHERE note = 'it''s a DELETE'",
+            'SELECT * FROM t WHERE note = "DROP"',
+            'SELECT `delete`, `update` FROM t',
+            "SELECT * FROM t WHERE name LIKE '%--%'",
+            "SELECT * FROM t WHERE note = 'set sql_log_bin = 0'",
+        ],
+    )
+    def test_read_with_keyword_in_literal_is_allowed(self, sql):
+        """Both gates pass, as in server.run_query()."""
+        assert detect_mutating_keywords(sql) == []
+        assert check_sql_injection_risk(sql) == []
+
+    @pytest.mark.parametrize(
+        'sql',
+        [
+            "SELECT * FROM users WHERE name = 'x' or 'a'='a'",
+            "SELECT * FROM users WHERE name = 'x'OR'1'='1'",
+            "SELECT * FROM users WHERE name = 'x'/**/OR/**/'1'='1'",
+        ],
+    )
+    def test_string_tautology_survives_blanking(self, sql):
+        """Blanking keeps a literal's length, so the string tautology pattern still matches."""
+        assert check_sql_injection_risk(sql)
+
+    def test_write_after_literal_is_detected(self):
+        """A keyword in a literal does not hide a write next to it."""
+        sql = "SELECT * FROM t WHERE a = 'DELETE'; DELETE FROM t"
+        assert 'DELETE' in detect_mutating_keywords(sql)
+        assert check_sql_injection_risk(sql)
+
+    def test_unterminated_literal_is_still_scanned(self):
+        """An opening quote with no close does not blank the rest."""
+        assert 'DELETE' in detect_mutating_keywords("SELECT 'x DELETE FROM t")
+
+    def test_unterminated_block_comment_is_still_scanned(self):
+        """A ``/*`` with no close does not hide the rest."""
+        assert 'DELETE' in detect_mutating_keywords('SELECT 1 /* DELETE FROM t')
+
+    def test_write_hidden_by_backslash_escape_is_detected(self):
+        r"""``'x\'`` ends at the backslash under ``NO_BACKSLASH_ESCAPES``.
+
+        Under default escaping the whole tail is one literal; under
+        NO_BACKSLASH_ESCAPES the DELETE is a real statement. The detector
+        must not depend on which mode the server runs.
+        """
+        sql = "SELECT 'x\\'; DELETE FROM t; SELECT '"
+        assert 'DELETE' in detect_mutating_keywords(sql)
+
+    def test_function_hidden_by_backslash_escape_is_rejected(self):
+        """Same as above for the always-on injection gate."""
+        assert check_sql_injection_risk("SELECT 'a\\', sleep(5), 'b'")
+
+    def test_clause_hidden_by_ansi_quotes_is_rejected(self):
+        r"""Under ANSI_QUOTES ``"a\"`` is a whole identifier while ``'b\'c'`` still escapes.
+
+        Read that way, INTO OUTFILE is a real clause, so the query must be
+        refused even though neither all-escape nor no-escape reading shows it.
+        """
+        sql = "SELECT 1 AS \"a\\\", 'b\\'c' INTO OUTFILE '/tmp/d\"e'"
+        assert check_sql_injection_risk(sql)
+
+    @pytest.mark.parametrize(
+        'tail',
+        ["INTO OUTFILE '/tmp/probe'", ', SLEEP(5)'],
+    )
+    def test_clause_after_hash_comment_under_no_backslash_escapes_is_rejected(self, tail):
+        r"""Under NO_BACKSLASH_ESCAPES ``'a\'`` ends, ``# \'`` is a comment, and the tail runs.
+
+        Comments and quotes must be told apart with the same escaping rule,
+        or the quote inside the comment opens a literal that hides the tail.
+        """
+        sql = f"SELECT 'a\\' # \\'\n{tail}"
+        assert check_sql_injection_risk(sql)
+
+    @pytest.mark.parametrize(
+        'sql',
+        ['SELECT 1 --1, SLEEP(5)', 'SELECT 1 --1;DELETE FROM t'],
+    )
+    def test_double_dash_without_whitespace_is_not_a_comment(self, sql):
+        """MySQL reads ``--1`` as two minus signs, so the rest of the line runs."""
+        assert check_sql_injection_risk(sql)
+
+    def test_double_dash_with_whitespace_is_a_comment(self):
+        """``-- `` followed by a space is a comment, as before."""
+        sql = 'SELECT 1 -- DELETE FROM t'
+        assert detect_mutating_keywords(sql) == []
+        assert check_sql_injection_risk(sql) == []
+
+    def test_keyword_after_backslash_escaped_quote_is_rejected(self):
+        r"""``'it\'s a DELETE'`` is still refused (conservative).
+
+        Read as NO_BACKSLASH_ESCAPES the literal is ``'it\'`` and DELETE is
+        outside it. ``'it''s a DELETE'`` is the form that passes.
+        """
+        assert 'DELETE' in detect_mutating_keywords("SELECT 'it\\'s a DELETE'")
+
+
+# ---------------------------------------------------------------------------
 # Comment / whitespace obfuscation dimension for statement-leading verbs.
 #
 # The keyword-coverage matrix above varies the *keyword*; this class varies
