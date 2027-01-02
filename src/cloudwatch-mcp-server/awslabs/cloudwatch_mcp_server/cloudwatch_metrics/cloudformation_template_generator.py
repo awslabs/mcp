@@ -20,6 +20,8 @@ from typing import Any, Dict
 
 logger = logging.getLogger(__name__)
 
+_MAX_LOGICAL_ID_LENGTH = 255
+
 
 class CloudFormationTemplateGenerator:
     """Generate CloudFormation JSON for CloudWatch Anomaly Detection Alarms."""
@@ -43,8 +45,12 @@ class CloudFormationTemplateGenerator:
         formatted_data = self._format_anomaly_detection_alarm_data(alarm_data)
 
         # Build resources dict
-        anomaly_detector_key = f'{formatted_data["resourceKey"]}AnomalyDetector'
-        alarm_key = f'{formatted_data["resourceKey"]}Alarm'
+        def logical_id(suffix: str) -> str:
+            # Keep the suffix intact so long IDs stay distinct.
+            return formatted_data['resourceKey'][: _MAX_LOGICAL_ID_LENGTH - len(suffix)] + suffix
+
+        anomaly_detector_key = logical_id('AnomalyDetector')
+        alarm_key = logical_id('Alarm')
 
         resources = {
             anomaly_detector_key: {
@@ -149,14 +155,11 @@ class CloudFormationTemplateGenerator:
     def _sanitize_resource_name(self, name: str) -> str:
         """Sanitize name for CloudFormation resource key."""
         # Remove non-alphanumeric characters
-        sanitized = ''.join(c for c in name if c.isalnum())
+        sanitized = ''.join(c for c in name if c.isascii() and c.isalnum())
 
         # Ensure it starts with letter
         if not sanitized or not sanitized[0].isalpha():
             sanitized = 'Resource' + sanitized
 
         # Truncate if too long
-        if len(sanitized) > 255:
-            sanitized = sanitized[:255]
-
-        return sanitized
+        return sanitized[:_MAX_LOGICAL_ID_LENGTH]
