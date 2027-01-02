@@ -1657,6 +1657,18 @@ class TestKeywordInsideLiteralIsData:
         assert detect_mutating_keywords(sql) == []
         assert check_sql_injection_risk(sql) == []
 
+    @pytest.mark.parametrize(
+        'sql',
+        [
+            "SELECT * FROM users WHERE name = 'x' or 'a'='a'",
+            "SELECT * FROM users WHERE name = 'x'OR'1'='1'",
+            "SELECT * FROM users WHERE name = 'x'/**/OR/**/'1'='1'",
+        ],
+    )
+    def test_string_tautology_survives_blanking(self, sql):
+        """Blanking keeps a literal's length, so the string tautology pattern still matches."""
+        assert check_sql_injection_risk(sql)
+
     def test_write_after_literal_is_detected(self):
         """A keyword in a literal does not hide a write next to it."""
         sql = "SELECT * FROM t WHERE a = 'DELETE'; DELETE FROM t"
