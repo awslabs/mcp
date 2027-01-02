@@ -31,6 +31,7 @@ from botocore.config import Config
 from datetime import datetime, timedelta
 from loguru import logger
 from psycopg.conninfo import make_conninfo
+from psycopg.types.string import TextLoader
 from psycopg_pool import AsyncConnectionPool
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -210,6 +211,15 @@ def _tls_remediation_hint(exc: BaseException, sslmode: str) -> Optional[str]:
         )
 
     return None
+
+
+async def _configure_connection(conn: Any) -> None:
+    """Make a new pool connection return intervals as PostgreSQL's own text.
+
+    psycopg loads an interval as a timedelta, which has no months or years, so
+    one month would become 30 days.
+    """
+    conn.adapters.register_loader('interval', TextLoader)
 
 
 def get_credentials_from_secret(
@@ -556,7 +566,11 @@ class PsycopgPoolConnection(AbstractDBConnection):
             self.conninfo = self._build_conninfo(password)
             self._log_tls_posture()
             self.pool = AsyncConnectionPool(
-                self.conninfo, min_size=self.min_size, max_size=self.max_size, open=False
+                self.conninfo,
+                min_size=self.min_size,
+                max_size=self.max_size,
+                configure=_configure_connection,
+                open=False,
             )
 
             # wait up to 30 seconds to fill the pool with connections

@@ -83,6 +83,9 @@ not always obvious from the entries below.
 
 ### Fixed
 
+- `run_query` over `pgwire` and `pgwire_iam` returns `interval` values as
+  PostgreSQL's own text. Before, months became 30 days and years 365 days, so
+  one month came back as `30 days, 0:00:00`.
 - `create_cluster` no longer saves an unchecked master connection, which let
   later queries run as an `rds_superuser` member even under `--privilege_check
   enforce`.
