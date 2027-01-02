@@ -40,7 +40,7 @@ def test_safe_path_allowed():
     """Test that files within working directory are allowed."""
     safe_path = os.path.join(WORKING_DIRECTORY, 'safe_file.txt')
     result = validate_file_path(safe_path)
-    assert result == safe_path
+    assert result == os.path.realpath(safe_path)
 
 
 def test_unsafe_path_blocked():
@@ -240,3 +240,34 @@ def test_env_var_path_inside_workdir_allowed():
     with patch.dict(os.environ, {'MY_DIR': '/test/workdir'}):
         result = validate_file_path('$MY_DIR/safe_file.txt')
         assert result == '/test/workdir/safe_file.txt'
+
+
+@pytest.mark.parametrize('name', ['secret.yaml', 'new_file.yaml'])
+def test_symlink_dotdot_outside_workdir_blocked(tmp_path, name):
+    """Test that '<wd>/link/../x' is blocked when link points outside the working directory."""
+    workdir = tmp_path / 'wd'
+    (tmp_path / 'outside' / 'deep').mkdir(parents=True)
+    (tmp_path / 'outside' / 'secret.yaml').write_text(SECRET_VALUE)
+    workdir.mkdir()
+    (workdir / 'link').symlink_to(tmp_path / 'outside' / 'deep')
+    with patch(
+        'awslabs.aws_api_mcp_server.core.common.file_system_controls.WORKING_DIRECTORY',
+        str(workdir),
+    ):
+        with pytest.raises(FilePathValidationError):
+            validate_file_path(str(workdir / 'link' / '..' / name))
+
+
+def test_lexical_dotdot_outside_workdir_blocked(tmp_path):
+    """Test that '<wd>/a/../x' is blocked when '<wd>/x' points outside, as awscli s3 uses abspath()."""
+    workdir = tmp_path / 'wd'
+    (workdir / 'c' / 'd').mkdir(parents=True)
+    (tmp_path / 'outside').mkdir()
+    (workdir / 'a').symlink_to(workdir / 'c' / 'd')
+    (workdir / 'x').symlink_to(tmp_path / 'outside')
+    with patch(
+        'awslabs.aws_api_mcp_server.core.common.file_system_controls.WORKING_DIRECTORY',
+        str(workdir),
+    ):
+        with pytest.raises(FilePathValidationError):
+            validate_file_path(str(workdir / 'a' / '..' / 'x'))

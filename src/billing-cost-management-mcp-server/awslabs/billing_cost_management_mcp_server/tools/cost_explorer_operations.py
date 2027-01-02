@@ -455,8 +455,76 @@ def _forecast_period_note(
             f' The first period and Total include actual {measure} from {covered_start} to'
             ' date, not only the forecast.'
         )
-    note += ' For part of a month, use DAILY granularity and sum the days.'
+    note += (
+        " For part of a month, use DAILY granularity: sum the days' MeanValue, and take the"
+        ' interval for that total from TotalForecast.'
+    )
     return {'period_note': note}
+
+
+_TOTAL_FORECAST_NOTE = (
+    'Prediction interval for the whole period, from the per-period intervals: the half-widths '
+    "are combined by root-sum-square around the total mean, which assumes the periods' "
+    'forecast errors are independent. Report these bounds for the period total rather than '
+    'adding up the per-period lower and upper bounds, which assumes the errors all move '
+    'together and gives a much wider range.'
+)
+
+
+def _total_forecast(response: Dict[str, Any], prediction_interval_level: int) -> Dict[str, Any]:
+    """Build a prediction interval for the total of a multi-period forecast.
+
+    Cost Explorer returns a prediction interval for each period but only a mean for
+    ``Total``. The total's interval is ``mean +/- sqrt(sum(((upper - lower) / 2) ** 2))``
+    over the periods, centered on ``Total.Amount`` (the sum of the period means when
+    ``Total`` is missing). Each period's interval is taken as symmetric about its mean,
+    as Cost Explorer returns it.
+
+    Args:
+        response: GetCostForecast or GetUsageForecast response
+        prediction_interval_level: The level the per-period intervals were requested at
+
+    Returns:
+        ``{'TotalForecast': ...}`` when there are at least two periods and every period has
+        a mean and both bounds, otherwise an empty dict. A single period's own interval is
+        already the total's.
+    """
+    periods = response.get('ForecastResultsByTime') or []
+    if len(periods) < 2:
+        return {}
+    mean_sum = 0.0
+    half_width = 0.0
+    try:
+        for period in periods:
+            mean = float(period['MeanValue'])
+            lower = float(period['PredictionIntervalLowerBound'])
+            upper = float(period['PredictionIntervalUpperBound'])
+            if not all(math.isfinite(v) for v in (mean, lower, upper)):
+                return {}
+            mean_sum += mean
+            # hypot accumulates the root-sum-square without overflowing the squares.
+            half_width = math.hypot(half_width, (upper - lower) / 2)
+    except (KeyError, TypeError, ValueError):
+        return {}
+    try:
+        total_mean = float((response.get('Total') or {})['Amount'])
+        if not math.isfinite(total_mean):
+            total_mean = mean_sum
+    except (KeyError, TypeError, ValueError):
+        total_mean = mean_sum
+    total_lower, total_upper = total_mean - half_width, total_mean + half_width
+    if not (math.isfinite(total_lower) and math.isfinite(total_upper)):
+        return {}
+    return {
+        'TotalForecast': {
+            'MeanValue': str(total_mean),
+            'PredictionIntervalLowerBound': str(total_lower),
+            'PredictionIntervalUpperBound': str(total_upper),
+            'PredictionIntervalLevel': prediction_interval_level,
+            'AggregationMethod': 'ROOT_SUM_SQUARE',
+            'AggregationNote': _TOTAL_FORECAST_NOTE,
+        }
+    }
 
 
 # A forecast filter that matches no past costs fails with the same DataUnavailableException
@@ -550,7 +618,8 @@ async def get_cost_forecast(
         await ctx.info('Calling getCostForecast API')
         response = ce_client.get_cost_forecast(**request_params)
         period_note = _forecast_period_note(start_date, end_date, granularity, response, 'costs')
-        response = {**period_note, **response}
+        total_forecast = _total_forecast(response, prediction_interval_level)
+        response = {**period_note, **total_forecast, **response}
 
         # Forecast responses can be large with DAILY granularity over months —
         # offload through the SQL gate so callers get a queryable table.
@@ -563,6 +632,7 @@ async def get_cost_forecast(
             start_date=start_date,
             end_date=end_date,
             **period_note,
+            **total_forecast,
         )
 
         return format_response('success', table_response)
@@ -640,7 +710,8 @@ async def get_usage_forecast(
         await ctx.info('Calling getUsageForecast API')
         response = ce_client.get_usage_forecast(**request_params)
         period_note = _forecast_period_note(start_date, end_date, granularity, response, 'usage')
-        response = {**period_note, **response}
+        total_forecast = _total_forecast(response, prediction_interval_level)
+        response = {**period_note, **total_forecast, **response}
 
         table_response = await convert_response_if_needed(
             ctx,
@@ -651,6 +722,7 @@ async def get_usage_forecast(
             start_date=start_date,
             end_date=end_date,
             **period_note,
+            **total_forecast,
         )
 
         return format_response('success', table_response)
