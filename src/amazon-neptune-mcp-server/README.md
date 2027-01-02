@@ -111,5 +111,11 @@ When specifying the Neptune Endpoint the following formats are expected:
 For Neptune Database:
 `neptune-db://<Cluster Endpoint>`
 
+The port defaults to 8182. To connect through a different port, for example a local port
+forwarded over SSH or AWS Systems Manager, append it to the endpoint:
+`neptune-db://<Cluster Endpoint>:<port>`
+
+Write an IPv6 address in brackets, for example `neptune-db://[::1]:18182`.
+
 For Neptune Analytics:
 `neptune-graph://<graph identifier>`
