@@ -81,6 +81,7 @@ async def test_warnings_through_mcp(monkeypatch):
             assert result.structured_content == expected, tool
             assert json.loads(result.content[0].text) == expected, tool
 
+        response = {'status': 'success', 'data': ['z', 'a'], 'warnings': warnings}
         assert PromQLClient.make_request('label/job/values') == ['z', 'a']
 
         response = {'status': 'success', 'data': {'resultType': 'vector', 'result': []}}
