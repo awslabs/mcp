@@ -184,6 +184,24 @@ class TestCloudFormationTemplateGenerator:
         assert result is not None
         assert 'Resources' in result
 
+    def test_logical_ids_with_long_unicode_metric_name(self, generator):
+        """Limit the complete IDs without changing the metric or its dependency."""
+        alarm_data = {
+            'metricName': 'Látency' + 'X' * 248,
+            'namespace': 'Custom',
+            'comparisonOperator': COMPARISON_OPERATOR_ANOMALY,
+        }
+
+        resources = generator.generate_metric_alarm_template(alarm_data)['Resources']
+
+        assert len(resources) == 2
+        for logical_id in resources:
+            assert logical_id.isascii() and logical_id.isalnum()
+            assert len(logical_id) <= 255
+        alarm = next(r for r in resources.values() if r['Type'] == 'AWS::CloudWatch::Alarm')
+        detector = resources[alarm['DependsOn']]
+        assert detector['Properties']['MetricName'] == alarm_data['metricName']
+
     def test_sanitize_resource_name_empty_string(self, generator):
         """Test sanitization of empty string resource name."""
         result = generator._sanitize_resource_name('')
