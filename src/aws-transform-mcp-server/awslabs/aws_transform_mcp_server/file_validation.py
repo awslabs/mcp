@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Path validation to prevent credential exfiltration via file uploads."""
+"""Validate upload sources and confine artifact downloads to the allowed write base."""
 
 import os
+import stat
 import sys
 from loguru import logger
 from typing import Optional
@@ -138,57 +139,64 @@ def validate_read_path(file_path: str) -> str:
     return resolved
 
 
+def _check_write_location(resolved: str) -> None:
+    """Require a resolved path to be inside the write base and outside sensitive locations."""
+    if resolved != _ALLOWED_WRITE_BASE and not resolved.startswith(_ALLOWED_WRITE_BASE + os.sep):
+        logger.warning('[security] Blocked write outside allowed base: {}', resolved)
+        raise ValueError(
+            f'Write path {resolved} is outside the allowed write directory ({_ALLOWED_WRITE_BASE}). '
+            f'The server uses {WRITE_BASE_ENV_VAR} when set, otherwise its startup working directory.'
+        )
+    if _in_blocked_dir(resolved):
+        logger.warning('[security] Blocked write to sensitive directory: {}', resolved)
+        raise ValueError(f'Writing to sensitive directory is not allowed: {resolved}')
+
+
 def validate_write_path(save_path: str, file_name: Optional[str] = None) -> str:
-    """Validate and resolve a file path before writing a download.
+    """Return the resolved download target, or the directory when no filename is supplied.
 
-    Prevents path traversal by stripping directory components from *file_name*
-    via os.path.basename(), ensuring the write stays within *save_path*.
-    Confines all writes to the allowed base directory (CWD at startup).
-    Blocks writes into sensitive directories and to sensitive filenames.
-
-    Returns the resolved absolute write path.
-    Raises ValueError on any policy violation.
+    Strip directory components from file_name. A final symlink may select an allowed
+    target elsewhere in the write base. An existing file target must be regular.
     """
     # Refuse to write when the base is the filesystem root. Confining to '/'
     # would place no bound on writes, so require an explicit base instead.
     if _ALLOWED_WRITE_BASE == os.sep:
         logger.warning('[security] Blocked write: allowed base is the filesystem root')
         raise ValueError(
-            f'Cannot determine a safe save location: the server was started with the '
-            f'filesystem root as its working directory. Set the {WRITE_BASE_ENV_VAR} '
-            f'environment variable to the directory downloads should be written to.'
+            'The allowed write directory resolves to the filesystem root. '
+            f'Set {WRITE_BASE_ENV_VAR} to a non-root directory for downloads.'
         )
 
     resolved_dir = os.path.realpath(os.path.expanduser(save_path))
-
-    # Confine writes to the allowed base directory.
-    if resolved_dir != _ALLOWED_WRITE_BASE and not resolved_dir.startswith(
-        _ALLOWED_WRITE_BASE + os.sep
-    ):
-        logger.warning('[security] Blocked write outside allowed base: {}', save_path)
-        raise ValueError(
-            f'Write path must be within the working directory '
-            f'({_ALLOWED_WRITE_BASE}), got: {save_path}'
-        )
-
-    if _in_blocked_dir(resolved_dir):
-        logger.warning('[security] Blocked write to sensitive directory: {}', save_path)
-        raise ValueError(f'Writing to sensitive directory is not allowed: {save_path}')
+    _check_write_location(resolved_dir)
 
     if file_name:
         safe_name = os.path.basename(file_name)
-        if not safe_name or safe_name == '..':
+        if safe_name in ('', '.', '..'):
             raise ValueError(f'Invalid file name after sanitization: {file_name!r}')
     else:
         safe_name = None
 
-    final_path = os.path.join(resolved_dir, safe_name) if safe_name else resolved_dir
+    requested = os.path.join(resolved_dir, safe_name) if safe_name else resolved_dir
+    target = os.path.realpath(requested) if safe_name else resolved_dir
 
-    # Enforce blocked filename list on writes (not just reads).
-    if _is_blocked_name(final_path):
-        logger.warning(
-            '[security] Blocked write of sensitive filename: {}', os.path.basename(final_path)
-        )
-        raise ValueError(f'Blocked filename: {os.path.basename(final_path)} cannot be written.')
+    for name in (os.path.basename(requested), os.path.basename(target)):
+        if _is_blocked_name(name):
+            logger.warning('[security] Blocked write of sensitive filename: {}', name)
+            raise ValueError(f'Blocked filename: {name} cannot be written.')
 
-    return final_path
+    if safe_name:
+        _check_write_location(target)
+        try:
+            mode = os.lstat(target).st_mode
+        except FileNotFoundError:
+            return target
+        if not stat.S_ISREG(mode):
+            raise ValueError('Download destination must resolve to a regular file.')
+
+    return target
+
+
+def nofollow_opener(path: str, flags: int) -> int:
+    """Open a download for writing with O_NOFOLLOW when available."""
+    return os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0), 0o666)

@@ -159,3 +159,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the wheel; CA bundle rotations are picked up automatically on the
   next build. Runtime TLS validation against the bundled CA is
   unchanged.
+
+### Fixed
+
+- Read-only mode now recognises MariaDB `/*M! ... */` comments the same way
+  as MySQL `/*! ... */` (the marker check is case-insensitive), rejects
+  statements made only of block comments, and applies the read-only setting
+  at session scope.

@@ -268,6 +268,19 @@ def test_custom_operation_not_in_allow_list_denied():
     assert 'not allowed' in str(exc_info.value)
 
 
+@pytest.mark.parametrize(
+    'command',
+    [
+        'aws cloudformation deploy push --application-name a --s3-location s3://b/k.zip',
+        'aws ecs deploy install --config-file c.yml --agent-installer s3://b/k',
+    ],
+)
+def test_subcommand_injected_into_another_deploy_command_is_invalid(command):
+    """The AWS CLI adds CodeDeploy's subcommands to every command named `deploy`; only `aws deploy` has them."""
+    with pytest.raises(InvalidServiceOperationError):
+        parse(command)
+
+
 # EMR Customization Tests
 def test_emr_describe_cluster_no_args():
     """Test aws emr add-steps with no arguments (should fail with missing required params)."""

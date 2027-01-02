@@ -32,6 +32,7 @@ reviewer can match them against the report 1:1.
 
 import pytest
 from awslabs.mysql_mcp_server.mutable_sql_detector import (
+    EMPTY_AFTER_COMMENT_STRIP,
     MUTATING_KEYWORDS,
     SECURITY_SENSITIVE_VARS,
     SIDE_EFFECTING_FUNCTIONS,
@@ -157,6 +158,133 @@ class TestMySQLConditionalCommentInMutationGate:
 # ---------------------------------------------------------------------------
 # Bypass class: comment-based evasion of the readonly mutation gate
 # ---------------------------------------------------------------------------
+
+
+class TestMariaDBExecutableComments:
+    """MariaDB executes ``/*M! ... */`` comment bodies; MySQL ignores them.
+
+    sqlparse strips the whole comment, so without the marker check both
+    read-only checks scan an empty string.
+    """
+
+    # Executable-comment payloads that MariaDB runs as DDL / DML.
+    PAYLOADS = [
+        '/*M! CREATE TABLE written_in_readonly_mode AS SELECT * FROM orders */',
+        '/*M! DROP TABLE orders */',
+        '/*M! DELETE FROM orders WHERE id = 3 */',
+    ]
+
+    @pytest.mark.parametrize('sql', PAYLOADS)
+    def test_executable_comment_payloads_are_rejected_by_both_gates(self, sql):
+        """Each payload is rejected by both read-only checks."""
+        assert detect_mutating_keywords(sql)
+        assert check_sql_injection_risk(sql)
+
+    @pytest.mark.parametrize(
+        'marker',
+        ['/*M!', '/*m!', '/*M!100100', '/*m!100100', '/*M!50000', '/*!', '/*!50000'],
+    )
+    def test_marker_variants_are_rejected(self, marker):
+        """Upper/lower case and versioned forms of both markers are rejected."""
+        sql = f'SELECT 1 {marker} DROP TABLE t */'
+        assert detect_mutating_keywords(sql) == ['MYSQL_CONDITIONAL_COMMENT']
+        assert check_sql_injection_risk(sql)
+
+    @pytest.mark.parametrize(
+        'sql',
+        [
+            '/*M! DROP TABLE t */',
+            'SELECT 1 /*M! , SLEEP(5) */',
+            'SELECT/*M!*/1',
+            'SELECT 1; /*M! DROP TABLE t */',
+            'SELECT 1 /*M!',
+            '/*M!*/',
+        ],
+    )
+    def test_marker_position_does_not_matter(self, sql):
+        """Leading, trailing, inline, post-semicolon and unterminated markers are rejected."""
+        assert detect_mutating_keywords(sql)
+        assert check_sql_injection_risk(sql)
+
+    def test_non_mutating_body_is_still_rejected(self):
+        """The marker alone is enough; the body is not inspected."""
+        assert detect_mutating_keywords('SELECT 1 /*M! 1 */') == ['MYSQL_CONDITIONAL_COMMENT']
+
+    def test_marker_inside_string_literal_is_rejected_conservatively(self):
+        """Same trade-off as ``/*!``: a literal containing the marker is over-blocked."""
+        assert detect_mutating_keywords("SELECT '/*M! x */' AS a")
+
+    @pytest.mark.parametrize(
+        'sql',
+        [
+            'SELECT 1 /* M! x */',
+            'SELECT 1 /* ! x */',
+            'SELECT 1 /* MM! x */',
+            'SELECT /*+ MAX_EXECUTION_TIME(1000) */ 1',
+            'SELECT 1 /* a note about M and ! */',
+        ],
+    )
+    def test_ordinary_block_comments_are_not_rejected(self, sql):
+        """Comments that merely resemble the marker stay allowed."""
+        assert detect_mutating_keywords(sql) == []
+        assert check_sql_injection_risk(sql) == []
+
+
+class TestBlockCommentOnlyStatement:
+    """A statement made only of ``/* */`` blocks leaves nothing to scan."""
+
+    @pytest.mark.parametrize(
+        'sql',
+        [
+            '/* x */',
+            '/**/',
+            '  /* x */  ',
+            '/* a */ /* b */',
+            '/* a */\n/* b */',
+            '/* a */ -- b',
+            '/* a */ # b',
+            '/*M !DROP TABLE t */',
+            '/* M! DROP TABLE t */',
+        ],
+    )
+    def test_block_comment_only_is_rejected_by_both_gates(self, sql):
+        """Nothing left after stripping means nothing could be scanned."""
+        assert detect_mutating_keywords(sql) == [EMPTY_AFTER_COMMENT_STRIP]
+        issues = check_sql_injection_risk(sql)
+        assert len(issues) == 1
+        assert issues[0]['severity'] == 'high'
+
+    @pytest.mark.parametrize(
+        'sql',
+        ['', '   ', '\n\t', '-- only a comment', '# only a comment', '#x\n', '-- a\n-- b'],
+    )
+    def test_empty_or_line_comment_only_is_not_flagged(self, sql):
+        """Empty input and line comments are not affected."""
+        assert detect_mutating_keywords(sql) == []
+        assert check_sql_injection_risk(sql) == []
+
+    @pytest.mark.parametrize(
+        'sql',
+        [
+            '/* note */ SELECT 1',
+            'SELECT 1 /* note */',
+            '/* a */ SELECT 1 /* b */',
+            '/*+ hint */',
+        ],
+    )
+    def test_block_comment_with_statement_is_not_flagged(self, sql):
+        """A real statement next to the comment is scanned as before."""
+        assert detect_mutating_keywords(sql) == []
+        assert check_sql_injection_risk(sql) == []
+
+    def test_mutation_behind_a_comment_is_still_found_by_keyword_scan(self):
+        """The guard does not replace the keyword scan for non-empty statements."""
+        assert 'DROP' in detect_mutating_keywords('/* a */ DROP TABLE t')
+
+    def test_sentinel_is_a_recognisable_non_keyword(self):
+        """The sentinel cannot collide with a real keyword."""
+        assert EMPTY_AFTER_COMMENT_STRIP not in MUTATING_KEYWORDS
+        assert EMPTY_AFTER_COMMENT_STRIP not in STATEMENT_START_MUTATING_KEYWORDS
 
 
 class TestCommentBypassMutatingKeywords:

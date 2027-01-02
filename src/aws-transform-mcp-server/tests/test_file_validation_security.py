@@ -12,14 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Regression coverage for credential path blocklist gaps."""
+"""Regression coverage for upload and download path protections."""
 # ruff: noqa: D103
 
 import json
 import os
 import pytest
 from awslabs.aws_transform_mcp_server import file_validation, upload_helper
-from awslabs.aws_transform_mcp_server.tools import artifact, hitl
+from awslabs.aws_transform_mcp_server.tools import artifact, download_artifact, get_resource, hitl
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -122,6 +122,123 @@ def test_recased_sensitive_download_directory_is_blocked(dummy_home, monkeypatch
     monkeypatch.setattr(file_validation.sys, 'platform', 'darwin')
     with pytest.raises(ValueError, match='sensitive directory'):
         file_validation.validate_write_path(str(dummy_home / '.SSH'), 'config')
+
+
+@pytest.fixture(
+    params=['inside-existing', 'inside-dangling', 'outside-existing', 'outside-dangling']
+)
+def linked_download(tmp_path, monkeypatch, request):
+    """Set up a final link and verify a rejected download leaves the target untouched."""
+    downloads = tmp_path / 'downloads'
+    downloads.mkdir()
+    monkeypatch.setattr(file_validation, '_ALLOWED_WRITE_BASE', str(downloads.resolve()))
+    location, state = request.param.split('-')
+    allowed = location == 'inside'
+    target_dir = downloads / 'reports' if allowed else tmp_path
+    target_dir.mkdir(exist_ok=True)
+    target = target_dir / 'target.txt'
+    if state == 'existing':
+        target.write_bytes(b'original content')
+    link = downloads / 'report.txt'
+    link.symlink_to(target.relative_to(downloads) if allowed else target)
+    yield link, target, allowed
+    assert link.is_symlink()
+    if not allowed:
+        if state == 'existing':
+            assert target.read_bytes() == b'original content'
+        else:
+            assert not target.exists()
+
+
+def assert_linked_download_result(result, target, allowed, path_key):
+    payload = json.loads(result['content'][0]['text'])
+    assert payload['success'] is allowed
+    if allowed:
+        assert payload['data'][path_key] == str(target.resolve())
+        assert target.read_bytes() == b'data'
+    else:
+        assert 'outside the allowed write directory' in payload['error']['message']
+
+
+@pytest.mark.parametrize('use_default', [False, True])
+async def test_download_artifact_checks_link_target(linked_download, use_default, mock_context):
+    link, target, allowed = linked_download
+    stream = {'finished': True, 'content': b'data', 'metadata': {'fileName': link.name}}
+    with (
+        patch.object(download_artifact, 'is_fes_available', return_value=True),
+        patch.object(download_artifact, 'call_transform_api_streaming', return_value=stream),
+    ):
+        handler = download_artifact.DownloadArtifactHandler(MagicMock())
+        result = await handler.download_artifact(
+            mock_context,
+            artifactId='test-artifact',
+            outputPath=None if use_default else str(link),
+        )
+    assert_linked_download_result(result, target, allowed, 'path')
+
+
+async def test_get_resource_checks_link_target(linked_download, mock_context):
+    link, target, allowed = linked_download
+    with (
+        patch.object(get_resource, 'is_fes_available', return_value=True),
+        patch.object(
+            get_resource,
+            'call_transform_api',
+            return_value={'s3PreSignedUrl': 'https://example.test/download'},
+        ),
+        patch('awslabs.aws_transform_mcp_server.tool_utils.httpx.AsyncClient') as client,
+    ):
+        client.return_value.__aenter__.return_value.get.return_value = MagicMock(content=b'data')
+        handler = get_resource.GetResourceHandler(MagicMock())
+        result = await handler.get_resource(
+            mock_context,
+            resource=get_resource.GetResourceType.artifact,
+            workspaceId='test-workspace',
+            jobId='test-job',
+            artifactId='test-artifact',
+            savePath=str(link),
+        )
+    assert_linked_download_result(result, target, allowed, 'savedTo')
+
+
+@pytest.mark.parametrize(
+    ('link_name', 'target_name', 'reason'),
+    [
+        ('report.txt', '.env', 'Blocked filename'),
+        ('.env', 'report.txt', 'Blocked filename'),
+        ('report.txt', '.ssh/report.txt', 'sensitive directory'),
+        ('.ssh/report.txt', 'report.txt', 'sensitive directory'),
+    ],
+)
+def test_in_base_link_checks_both_names_and_locations(dummy_home, link_name, target_name, reason):
+    link = dummy_home / link_name
+    target = dummy_home / target_name
+    link.parent.mkdir(exist_ok=True)
+    target.parent.mkdir(exist_ok=True)
+    target.write_bytes(b'original content')
+    link.symlink_to(target)
+    with pytest.raises(ValueError, match=reason):
+        file_validation.validate_write_path(str(link.parent), link.name)
+    assert target.read_bytes() == b'original content'
+
+
+@pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='Named pipes require os.mkfifo')
+def test_download_rejects_named_pipe(dummy_home):
+    destination = dummy_home / 'report.txt'
+    os.mkfifo(destination)
+
+    with pytest.raises(ValueError, match='must resolve to a regular file'):
+        file_validation.validate_write_path(str(dummy_home), destination.name)
+
+
+def test_download_creates_and_truncates_ordinary_file_without_nofollow(dummy_home, monkeypatch):
+    monkeypatch.delattr(os, 'O_NOFOLLOW', raising=False)
+    path = dummy_home / 'report.txt'
+    for content in (b'original content', b'new'):
+        destination = file_validation.validate_write_path(str(dummy_home), path.name)
+        with open(destination, 'wb', opener=file_validation.nofollow_opener) as output:
+            output.write(content)
+        assert path.read_bytes() == content
 
 
 @pytest.mark.parametrize('relative', ['.SSH/config', '.kube/config', '.config/gh/hosts.yml'])

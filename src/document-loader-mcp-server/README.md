@@ -20,11 +20,11 @@ This MCP server provides tools to parse and extract content from various documen
 1. Install `uv` from [Astral](https://docs.astral.sh/uv/getting-started/installation/) or the [GitHub README](https://github.com/astral-sh/uv#installation)
 2. Install Python 3.10 or newer using `uv python install 3.10` (or a more recent version)
 
-### Optional: Slide Image Extraction
+### Optional: Slide Image Extraction and Legacy Office Files
 
-The `extract_slides_as_images` tool requires external system packages:
+The `extract_slides_as_images` tool, and `read_document` for legacy binary `.doc` and `.ppt` files, require external system packages:
 
-- **LibreOffice** (for PPTX/PPT → PDF conversion):
+- **LibreOffice** (for PPTX/PPT → PDF conversion, and DOC/PPT → DOCX/PPTX conversion before reading):
   - Ubuntu/Debian: `sudo apt install libreoffice`
   - macOS: `brew install --cask libreoffice`
   - Windows: [Download from libreoffice.org](https://www.libreoffice.org/download/)
@@ -63,7 +63,7 @@ For global configuration, edit `~/.kiro/settings/mcp.json`. For project-specific
 
 ## Available Tools
 
-- `read_document`: Extract content from various document formats by specifying file_path and file_type ('pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt')
+- `read_document`: Extract content from various document formats by specifying file_path and file_type ('pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt'). Legacy binary `.doc` and `.ppt` files are converted with [LibreOffice](https://www.libreoffice.org/) first, so reading them requires LibreOffice. Each conversion runs headless on a private copy of the file, with a throwaway LibreOffice profile that has macros and link updates turned off; set `DISABLE_LEGACY_OFFICE_CONVERSION` to turn it off
 - `read_image`: Load image files for LLM viewing and analysis
 - `extract_slides_as_images`: Extract slides/pages as individual PNG images from PPTX, PPT, or PDF files. Requires [LibreOffice](https://www.libreoffice.org/) (for PPTX/PPT) and [poppler-utils](https://poppler.freedesktop.org/) (for PDF-to-image rendering)
 
@@ -71,6 +71,7 @@ For global configuration, edit `~/.kiro/settings/mcp.json`. For project-specific
 
 - `FASTMCP_LOG_LEVEL`: Set logging level (ERROR, INFO, DEBUG)
 - `MAX_FILE_SIZE_MB`: Maximum allowed file size in megabytes (default: 50). Must be a positive integer.
+- `DISABLE_LEGACY_OFFICE_CONVERSION`: Set to `true`, `1`, `yes` or `on` to stop LibreOffice from running on legacy binary `.doc` and `.ppt` files, in `read_document` and in `extract_slides_as_images`. Those calls then return an error; DOCX, PPTX and the other formats are unaffected. `false`, `0`, `no`, `off` or unset leave conversion on (the default). Any other value turns conversion off and logs a warning.
 - `DOCUMENT_BASE_DIR`: Base directory that constrains all file access (`read_document`, `read_image`, and both the input and output paths of `extract_slides_as_images`). Every resolved path must be inside this directory or the request is denied. Defaults to the current working directory. Set it explicitly (e.g. `/var/app/documents`) to define your sandbox. The sandbox is always enforced — there is no automatic bypass, including under CI (`CI`, `GITHUB_ACTIONS`) or test (`PYTEST_CURRENT_TEST`) environments.
 
 ## Development
